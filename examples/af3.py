@@ -23,7 +23,7 @@ def build(config):
     backend = AF3(input_json=config["input_json"], design_chain=config["design_chain"],
                   objective=objective, model_dir=config["model_dir"],
                   design_positions=config.get("design_positions"), bucket=config.get("bucket", 256),
-                  recycles=config.get("recycles", 0))
+                  recycles=config.get("recycles", 0), retain_pullback=config.get("retain_pullback", False))
     return Run(backend, initial_logits(backend.design_length, seed=7),
                stage_module.make_stages(config),
                problem_id=experiment_id(files=[__file__, stage_module.__file__, config["input_json"], config["pair_mask"]],

@@ -8,7 +8,7 @@
 [![Docs](https://img.shields.io/badge/docs-online-0066cc)](https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html)
 
 > **可自定义的蛋白质 hallucination。**  
-> `0.3.0rc3`（候选发布版） · 发行包名：`hallucination-lab` · Python 导入包：`hallucination_lab` · 命令行工具：`hallulab`
+> `0.3.0rc4`（候选发布版） · 发行包名：`hallucination-lab` · Python 导入包：`hallucination_lab` · 命令行工具：`hallulab`
 
 **文档**（[在线站](https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html)；`docs/` 目录同时保留离线 HTML 副本）：  
 [概览](https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html) · [安装](https://terry-wang-lynx.github.io/Hallucination-Lab/install.html) · [使用](https://terry-wang-lynx.github.io/Hallucination-Lab/guide.html) · [API](https://terry-wang-lynx.github.io/Hallucination-Lab/api.html) · [数值计算](https://terry-wang-lynx.github.io/Hallucination-Lab/numerics.html) · [迁移](https://terry-wang-lynx.github.io/Hallucination-Lab/migration.html) · [来源与归属](https://terry-wang-lynx.github.io/Hallucination-Lab/provenance.html) · [参与贡献](https://terry-wang-lynx.github.io/Hallucination-Lab/contributing.html)
@@ -81,6 +81,16 @@ objective = weighted({
 ```
 
 ## 计算范围
+
+若多个可微目标对同一份输入评分，AF3 可以在一次主干前向计算之后分别计算各目标的梯度。上下文退出前，中间数组会占用设备显存。启用前请在自己的运行环境中对照默认路径的损失和梯度，并测量显存。原生 MSA 路径现在只读取抽中的行，沿用上游行抽样分布与比对统计量。
+
+```python
+with backend.retained_prediction(logits, key, controls) as step:
+    first = step.evaluate()
+    second = step.evaluate(other_objective)
+```
+
+在 AF3 构造时设置 `retain_pullback=True`，普通梯度步骤也可使用这条反向传播路径。最终比较候选时，`assessment.score_hard_candidates` 可以用同一个随机键给各个具名序列快照评分。每个标签都有独立记录，相同的独热输入在一次调用内只计算一次。
 
 AF2 使用单独安装的 ColabDesign 运行环境，仅对最后一次 recycle 求导，并默认开启同状态前向标量守卫。AF3 通过适配后的 trunk 与 distogram 路径求导，使用重新特征化的离散原子载体与软 query 特征（默认 `profile_mode="auto"` 在存在同源序列时保留原生 MSA profile）。AF3 的 diffusion 坐标和置信度只用于前向计算；验证锁定序列时请使用 `AF3.predict_hard_sequence()` 以原生离散输入重新特征化。离散序列优化步骤使用明确声明的直通代理梯度。
 

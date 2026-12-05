@@ -213,7 +213,9 @@ def test_true_logit_winner_and_extreme_finite_scaling():
             np.testing.assert_allclose(float(y[0, 0]), np.exp(-30), rtol=2e-5, atol=0)
 
 
-def test_jitted_hard_and_training_frontdoors_use_distinct_features(monkeypatch, tmp_path):
+@pytest.mark.parametrize("retain_pullback", [False, True])
+def test_jitted_hard_and_training_frontdoors_use_distinct_features(monkeypatch, tmp_path,
+                                                                  retain_pullback):
     """Execute actual AF3 adapter JIT wiring on CPU with small deterministic stand-ins."""
     import importlib.metadata
     import json
@@ -276,7 +278,7 @@ def test_jitted_hard_and_training_frontdoors_use_distinct_features(monkeypatch, 
     input_json.write_text(json.dumps({"sequences": [{"protein": {
         "id": "A", "sequence": "AG", "unpairedMsa": ">q\nAG\n>homolog\nGG\n"}}]}))
     model = AF3(input_json=input_json, design_chain="A", model_dir=tmp_path, bucket=2,
-                objective=lambda p, c: p.sequence[0, 0])
+                objective=lambda p, c: p.sequence[0, 0], retain_pullback=retain_pullback)
     key = np.array([0, 71], np.uint32)
     try:
         x = initial_logits(sequence="AG")
@@ -285,6 +287,7 @@ def test_jitted_hard_and_training_frontdoors_use_distinct_features(monkeypatch, 
         hard = model.predict_hard_sequence("AR", key, autotune=False, diffusion_key=key)
         assert model.metadata["weight_files"] == ["weights.bin.zst"]
         assert model.metadata["profile_mode"] == "native"
+        assert model.metadata["retain_pullback"] is retain_pullback
         np.testing.assert_allclose(train.loss, hybrid["observed"][0, 0])
         assert train.gradient.shape == (2, 20) and train.gradient[0, 0] > 0
         assert np.count_nonzero(hybrid["observed"][0]) == 20

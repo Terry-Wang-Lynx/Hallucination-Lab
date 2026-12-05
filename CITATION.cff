@@ -5,6 +5,6 @@ type: software
 authors:
   - family-names: "Wang"
     given-names: "Tianyi"
-version: "0.3.0rc3"
+version: "0.3.0rc4"
 license: Apache-2.0
 repository-code: "https://github.com/Terry-Wang-Lynx/Hallucination-Lab"

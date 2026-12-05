@@ -65,11 +65,14 @@ include tests/conftest.py
 include tests/test_af2_model_bank.py
 include tests/test_af3_features.py
 include tests/test_af3_mapping.py
+include tests/test_af3_msa_routing.py
+include tests/test_af3_pullback.py
 include tests/test_assessment.py
 include tests/test_contracts.py
 include tests/test_diagnostics.py
 include tests/test_engine.py
 include tests/test_failure_evidence.py
+include tests/test_hard_candidates.py
 include tests/test_loss_oracles.py
 include tests/test_losses.py
 include tests/test_mutation_identity.py

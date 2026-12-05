@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import haiku as hk
-import jax
 import jax.numpy as jnp
 from alphafold3.model.components import haiku_modules as hm
 from alphafold3.model.components import utils
@@ -54,20 +53,13 @@ class DesignEvoformer(evoformer_network.Evoformer):
         extra_msa_target_feat, msa_stack) stay identical to af3.bin.
         """
         dtype = pair_activations.dtype
+        msa_batch, source_rows, key = featmod.sample_msa_rows(
+            key, msa_batch, self.config.num_msa, featurization.gumbel_argsort_sample_idx)
         if self._soft_msa_query:
-            # Select the same rows as native shuffle/truncate before expanding
-            # the one-hot features. Carry source row IDs through the permutation.
-            key, sample_key = jax.random.split(key)
-            logits = (jnp.clip(jnp.sum(msa_batch.mask, axis=-1), 0.0, 1.0) - 1.0) * 1e6
-            index_order = featurization.gumbel_argsort_sample_idx(sample_key, logits)
-            source_rows = index_order[jnp.arange(self.config.num_msa)]
-            msa_batch = msa_batch.index_msa_rows(source_rows)
             msa_feat = featmod.create_msa_feat_with_soft_query(
                 msa_batch, self._pseudo_full, self._design_mask,
                 query_only=self._query_only, source_rows=source_rows).astype(dtype)
         else:
-            msa_batch, key = featurization.shuffle_msa(key, msa_batch)
-            msa_batch = featurization.truncate_msa_batch(msa_batch, self.config.num_msa)
             msa_feat = featurization.create_msa_feat(msa_batch).astype(dtype)
 
         msa_activations = hm.Linear(

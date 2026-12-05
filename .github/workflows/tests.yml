@@ -18,13 +18,18 @@ jobs:
       - run: python -m pytest -q
       - run: python scripts/audit_release.py
       - run: python -m build
-      - run: python scripts/audit_release.py --sdist dist/*.tar.gz
+      - run: python scripts/audit_release.py --sdist dist/*.tar.gz --wheel dist/*.whl
       - run: python -m twine check dist/*
       - name: Check installed wheel outside the source tree
         run: |
-          python -m venv /tmp/hallulab-wheel
-          /tmp/hallulab-wheel/bin/python -m pip install dist/*.whl jax
-          cd /tmp
-          /tmp/hallulab-wheel/bin/hallulab doctor
-          /tmp/hallulab-wheel/bin/hallulab run hallucination_lab.toy:build --max-steps 3
-          /tmp/hallulab-wheel/bin/hallulab run hallucination_lab.toy:build --resume runs/toy/checkpoint.npz
+          wheel_env="$RUNNER_TEMP/wheel-env"
+          wheel_tests="$(mktemp -d "$RUNNER_TEMP/wheel-tests.XXXXXX")"
+          python -m venv "$wheel_env"
+          "$wheel_env/bin/python" -m pip install dist/*.whl jax pytest
+          cp tests/conftest.py tests/test_af3*.py tests/test_assessment.py tests/test_hard_candidates.py "$wheel_tests"
+          cd "$wheel_tests"
+          unset PYTHONPATH
+          "$wheel_env/bin/python" -I -m pytest -q --import-mode=importlib .
+          "$wheel_env/bin/hallulab" doctor
+          "$wheel_env/bin/hallulab" run hallucination_lab.toy:build --max-steps 3
+          "$wheel_env/bin/hallulab" run hallucination_lab.toy:build --resume runs/toy/checkpoint.npz

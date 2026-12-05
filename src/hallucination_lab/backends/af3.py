@@ -1,4 +1,5 @@
 """AF3 trunk differentiation with hard-carrier chemistry and soft query features."""
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 import hashlib
@@ -135,6 +136,44 @@ def _load_parameters(params, model_dir):
     return parameters, provenance
 
 
+class _RetainedPrediction:
+    """Several scalar objective evaluations on one device-resident trunk result."""
+
+    def __init__(self, prediction, pullback, head, controls, precision):
+        self._prediction = prediction
+        self._pullback = pullback
+        self._head = head
+        self._controls = controls
+        self._matmul_precision = precision
+
+    @with_precision
+    def evaluate(self, objective=None, *, gradient=True, prediction=False):
+        """Score the configured or supplied objective and optionally return its logit gradient."""
+        import jax
+        if self._pullback is None:
+            raise RuntimeError("Retained prediction is outside its context")
+        head = self._head if objective is None else objective
+
+        def score(predicted):
+            # Give each callback its own containers while sharing immutable device arrays.
+            view, controls = jax.tree_util.tree_map(lambda leaf: leaf, (predicted, self._controls))
+            return objective_result(head(view, controls))
+
+        if gradient:
+            # Token identities, indices and masks can be integer or boolean leaves.
+            # allow_int gives them JAX's float0 cotangents for the model pullback.
+            (loss, metrics), cotangent = jax.value_and_grad(
+                score, has_aux=True, allow_int=True)(self._prediction)
+            (grad,) = self._pullback(cotangent)
+        else:
+            loss, metrics = score(self._prediction)
+            grad = None
+        return evaluation(loss, metrics, grad, self._prediction if prediction else None)
+
+    def _release(self):
+        self._prediction = self._pullback = self._head = self._controls = None
+
+
 class AF3:
     """One designed protein chain in an otherwise arbitrary AF3 input.
 
@@ -142,10 +181,15 @@ class AF3:
     inference. Positions are zero-based within design_chain. No diffusion
     backpropagation: full_prediction() is explicitly forward-only.
     """
+    _retain_pullback = False
+
     def __init__(self, *, input_json, design_chain, objective, model_dir,
                  design_positions=None, bucket=256, recycles=0, remat=True,
                  configure=None, attention="xla", template_gradient=False, matmul_precision="highest",
-                 profile_mode="auto"):
+                 profile_mode="auto", retain_pullback=False):
+        if type(retain_pullback) is not bool:
+            raise ValueError("retain_pullback must be boolean")
+        self._retain_pullback = retain_pullback
         import haiku as hk
         import jax
         numerics = numerical_policy(matmul_precision)
@@ -264,6 +308,8 @@ class AF3:
                                       batch, full, full, key, diffusion_key=diffusion_key)
 
         self._forward = jax.jit(scored_prediction)
+        self._predict = jax.jit(prediction)
+        self._head = jax.jit(lambda predicted, controls: objective(predicted, controls))
         self._gradient_full = jax.jit(jax.value_and_grad(scored_prediction, argnums=1, has_aux=True))
         self._score = jax.jit(score)
         self._gradient = jax.jit(jax.value_and_grad(score, argnums=1, has_aux=True))
@@ -289,6 +335,7 @@ class AF3:
                          "ref_max_modified_date": _REFERENCE_CUTOFF.isoformat(),
                          "backend": "af3", "jax": jax.__version__, "bucket": bucket,
                          "recycles": recycles, "recycle_gradient": "last", "remat": remat,
+                         "retain_pullback": retain_pullback,
                          "input_sha256": hashlib.sha256(raw_input).hexdigest(),
                          "sequence": self.sequence, "design_chain": design_chain,
                          "design_positions": positions.tolist(), "design_tokens": self.token_indices.tolist(),
@@ -354,12 +401,47 @@ class AF3:
     def _carrier(self, logits, controls):
         return self._batch(self.sequence_from_logits(logits, controls))
 
-    @with_precision
-    def evaluate(self, logits, key, controls=None, *, gradient=True, prediction=False):
+    def _prepare(self, logits, key, controls):
         values, key, controls = inputs(logits, key, controls, self.design_length)
         if controls["dropout"]:
             raise ValueError("AF3 dropout is not implemented; use configure for supported model options")
-        batch = self._carrier(values, controls)
+        return values, key, controls, self._carrier(values, controls)
+
+    @contextmanager
+    def retained_prediction(self, logits, key, controls=None):
+        """Retain the trunk VJP for multiple objectives at this exact input state.
+
+        Within the context, step.evaluate() accepts an optional objective with
+        the same (prediction, controls) signature as the configured one. Each
+        gradient request runs that objective's backward pass and the trunk
+        pullback. Rematerialized layers may recompute inside the backward pass.
+        Trunk outputs and autodiff residuals remain on device until context exit.
+        """
+        import jax
+        with jax.default_matmul_precision(self._matmul_precision):
+            values, key, controls, batch = self._prepare(logits, key, controls)
+            # Snapshot the caller's mutable inputs. Keep large, resident model
+            # weights and the prepared batch explicit operands to the compiled trunk.
+            controls = jax.device_put(jax.tree_util.tree_map(
+                lambda leaf: leaf.copy() if isinstance(leaf, np.ndarray) else leaf, controls))
+            key = jax.device_put(key.copy())
+
+            def predict(x):
+                return self._predict(self._full_parameters, x, batch, key, controls)
+
+            step = _RetainedPrediction(*jax.vjp(predict, values.copy()), self._head, controls,
+                                       self._matmul_precision)
+        try:
+            yield step
+        finally:
+            step._release()
+
+    @with_precision
+    def evaluate(self, logits, key, controls=None, *, gradient=True, prediction=False):
+        if gradient and self._retain_pullback:
+            with self.retained_prediction(logits, key, controls) as step:
+                return step.evaluate(prediction=prediction)
+        values, key, controls, batch = self._prepare(logits, key, controls)
         predicted = None
         if prediction:
             if gradient:
@@ -387,10 +469,7 @@ class AF3:
         evaluate() and its gradient path are unaffected. Set autotune=False only
         when the selected kernels are already qualified for the device and shape.
         """
-        values, key, controls = inputs(logits, key, controls, self.design_length)
-        if controls["dropout"]:
-            raise ValueError("AF3 dropout is not implemented; use configure for supported model options")
-        batch = self._carrier(values, controls)
+        values, key, controls, batch = self._prepare(logits, key, controls)
         _, full = self._features(values, controls)
         return self._export_prediction(batch, full, key, diffusion_key, autotune,
                                        native_input=False)

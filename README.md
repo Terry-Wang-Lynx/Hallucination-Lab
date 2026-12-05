@@ -8,7 +8,7 @@
 [![Docs](https://img.shields.io/badge/docs-online-0066cc)](https://terry-wang-lynx.github.io/Hallucination-Lab/)
 
 > **Protein hallucination, open to customization.**  
-> `0.3.0rc3` (Release candidate) · Distribution: `hallucination-lab` · Python package: `hallucination_lab` · CLI: `hallulab`
+> `0.3.0rc4` (Release candidate) · Distribution: `hallucination-lab` · Python package: `hallucination_lab` · CLI: `hallulab`
 
 **Documentation** ([live site](https://terry-wang-lynx.github.io/Hallucination-Lab/); offline HTML copies also in `docs/`):  
 [Overview](https://terry-wang-lynx.github.io/Hallucination-Lab/) · [Install](https://terry-wang-lynx.github.io/Hallucination-Lab/install.html) · [Use](https://terry-wang-lynx.github.io/Hallucination-Lab/guide.html) · [API](https://terry-wang-lynx.github.io/Hallucination-Lab/api.html) · [Numerics](https://terry-wang-lynx.github.io/Hallucination-Lab/numerics.html) · [Migration](https://terry-wang-lynx.github.io/Hallucination-Lab/migration.html) · [Attribution](https://terry-wang-lynx.github.io/Hallucination-Lab/provenance.html) · [Contribute](https://terry-wang-lynx.github.io/Hallucination-Lab/contributing.html)
@@ -79,6 +79,16 @@ Run the full CPU test, lint, and release-hygiene suite without GPU or model weig
 ```
 
 ## Computational scope
+
+AF3 can reuse a trunk forward pass when several differentiable objectives score the same inputs. The context holds intermediate arrays on device until exit. Check available memory and compare the loss and gradients against the default fused path for your runtime before enabling it. The native MSA path now gathers only the sampled rows while retaining the upstream row distribution and alignment statistics.
+
+```python
+with backend.retained_prediction(logits, key, controls) as step:
+    first = step.evaluate()
+    second = step.evaluate(other_objective)
+```
+
+Set `retain_pullback=True` on the AF3 constructor to use this differentiation path for ordinary gradient steps. For final candidate selection, `assessment.score_hard_candidates` scores named sequence snapshots with one fixed key and returns a score for every label. Identical categorical inputs share one evaluation within the call.
 
 AF2 uses a separately installed ColabDesign runtime and differentiates through the final recycle with an optional same-state forward scalar guard. AF3 differentiates through its adapted trunk and distogram paths using a re-featurized hard atom carrier and soft query features (preserving native MSA profiles when homologs are present under `profile_mode="auto"`). AF3 diffusion coordinates and confidence remain forward-only; use `AF3.predict_hard_sequence()` to validate a locked sequence with native hard inputs. Hard-sequence optimization steps use a declared straight-through surrogate.
 

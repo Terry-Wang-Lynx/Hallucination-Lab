@@ -24,6 +24,58 @@ def _digest(array):
     return hashlib.sha256(array.tobytes(order="C")).hexdigest()
 
 
+def score_hard_candidates(backend, candidates, *, key, controls=None, objective_id=None):
+    """Score named snapshots as categorical inputs under one fixed model key.
+
+    Pass a mapping such as {"endpoint": run.state.logits, "best": run.state.best_logits}
+    after at least one update. Each distinct one-hot input is evaluated once in
+    this call. Labels are preserved and ties keep input order. A training loss
+    is never used as the score. The backend must be deterministic at a fixed
+    input, key and controls. Set objective_id to identify the caller's objective
+    when comparing reports. An evaluation error propagates to the caller.
+    """
+    from collections.abc import Mapping
+    from .backends.common import inputs
+    from .steps import _identities
+
+    if not isinstance(candidates, Mapping) or not candidates:
+        raise ValueError("Provide a nonempty mapping of named candidate logits")
+    if any(not isinstance(name, str) or not name for name in candidates):
+        raise ValueError("Each candidate needs a nonempty string label")
+    if objective_id is not None and (not isinstance(objective_id, str) or not objective_id.strip()):
+        raise ValueError("objective_id must be a nonempty string when supplied")
+    metadata = json.loads(_json(backend.metadata))
+    hard_controls = {**(controls or {}), "soft": 1.0, "hard": 1.0}
+    rows = {}
+    unique = {}
+    for name, raw in candidates.items():
+        values, key, hard_controls = inputs(raw, key, hard_controls, backend.design_length)
+        ids = values.argmax(axis=-1)
+        hard = np.eye(20, dtype=np.float32)[ids]
+        identities = _identities(backend, values, hard_controls)
+        if identities != _identities(backend, hard, hard_controls):
+            raise ValueError(f"One-hot conversion changes native sequence identity for {name}")
+        identity = _digest(hard)
+        unique.setdefault(identity, hard)
+        rows[name] = {"source_logits_sha256": _digest(values), "hard_input_sha256": identity,
+                      "sequences": list(identities)}
+
+    scores = {}
+    for identity, hard in unique.items():
+        evaluated = backend.evaluate(hard, key.copy(), deepcopy(hard_controls), gradient=False)
+        loss = float(evaluated.loss)
+        metrics = {k: float(v) for k, v in evaluated.metrics.items()}
+        if not np.isfinite(loss) or not all(np.isfinite(v) for v in metrics.values()):
+            raise FloatingPointError("Nonfinite hard candidate score")
+        scores[identity] = {"loss": loss, "metrics": metrics}
+    for row in rows.values():
+        row.update(deepcopy(scores[row["hard_input_sha256"]]))
+    return {"format": 1, "backend": metadata, "objective_id": objective_id,
+            "candidates": rows, "unique_evaluations": len(scores),
+            "best": min(rows, key=lambda name: rows[name]["loss"]),
+            "key": key.tolist(), "controls": json.loads(_json(hard_controls))}
+
+
 def paired_evaluate(backend, before_logits, after_logits, *, conditions, output=None):
     """Evaluate both endpoints with identical keys, controls, and backend.
 

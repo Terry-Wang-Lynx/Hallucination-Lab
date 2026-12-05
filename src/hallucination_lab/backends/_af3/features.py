@@ -1,11 +1,27 @@
+# Copyright 2024 DeepMind Technologies Limited
 # Copyright 2026 AlphaFold3 Hallucination Contributors
 # Modifications Copyright 2026 Hallucination Lab contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Soft query feature injection; adapted from AlphaFold3 Hallucination (NOTICE)."""
+"""AF3 row sampling and soft query features. Upstream attribution: NOTICE."""
 from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+
+
+def sample_msa_rows(key, msa, num_msa, sample_order):
+    """Apply AF3 shuffle/truncation to row IDs before gathering the MSA once.
+
+    sample_order is the runtime's padding-consistent Gumbel sampler. Keeping
+    native arange indexing also preserves its fixed output depth for short
+    inputs. MSA.index_msa_rows gathers rows, masks and deletions together and
+    keeps the full-input profile, deletion mean and alignment count.
+    """
+    next_key, sample_key = jax.random.split(key)
+    logits = (jnp.clip(jnp.sum(msa.mask, axis=-1), 0.0, 1.0) - 1.0) * 1e6
+    row_order = sample_order(sample_key, logits)
+    source_rows = row_order[jnp.arange(num_msa)]
+    return msa.index_msa_rows(source_rows), source_rows, next_key
 
 
 def inject_soft_sequence(aatype_one_hot: jnp.ndarray, profile: jnp.ndarray,
