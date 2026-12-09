@@ -26,3 +26,15 @@ No model parameters, databases, or third-party runtime installations are
 included. They are obtained separately and retain their own terms. AF3
 parameters and outputs have terms separate from the Apache-2.0 code license.
 This independent project is not affiliated with Google DeepMind.
+
+The optional native AF3 R10 wrapper builds against ColabFold CUDA by Sergey
+Ovchinnikov and contributors, revision 11f29c46747a7c20627436b85bf5c46a70245545
+(https://github.com/sokrypton/colabfold-cuda). ColabFold CUDA's own code carries
+the following notice. Its third-party files retain the terms listed upstream.
+
+"THE BEER-WARE LICENSE" (Revision 42):
+
+Sergey Ovchinnikov <https://github.com/sokrypton> wrote this. As long as you
+retain this notice you can do whatever you want with this stuff. If we meet
+some day, and you think this stuff is worth it, you can buy me a beer in
+return.
