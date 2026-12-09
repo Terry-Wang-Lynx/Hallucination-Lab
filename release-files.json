@@ -63,6 +63,8 @@
     "src/hallucination_lab/backends/_af3/trunk.py",
     "src/hallucination_lab/backends/_cuda/__init__.py",
     "src/hallucination_lab/backends/_cuda/carrier.py",
+    "src/hallucination_lab/backends/_cuda/msa.py",
+    "src/hallucination_lab/backends/_cuda/reference_cache.py",
     "src/hallucination_lab/backends/_cuda/trunk_forward.py",
     "src/hallucination_lab/backends/_cuda/trunk_grad.py",
     "src/hallucination_lab/backends/af2.py",

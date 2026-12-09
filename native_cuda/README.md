@@ -12,20 +12,36 @@ default. See [NOTICE](../NOTICE) for attribution.
 
 Linux and NVIDIA CUDA. The qualified build is CUDA 13.0 on a GeForce RTX
 4090 (SM89). Use the [existing AF3 runtime](../environments/af3-runtime.json).
-The input is standard AF3 JSON with one unmodified protein, optionally one
-noncovalent, single-code CCD ligand, query-only MSA and empty templates.
-Use explicit empty `unpairedMsa`, `pairedMsa` and `templates` fields for a
-query-only protein. The native carrier requires the two identical query
-rows generated for this input by the pinned AF3 featuriser. Use a bucket
-that holds all protein and ligand tokens. Both conditions can share the
-same CUDA runtime and run sequentially.
+Supply prepared AF3 JSON with inline MSA data and a token bucket that holds
+all chains and any ligand. This backend accepts these inputs:
 
-The supported optimization output is distogram logits. Objectives may
-also directly use the relaxed design sequence. Dropout, homolog MSA,
-real templates, pair/single embedding gradients and diffusion gradients
-are outside this backend's scope. Coordinate export via inherited
-`AF3` methods uses JAX. Use independently installed original AF3 R10 for
-hard-sequence validation against an original-AF3 protocol.
+| Design input | Homolog MSA |
+| --- | --- |
+| One designed protein, optionally one standard noncovalent CCD ligand | Empty or on the designed protein |
+| Two noncovalent proteins with a query-only designed binder | On the fixed target |
+
+Use `templates: []` and `pairedMsa: ""` on each protein. Put the unpaired
+A3M in `unpairedMsa`, with the input sequence as the first record. For a
+query-only chain use `unpairedMsa: ""`. Set `design_chain` to the chain
+whose sequence should change. Only the designated mutable positions
+receive a sequence gradient. The one-protein query-only path retains its
+two-row carrier and can share a CUDA runtime across sequential conditions.
+
+For homolog MSA set `cuda_r10.msa_cap` (or `CudaR10Runtime(msa_cap=...)` in
+Python) to a budget greater than 2 and at most 1024. The CUDA trunk drops
+padding and preserves the full native AF3 profile and deletion mean. If
+the alignment is deeper than the budget, it selects a reproducible
+subset of active rows for each key and keeps the original query in row
+zero. All eleven passes in one evaluation use the same selected rows.
+Original AF3 can resample its rows at every recycle. On the pinned AF3
+runtime, the backend also caches deterministic reference conformers and
+lets AF3 apply its usual per-input augmentation. Compare the structure
+predictions and throughput on your workload when changing the row budget.
+
+Training uses distogram logits and can also score the relaxed sequence
+directly. The inherited coordinate export uses the original JAX AF3
+path and its native alignment. For independently reproduced hard-sequence
+validation, run original AF3 R10 on the full prepared input.
 
 ## Build the native libraries and pack local weights
 
@@ -54,7 +70,8 @@ compiled libraries or internal experiment data are included.
 Add the following to the [AF3 example configuration](../examples/af3.config.json)
 and choose the bucket for your input. In a subprocess with a GPU AF3 JAX runtime,
 set `XLA_PYTHON_CLIENT_PREALLOCATE=false` before model initialization so that
-JAX and the native libraries can share memory.
+JAX and the native libraries can share memory. Use `msa_cap: 2` for
+the one-protein query-only path.
 
 ```json
 {
@@ -63,7 +80,8 @@ JAX and the native libraries can share memory.
     "forward_library": "cuda-build/forward/libsbp_af3_trunk_r10.so",
     "gradient_library": "cuda-build/gradient/libsbp_af3_grad_r10.so",
     "weight_bundle": "cuda-weights",
-    "precision": "mixed"
+    "precision": "mixed",
+    "msa_cap": 1024
   }
 }
 ```
