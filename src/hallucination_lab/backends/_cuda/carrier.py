@@ -5,13 +5,16 @@ import numpy as np
 from .trunk_forward import pack_af3_batch
 
 
-def pack(batch):
-    active = np.flatnonzero(np.asarray(batch['msa_mask']).any(axis=1))
-    if not np.array_equal(active, [0, 1]):
-        raise ValueError('Native carrier must contain exactly two active query rows')
+def pack(batch, *, msa_rows=None):
     compact = dict(batch)
+    query_only = msa_rows is None
+    if query_only:
+        active = np.flatnonzero(np.asarray(batch['msa_mask']).any(axis=1))
+        if not np.array_equal(active, [0, 1]):
+            raise ValueError('Native carrier must contain exactly two active query rows')
+        msa_rows = slice(0, 2)
     for field in ('msa', 'msa_mask', 'deletion_matrix'):
-        compact[field] = batch[field][:2]
+        compact[field] = batch[field][msa_rows]
     keys = ('token_atoms_to_queries', 'queries_to_keys', 'queries_to_token_atoms',
             'tokens_to_queries', 'tokens_to_keys')
     gathers = {name: (batch[f'{name}:gather_idxs'], batch[f'{name}:gather_mask']) for name in keys}
@@ -20,7 +23,7 @@ def pack(batch):
         bonds.extend((batch[f'{name}:gather_idxs'], batch[f'{name}:gather_mask']))
     bond_matrix, *_ = build_bond_matrix(len(batch['aatype']), *bonds)
     return pack_af3_batch({**compact, 'token_bonds': bond_matrix}, gathers=gathers,
-                          compact_query_only_msa=True, always_include_bond_matrix=True)
+                          compact_query_only_msa=query_only, always_include_bond_matrix=True)
 
 
 def bind_carrier(engine, carrier, batch):

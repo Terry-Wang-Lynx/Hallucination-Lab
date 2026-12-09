@@ -60,7 +60,7 @@ objective = weighted({
 
 See [examples/af2.py](examples/af2.py), [examples/af3.py](examples/af3.py), [examples/stages.py](examples/stages.py), and [examples/customize.py](examples/customize.py) for complete runnable factory scripts and custom step/objective patterns, and [Install](https://terry-wang-lynx.github.io/Hallucination-Lab/install.html) for pinned Linux/CUDA runtime setup for AF2 and AF3.
 
-For deterministic query-only AF3 hallucination, the optional [native CUDA R10 backend](native_cuda/README.md) supports FP32 and mixed-precision training with a saved final-pass gradient.
+The optional [native CUDA R10 backend](native_cuda/README.md) runs FP32 or mixed-precision AF3 training with a saved final-pass gradient. It accepts query-only inputs, unpaired MSA on one designed protein, and unpaired MSA on a fixed target with a query-only binder.
 
 ## Repository layout and CPU verification
 

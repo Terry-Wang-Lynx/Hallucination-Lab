@@ -1,4 +1,4 @@
-"""Optional native CUDA R10 distogram backend for query-only AF3 inputs."""
+"""Optional native CUDA R10 distogram backend for AF3 designs with optional unpaired MSA."""
 
 from contextlib import ExitStack
 import json
@@ -10,11 +10,15 @@ import numpy as np
 from ..provenance import sha256_file
 from ..sequence import relax
 from ..types import Prediction, objective_result
-from .af3 import AF3
+from .af3 import AF3, _profile_mode
 from .common import evaluation, with_precision
 from ._cuda.carrier import bind_carrier, pack
-from ._cuda.trunk_forward import Precision, TrunkForwardEngine, build_soft_sequence
-from ._cuda.trunk_grad import GradPrecision, TrunkGradEngine
+from ._cuda.msa import MAX_MSA_ROWS, MsaRows
+from ._cuda.reference_cache import ReferenceCache
+from ._cuda.trunk_forward import (
+    Precision, ProfileMode as ForwardProfileMode, TrunkForwardEngine, build_soft_sequence,
+)
+from ._cuda.trunk_grad import GradPrecision, ProfileMode as GradProfileMode, TrunkGradEngine
 
 
 _NUMERICS = {
@@ -51,9 +55,12 @@ class CudaR10Runtime:
     """
 
     def __init__(self, *, forward_library, gradient_library, weight_bundle,
-                 precision="mixed", device_id=0):
+                 precision="mixed", device_id=0, msa_cap=2):
         if precision not in _NUMERICS:
             raise ValueError("precision must be fp32 or mixed")
+        if type(msa_cap) is not int or not 2 <= msa_cap <= MAX_MSA_ROWS:
+            raise ValueError(f"msa_cap must be an integer from 2 to {MAX_MSA_ROWS}")
+        self.msa_cap = msa_cap
         forward_library = Path(forward_library).resolve(strict=True)
         gradient_library = Path(gradient_library).resolve(strict=True)
         weight_bundle = Path(weight_bundle).resolve(strict=True)
@@ -62,20 +69,21 @@ class CudaR10Runtime:
         self._lock = RLock()
         self._stack = ExitStack()
         self._closed = False
+        self._bound_carrier = None
         self.metadata = {
             "checkpoint_sha256": proof["checkpoint_sha256"],
             "bundle_manifest_sha256": proof["manifest_sha256"],
             "forward_library_sha256": sha256_file(forward_library),
             "gradient_library_sha256": sha256_file(gradient_library),
             "precision": precision, "prefix_precision": prefix.name, "last_precision": last.name,
-            "device_id": device_id,
+            "device_id": device_id, "msa_cap": msa_cap,
         }
         with ExitStack() as cleanup:
             self._forward = cleanup.enter_context(TrunkForwardEngine(
-                forward_library, weight_bundle, device_id=device_id, precision=prefix, msa_cap=2))
+                forward_library, weight_bundle, device_id=device_id, precision=prefix, msa_cap=msa_cap))
             self._last = cleanup.enter_context(TrunkGradEngine(
                 gradient_library, weight_bundle, device_id=device_id, precision=last,
-                msa_cap=2, atom_cache_capacity=4, deterministic=True))
+                msa_cap=msa_cap, atom_cache_capacity=4, deterministic=True))
             info = self._last.readiness()
             if not info["weights_frozen"] or info["nonzero_weight_grad_ptrs"]:
                 raise RuntimeError("The CUDA distogram adjoint must keep AF3 weights frozen")
@@ -84,6 +92,7 @@ class CudaR10Runtime:
     def close(self):
         with self._lock:
             self._closed = True
+            self._bound_carrier = None
             self._stack.close()
 
     def __enter__(self):
@@ -95,21 +104,44 @@ class CudaR10Runtime:
         self.close()
 
 
-def _check_input(doc):
+def _check_input(doc, design_chain=None):
     entries = doc["sequences"]
     proteins = [record["protein"] for record in entries if "protein" in record]
     ligands = [record["ligand"] for record in entries if "ligand" in record]
-    if len(proteins) != 1 or len(ligands) > 1 or len(entries) != 1 + len(ligands):
-        raise ValueError("CUDA R10 requires one protein and optionally one CCD ligand")
+    if (len(proteins) not in (1, 2) or len(ligands) > 1
+            or len(entries) != len(proteins) + len(ligands) or (len(proteins) == 2 and ligands)):
+        raise ValueError("CUDA R10 supports one protein with an optional CCD ligand, or two proteins")
+    ids = []
     for record in proteins + ligands:
         chain = record["id"]
-        if not isinstance(chain, str) and not (isinstance(chain, list) and len(chain) == 1):
+        if isinstance(chain, list) and len(chain) == 1:
+            chain = chain[0]
+        if not isinstance(chain, str) or not chain:
             raise ValueError("CUDA R10 supports a single copy of each input chain")
+        ids.append(chain)
+    if len(set(ids)) != len(ids):
+        raise ValueError("CUDA R10 requires distinct chain identifiers")
     if (doc.get("bondedAtomPairs") or doc.get("userCCD") or doc.get("userCCDPath")
-            or proteins[0].get("templates") != []):
+            or any(p.get("templates") != [] or p.get("modifications") for p in proteins)):
         raise ValueError("CUDA R10 requires empty templates and standard, noncovalent inputs")
     if ligands and (len(ligands[0].get("ccdCodes", [])) != 1 or ligands[0].get("smiles")):
         raise ValueError("CUDA R10 supports one noncovalent ligand with a standard CCD code")
+    if any(p.get("pairedMsa") for p in proteins):
+        raise ValueError("CUDA R10 accepts unpaired MSA only")
+    if any(("unpairedMsaPath" in p or "pairedMsaPath" in p
+            or not isinstance(p.get("unpairedMsa", ""), str)) for p in proteins):
+        raise ValueError("CUDA R10 requires inline unpaired MSA")
+    if len(proteins) == 2:
+        if design_chain not in ids:
+            raise ValueError("design_chain must identify one of the two protein chains")
+        design_index = ids.index(design_chain)
+        if any("unpairedMsa" not in p for p in proteins):
+            raise ValueError("For two proteins, specify inline unpairedMsa on both chains")
+        if (_profile_mode([proteins[design_index]], "auto") != "query_only"
+                or _profile_mode([proteins[1 - design_index]], "auto") != "native"):
+            raise ValueError("For two proteins, only the fixed target may carry an unpaired MSA")
+        return "native"
+    return _profile_mode([{"unpairedMsa": "", **proteins[0]}], "auto")
 
 
 def _evaluate_head(objective, make_prediction, raw, pseudo, controls, pullback, native_backward):
@@ -142,20 +174,34 @@ class AF3CUDA(AF3):
 
     def __init__(self, *, runtime, input_json, design_chain, objective, model_dir,
                  design_positions=None, bucket=256, template_gradient=False):
-        _check_input(json.loads(Path(input_json).read_bytes()))
+        profile_mode = _check_input(json.loads(Path(input_json).read_bytes()), design_chain)
+        native = profile_mode == "native"
+        if native and runtime.msa_cap <= 2:
+            raise ValueError("Homolog MSA requires CudaR10Runtime(msa_cap=...) greater than 2")
         if runtime._closed:
             raise RuntimeError("The CUDA runtime has been closed")
         self._runtime = runtime
         self._packed = None
+        self._msa_rows = MsaRows(runtime.msa_cap) if native else None
+        self._reference_cache = ReferenceCache.from_runtime() if native else None
         super().__init__(input_json=input_json, design_chain=design_chain, objective=objective,
                          model_dir=model_dir, design_positions=design_positions, bucket=bucket,
-                         recycles=10, profile_mode="query_only", template_gradient=template_gradient)
+                         recycles=10, profile_mode=profile_mode, template_gradient=template_gradient)
         if self.metadata["weight_sha256"] != runtime.metadata["checkpoint_sha256"]:
             self.close()
             raise ValueError("CUDA and original AF3 selected different parameter bytes")
         self.metadata.update(backend="af3_cuda_r10", native_gradient=["distogram"],
-                             training_key_policy="deterministic identical query rows",
+                             training_key_policy=("fixed active MSA subset per key, query pinned"
+                                                  if native else "deterministic identical query rows"),
+                             cached_native_reference=self._reference_cache is not None,
                              cuda_r10=dict(runtime.metadata))
+
+    def _batch(self, sequence):
+        cache = self._reference_cache
+        if cache is None or sequence == self._cached_sequence:
+            return super()._batch(sequence)
+        with cache.use():
+            return super()._batch(sequence)
 
     def retained_prediction(self, logits, key, controls=None):
         raise NotImplementedError("CUDA R10 retains one tape inside each evaluate() call")
@@ -168,25 +214,33 @@ class AF3CUDA(AF3):
         with runtime._lock:
             if runtime._closed:
                 raise RuntimeError("The CUDA runtime has been closed")
-            values, _, settings, batch = self._prepare(logits, key, controls)
-            if self._packed is None or self._packed[0] is not batch:
-                self._packed = (batch, pack(batch))
-            carrier = self._packed[1]
+            values, model_key, settings, batch = self._prepare(logits, key, controls)
+            native = self._msa_rows is not None
+            selection, rows = self._msa_rows.select(batch, model_key) if native else (None, None)
+            if self._packed is None or self._packed[0] is not batch or self._packed[1] != selection:
+                self._packed = (batch, selection, pack(batch, msa_rows=rows))
+            carrier = self._packed[2]
             if gradient:
                 pseudo, pullback = jax.vjp(lambda x: relax(x, settings), values)
             else:
                 pseudo, pullback = relax(values, settings), None
             host_pseudo = np.asarray(pseudo, dtype=np.float32)
             full, mask = build_soft_sequence(self.bucket, self.token_indices, host_pseudo)
-            runtime._forward.set_carrier(carrier)
-            stats = runtime._forward.run(pseudo_seq=full, design_mask=mask, recycles=9,
-                                         return_distogram=False)["stats"]
+            if runtime._bound_carrier is not carrier:
+                runtime._bound_carrier = None
+                runtime._forward.set_carrier(carrier)
+                bind_carrier(runtime._last, carrier, batch)
+                runtime._bound_carrier = carrier
+            stats = runtime._forward.run(
+                pseudo_seq=full, design_mask=mask, recycles=9, return_distogram=False,
+                profile_mode=ForwardProfileMode.NATIVE if native else ForwardProfileMode.QUERY_ONLY,
+            )["stats"]
             if stats["passes_run"] != 10:
                 raise RuntimeError("Incomplete CUDA R10 prefix")
-            bind_carrier(runtime._last, carrier, batch)
             final = runtime._last.forward_save(
                 device_view=runtime._forward.last_device_view(), pseudo20=host_pseudo,
-                design_tokens=self.token_indices, template_gradient=self.metadata["template_gradient"])
+                design_tokens=self.token_indices, template_gradient=self.metadata["template_gradient"],
+                profile_mode=GradProfileMode.NATIVE if native else GradProfileMode.QUERY_ONLY)
             raw = final["distogram_logits"]
 
             def make_prediction(distogram, sequence):
@@ -201,4 +255,8 @@ class AF3CUDA(AF3):
 
     def close(self):
         self._packed = None
+        if self._msa_rows is not None:
+            self._msa_rows.clear()
+        if self._reference_cache is not None:
+            self._reference_cache.clear()
         super().close()
