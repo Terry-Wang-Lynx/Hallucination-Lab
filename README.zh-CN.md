@@ -62,6 +62,8 @@ objective = weighted({
 
 完整脚本示例见 [examples/af2.py](examples/af2.py)、[examples/af3.py](examples/af3.py)、[examples/stages.py](examples/stages.py) 与 [examples/customize.py](examples/customize.py)；AF2/AF3 的 Linux/CUDA 固定环境配置见 [安装文档](https://terry-wang-lynx.github.io/Hallucination-Lab/install.html)。
 
+无同源 MSA 的 AF3 幻觉设计可以使用可选的[原生 CUDA R10 后端](native_cuda/README.md)。它支持 FP32 和混合精度训练，并复用最后一轮前向计算的中间结果求梯度。
+
 ## 仓库结构与 CPU 验证
 
 - `src/hallucination_lab/`：核心优化引擎、序列松弛、distogram 损失、数值门控、成对评估、溯源与诊断工具，以及按需导入的 `AF2`、`AF3`、`Composite` 和 `Functional` 后端。
