@@ -1,20 +1,43 @@
+# Private and scratch areas
+/private/
+/.scratch/
+/work/
+
+# Credentials and secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*secret*.json
+.netrc
+.pypirc
+
+# Python, uv, and test caches
 __pycache__/
 *.py[cod]
-*.egg-info/
+*$py.class
+.venv/
+venv/
+.uv/
+.cache/
 .pytest_cache/
+.mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+
+# Build and packaging artifacts
 build/
 dist/
-.venv/
-runs/
-*.npz
-*.npy
-*.bin
-*.pkl
-.DS_Store
-
-.venv-*/
-external-af3/
-model-data/
-example-input/
+*.egg-info/
+*.egg
 *.whl
+*.tar.gz
+
+# Local temporary and OS files
+.tmp-*
+/.tmp/
+.DS_Store

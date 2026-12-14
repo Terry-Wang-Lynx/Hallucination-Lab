@@ -1,23 +1,73 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>可自定义的蛋白质 hallucination · Hallucination Lab</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#1d1d1f;font:18px/1.8 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}main{max-width:920px;margin:auto;padding:54px 28px 80px}h1{font-size:38px;line-height:1.2;letter-spacing:-.025em}h2{font-size:26px;line-height:1.4;margin-top:38px}h3{font-size:20px;line-height:1.5}a{color:#0066cc;text-underline-offset:3px}a:focus-visible{outline:3px solid #0066cc;outline-offset:3px}nav{display:flex;flex-wrap:wrap;gap:8px 19px;font-size:15px;margin-bottom:32px}p{margin:14px 0}.lead{font-size:21px}.muted,footer{color:#535359}code{font: .85em/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}pre{padding:18px;background:#f5f5f7;overflow-x:auto;line-height:1.6;border-radius:8px}pre code{font-size:14px;overflow-wrap:normal}.table{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:16px}td,th{text-align:left;vertical-align:top;padding:12px;border-bottom:1px solid #dedee3}th{background:#f5f5f7}li{margin:10px 0}footer{border-top:1px solid #dedee3;margin-top:46px;padding-top:18px;font-size:14px}.note{border-left:3px solid #68686d;padding-left:18px;margin:22px 0}@media(max-width:620px){main{padding:28px 18px 52px}h1{font-size:30px}h2{font-size:23px}.lead{font-size:19px}.table table{min-width:540px}}@media print{main{max-width:none;padding:0}nav{display:none}body{font-size:11pt}h1{font-size:24pt}h2{font-size:17pt;break-after:avoid}pre{white-space:pre-wrap;overflow:visible}.table{overflow:visible}.table table{min-width:0}td,th{font-size:10pt}tr{break-inside:avoid}}.languages{justify-content:flex-end;margin-bottom:18px;gap:10px;font-size:15px}.languages a[aria-current="page"]{color:#1d1d1f;font-weight:600;text-decoration:none}.languages span{color:#68686d}.doc-note{font-size:15px;color:#535359;margin-top:-18px;margin-bottom:26px}</style><link rel="alternate" hreflang="en" href="index.html"><link rel="alternate" hreflang="zh-CN" href="index.zh-CN.html"><link rel="alternate" hreflang="x-default" href="index.html"></head><body><main><nav class="languages" aria-label="语言切换"><a href="index.html" lang="en" hreflang="en">English</a><span aria-hidden="true">|</span><a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN" aria-current="page">简体中文</a></nav><nav aria-label="文档导航"><a href="index.zh-CN.html" hreflang="zh-CN">概览</a><a href="install.html" hreflang="en">安装</a><a href="guide.html" hreflang="en">使用</a><a href="api.html" hreflang="en">API</a><a href="numerics.html" hreflang="en">数值计算</a><a href="migration.html" hreflang="en">迁移</a><a href="provenance.html" hreflang="en">来源与归属</a><a href="contributing.html" hreflang="en">参与贡献</a></nav><p class="doc-note">本页为中文版主页；安装、使用、API 等详细文档目前为英文。</p><p class="muted">Hallucination Lab · 0.3.0rc4 · 候选发布版</p>
-<h1>可自定义的蛋白质 hallucination。</h1>
-<p class="lead">通过普通 Python 脚本，自定义优化目标、选择 AF2 或 AF3，并控制序列优化过程。</p>
-<p>框架提供模型适配器、数学目标函数、可替换的优化步骤、分阶段控制、检查点和明确的评估记录。模型运行环境与权重需要单独安装。</p>
-<h2>从一个数值示例开始</h2><pre><code>python3 -m venv .venv
-.venv/bin/python -m pip install &#x27;.[jax]&#x27;
-.venv/bin/hallulab doctor
-.venv/bin/hallulab run hallucination_lab.toy:build --max-steps 3
-.venv/bin/hallulab run hallucination_lab.toy:build --resume runs/toy/checkpoint.npz</code></pre>
-<p>请在解压后的源码目录中执行这些命令。toy 使用人工构造的二次目标函数，并非蛋白质预测模型。如果安装 wheel，请将 wheel 文件路径传给 pip，并在同一环境中安装 JAX。</p>
-<h2>可以自定义什么</h2>
-<div class="table"><table><thead><tr><th scope="col">层级</th><th scope="col">公开接口</th></tr></thead><tbody>
-<tr><td>模型</td><td>AF2、AF3、Functional 和 Composite 后端。</td></tr>
-<tr><td>目标函数</td><td>分布交叉熵、距离事件、排斥、接触、加权组合，或自定义的 JAX 可调用对象。</td></tr>
-<tr><td>优化</td><td>阶段控制与参数渐变、Adam 或 SGD、梯度变换，以及调用者自定义的优化步骤和观察器。</td></tr>
-<tr><td>记录</td><td>源码与运行环境身份、随机密钥、控制参数、被评估序列的身份、原子写入的检查点和显式导出。</td></tr>
-</tbody></table></div>
-<h2>计算范围</h2>
-<p>AF2 使用单独安装的 ColabDesign 运行环境。AF3 通过适配后的 trunk 与 distogram 路径求导；diffusion 坐标和置信度只用于前向计算。离散序列优化步骤使用明确声明的直通代理梯度。</p>
-<p>本工具提供数学目标函数。目标函数值降低本身不能证明折叠、亲和力或生物学功能。更改运行环境或梯度语义前，请阅读<a href="numerics.html" hreflang="en">数值计算约定（英文）</a>。</p>
-<h2>发行包内容</h2>
-<p>wheel 包含可导入的库和命令行工具。源码包还包含 HTML 文档、示例、运行环境配置、软件测试与构建检查。不随包提供模型权重、数据库或项目专用的设计数据集。</p>
-<footer>独立科研软件。项目代码采用 Apache-2.0 许可。外部运行环境、模型参数及输出仍受各自条款约束。</footer></main></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hallucination Lab · 文档入口</title>
+  <link rel="stylesheet" href="site.css">
+  <link rel="alternate" hreflang="en" href="index.html">
+  <link rel="alternate" hreflang="zh-CN" href="index.zh-CN.html">
+  <link rel="alternate" hreflang="x-default" href="index.html">
+</head>
+<body>
+  <main>
+    <nav aria-label="语言切换">
+      <a href="index.html" lang="en" hreflang="en">English</a>
+      <span aria-hidden="true">|</span>
+      <a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN" aria-current="page">简体中文</a>
+    </nav>
+
+    <header>
+      <p class="meta">Hallucination Lab · <code>0.1.0.dev0</code> · PR1 核心参考引擎</p>
+      <h1>Hallucination Lab</h1>
+      <p>PR1 AlphaFold 3 Distogram Hallucination 核心参考引擎（<code>hallucination-lab</code>）文档入口。源码中的详细技术文档目前为英文。</p>
+    </header>
+
+    <section aria-labelledby="scope">
+      <h2 id="scope">当前范围与边界</h2>
+      <p>仅面向未修改的官方 AlphaFold 3（提交 <code>b2f3d45fbfcacc5183bd5345d15df93571b8437f</code>）Trunk 与 Distogram 路径，不调用 <code>DiffusionHead</code> 与 <code>ConfidenceHead</code>。</p>
+      <div class="notice">
+        <p><strong>外部前置条件与限制：</strong>官方 AlphaFold 3 与合法获取的 <code>af3.bin</code> 权重需单独准备，不随仓库或发行包提供。Distogram 输出为反射不变的距离分布，计算结果不能证明三维手性、结合亲和力或实验生物学功能。</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="docs">
+      <h2 id="docs">当前源码使用说明与限制</h2>
+      <ul>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/README.zh-CN.md">README（中文首页）</a> · <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md" hreflang="en">安装、快速开始与测试指南（英文）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/known-limitations.md" hreflang="en">已知限制与 PR1 范围边界（英文）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/core-math.md" hreflang="en">核心数学规格说明（英文）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/parameter-reference.md" hreflang="en">完整参数参考（英文）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/M4-config-and-cli.md" hreflang="en">配置、Python API 与 CLI 契约（英文）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/performance-baseline.md" hreflang="en">性能基线记录（英文）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/README.md" hreflang="en">最小探针与扩展示例说明（英文）</a></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="history">
+      <h2 id="history">历史文档固定归档</h2>
+      <p>旧版 <code>0.3.0rc4</code> 多页文档（<code>install.html</code>、<code>guide.html</code>、<code>api.html</code>、<code>numerics.html</code>、<code>migration.html</code>、<code>provenance.html</code>、<code>contributing.html</code>）保留在固定提交 <code>c9a92537a3132085cc67f3e39b841c33256b9b0e</code>：</p>
+      <ul>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/tree/c9a92537a3132085cc67f3e39b841c33256b9b0e/docs">历史 HTML 文档目录（<code>0.3.0rc4</code>）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/c9a92537a3132085cc67f3e39b841c33256b9b0e/README.zh-CN.md">历史中文 README（<code>0.3.0rc4</code>）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/c9a92537a3132085cc67f3e39b841c33256b9b0e/README.md" hreflang="en">历史英文 README（<code>0.3.0rc4</code>）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/tree/c9a92537a3132085cc67f3e39b841c33256b9b0e">历史仓库快照（<code>c9a92537</code>）</a></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="repo">
+      <h2 id="repo">仓库、许可与署名</h2>
+      <ul>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab">GitHub 仓库主页</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/LICENSE" hreflang="en">LICENSE（Apache-2.0）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/NOTICE" hreflang="en">NOTICE（署名与历史通知）</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/CITATION.cff" hreflang="en">CITATION.cff（引用信息）</a></li>
+      </ul>
+    </section>
+
+    <footer>
+      <p>独立科研软件，代码采用 Apache-2.0 许可，与 Google DeepMind 无关。外部运行环境、模型参数及输出均受各自条款约束。</p>
+    </footer>
+  </main>
+</body>
+</html>

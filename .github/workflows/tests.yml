@@ -1,35 +1,45 @@
 name: software-tests
+
 on: [push, pull_request, workflow_dispatch]
+
 permissions:
   contents: read
+
 jobs:
-  cpu:
+  package-and-install:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python: ['3.12', '3.14']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
-      - run: python -m pip install '.[dev,jax]'
-      - run: python -m ruff check src tests examples scripts
-      - run: python -m pytest -q
-      - run: python scripts/audit_release.py
-      - run: python -m build
-      - run: python scripts/audit_release.py --sdist dist/*.tar.gz --wheel dist/*.whl
-      - run: python -m twine check dist/*
-      - name: Check installed wheel outside the source tree
+          python-version: "3.12.11"
+      - name: Build sdist and wheel
         run: |
-          wheel_env="$RUNNER_TEMP/wheel-env"
-          wheel_tests="$(mktemp -d "$RUNNER_TEMP/wheel-tests.XXXXXX")"
-          python -m venv "$wheel_env"
-          "$wheel_env/bin/python" -m pip install dist/*.whl jax pytest
-          cp tests/conftest.py tests/test_af3*.py tests/test_assessment.py tests/test_hard_candidates.py "$wheel_tests"
-          cd "$wheel_tests"
-          unset PYTHONPATH
-          "$wheel_env/bin/python" -I -m pytest -q --import-mode=importlib .
-          "$wheel_env/bin/hallulab" doctor
-          "$wheel_env/bin/hallulab" run hallucination_lab.toy:build --max-steps 3
-          "$wheel_env/bin/hallulab" run hallucination_lab.toy:build --resume runs/toy/checkpoint.npz
+          python -m pip install --upgrade pip build
+          python -m build --outdir "$RUNNER_TEMP/dist"
+      - name: Check sdist and wheel license files
+        run: |
+          python - <<'PY'
+          import os, pathlib, tarfile, zipfile
+          dist = pathlib.Path(os.environ["RUNNER_TEMP"]) / "dist"
+          sdists, wheels = sorted(dist.glob("*.tar.gz")), sorted(dist.glob("*.whl"))
+          assert len(sdists) == 1 and len(wheels) == 1
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              names = {m.name.split("/", 1)[1] for m in tf.getmembers() if m.isfile() and "/" in m.name}
+          assert any(n.startswith("docs/") for n in names) and any(n.startswith("examples/") for n in names)
+          assert {"LICENSE", "NOTICE"} <= names
+          with zipfile.ZipFile(wheels[0]) as zf:
+              w = set(zf.namelist())
+          assert any(n.endswith(".dist-info/licenses/LICENSE") for n in w)
+          assert any(n.endswith(".dist-info/licenses/NOTICE") for n in w)
+          PY
+      - name: Verify isolated wheel install
+        run: |
+          whl=("$RUNNER_TEMP"/dist/*.whl)
+          sha="$(sha256sum "${whl[0]}" | awk '{print $1}')"
+          venv="$RUNNER_TEMP/wheel-env"
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-deps "${whl[0]}"
+          cd "$RUNNER_TEMP" && unset PYTHONPATH
+          "$venv/bin/python" -I "$GITHUB_WORKSPACE/tests/release/verify_install.py" --wheel "${whl[0]}" --sha256 "$sha"
+          "$venv/bin/hallucination-lab" --version

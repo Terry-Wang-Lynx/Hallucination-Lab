@@ -1,0 +1,121 @@
+# M5 Case 2: VHH + Small Target (RCSB PDB 6I2G Biological Assembly 1: NbALFA VHH chain A + ALFA-tag chain B)
+# Citation: Gotzke et al., Nat Commun (2019), DOI 10.1038/s41467-019-12301-7, revision 2024-01-24
+# Chain A: complete NbALFA VHH (entity 1, 124 standard aa). Reuses an arbitrary 4-position local editable slice
+#   (1-based A101-A104, 0-based [100, 101, 102, 103], WT "HVLE") strictly as a software test; remaining 120/124
+#   residues of chain A are fixed. No functional/binding site targeting is intended.
+# Chain B: fixed linear unmodified ALFA-tag (entity 2, 15 positions). In 6I2G.cif, positions 1 and 15 are
+#   chemically modified terminal prolines N7P (1-acetyl-L-proline) and LPD (L-prolinamide); per PR1's
+#   standard-20-AA-only contract (matching _entity_poly.pdbx_seq_one_letter_code_can "PSRLEEELRRRLTEP"), both
+#   are represented as unmodified standard parent Pro (P). This does NOT claim to reproduce the chemical modifications.
+# Non-polymers (SO4, HOH) are excluded.
+# Supply official AF3 weights at runtime via: --set 'model.weights_path="/path/to/af3.bin"'
+version = 1
+
+[run]
+root_seed = 42
+eval_seed = 42
+vjp_mode = "auto"
+return_aux_embeddings = false
+retain_distograms = true
+
+[model]
+backend = "af3"
+num_msa = 1024
+msa_sampling = "af3"
+remat_pairformer = true
+remat_recycle = true
+
+[precision]
+param_dtype = "float32"
+model_weights_storage_dtype = "native_mixed_bf16_fp32"
+model_compute_dtype = "bfloat16"
+output_dtype = "float32"
+loss_dtype = "float32"
+matmul_precision = "default"
+flash_attention_implementation = "triton"
+use_glu_kernel = true
+index_dtype = "int32"
+mask_dtype = "bool"
+
+[eval]
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+rng_policy = "fixed"
+
+[problem]
+init_mode = "sequence"
+init_sequence_logit = 3.0
+
+[problem.init_sequences]
+vhh_local_demo = "HVLE"
+
+[problem.design_vars]
+vhh_local_demo = 4
+
+[[problem.states]]
+state_id = "vhh_alfa_6i2g"
+token_buckets = [144]
+feature_seed = 13
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "A"
+business_entity_id = "nbalfa_vhh_6i2g"
+copy_index = 1
+sequence = "SGEVQLQESGGGLVQPGGSLRLSCTASGVTISALNAMAMGWYRQAPGERRVMVAAVSERGNAMYRESVQGRFTVTRDFTNKMVSLQMDNLKPEDTAVYYCHVLEDRVDSFHDYWGQGTQVTVSS"
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "B"
+business_entity_id = "alfa_tag_6i2g_unmodified_pro"
+copy_index = 1
+sequence = "PSRLEEELRRRLTEP"
+
+[[problem.states.design_bindings]]
+var_id = "vhh_local_demo"
+var_indices = [0, 1, 2, 3]
+chain_id = "A"
+residue_indices = [100, 101, 102, 103]
+
+[schedule]
+kind = "phased"
+terminal_rule = "last_phase_end"
+
+[[schedule.phases]]
+phase_id = "soft_stage"
+steps = 3
+mode = "soft"
+soft_weight = 1.0
+hard_weight = 0.0
+temperature = { start = 1.0, end = 0.5, curve = "linear", endpoint_convention = "zero_to_one" }
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+learning_rate = 0.1
+
+[[schedule.phases]]
+phase_id = "hard_stage"
+steps = 1
+mode = "hard"
+soft_weight = 1.0
+hard_weight = 1.0
+temperature = 0.5
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+learning_rate = 0.1
+
+[loss]
+id = "examples.distogram_bin_probe"
+version = "1.0.0"
+direction = "minimize"
+comparability_scope = "examples.distogram_bin_probe_v1"
+
+[loss.params]
+bin_index = 31
+
+[optimizer]
+id = "hallucination_lab.adam"
+version = "1.0.0"
+state_version = 1
+
+[optimizer.params]
+learning_rate = 0.1

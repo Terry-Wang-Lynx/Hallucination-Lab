@@ -1,0 +1,120 @@
+# M5 Case 3: Small-Molecule Pocket Redesign (RCSB PDB 8UQF hcy129_mpnn5 chain A + given ligand CFF)
+# Citation: Nat Commun (2026), DOI 10.1038/s41467-026-70953-8, revision 2026-07-08
+# Biological Assembly 1 protein chain A (hcy129_mpnn5, 135 standard aa). Original ligand HCY (cortisol,
+#   label_asym_id C) and waters (HOH) are NOT retained.
+# Given ligand: CCD CFF (caffeine, C8H10N4O2, 14 heavy atoms in AF3 CCD) on fixed ligand chain C.
+# Local editable pocket: all 18 chain A residues with heavy-atom minimum distance <= 4.5 A to original
+#   Assembly 1 HCY (label_asym_id C) in 8UQF.cif (0-based 19,20,23,55,58,59,62,67,69,93,95,104,106,108,
+#   110,124,126,128; WT "WYMFMIALVAMFVDYLSI"); remaining 117/135 residues of chain A and ligand CFF are fixed.
+# Supply official AF3 weights at runtime via: --set 'model.weights_path="/path/to/af3.bin"'
+version = 1
+
+[run]
+root_seed = 42
+eval_seed = 42
+vjp_mode = "auto"
+return_aux_embeddings = false
+retain_distograms = true
+
+[model]
+backend = "af3"
+num_msa = 1024
+msa_sampling = "af3"
+remat_pairformer = true
+remat_recycle = true
+
+[precision]
+param_dtype = "float32"
+model_weights_storage_dtype = "native_mixed_bf16_fp32"
+model_compute_dtype = "bfloat16"
+output_dtype = "float32"
+loss_dtype = "float32"
+matmul_precision = "default"
+flash_attention_implementation = "triton"
+use_glu_kernel = true
+index_dtype = "int32"
+mask_dtype = "bool"
+
+[eval]
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+rng_policy = "fixed"
+
+[problem]
+init_mode = "sequence"
+init_sequence_logit = 3.0
+
+[problem.init_sequences]
+pocket_local = "WYMFMIALVAMFVDYLSI"
+
+[problem.design_vars]
+pocket_local = 18
+
+[[problem.states]]
+state_id = "pocket_8uqf_cff"
+token_buckets = [160]
+feature_seed = 13
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "A"
+business_entity_id = "hcy129_mpnn5_8uqf"
+copy_index = 1
+sequence = "MSGTSSEEAKEAIIAMLKEWYDAMNEGDMEKLRSLVDPDASFVDARTNQVYDKDQFLQMIKEALEQDLKVEVKSIDIEQQPDGDVVIVKVKVRATMVRNGQEHVFEVVDTYEFRRKGDSWKIVKLVSEITQLGSG"
+
+[[problem.states.chains]]
+kind = "ligand"
+chain_id = "C"
+business_entity_id = "caffeine_cff"
+copy_index = 1
+ligand_kind = "ccd"
+ccd_ids = ["CFF"]
+
+[[problem.states.design_bindings]]
+var_id = "pocket_local"
+var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+chain_id = "A"
+residue_indices = [19, 20, 23, 55, 58, 59, 62, 67, 69, 93, 95, 104, 106, 108, 110, 124, 126, 128]
+
+[schedule]
+kind = "phased"
+terminal_rule = "last_phase_end"
+
+[[schedule.phases]]
+phase_id = "soft_stage"
+steps = 3
+mode = "soft"
+soft_weight = 1.0
+hard_weight = 0.0
+temperature = { start = 1.0, end = 0.5, curve = "linear", endpoint_convention = "zero_to_one" }
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+learning_rate = 0.1
+
+[[schedule.phases]]
+phase_id = "hard_stage"
+steps = 1
+mode = "hard"
+soft_weight = 1.0
+hard_weight = 1.0
+temperature = 0.5
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+learning_rate = 0.1
+
+[loss]
+id = "examples.distogram_bin_probe"
+version = "1.0.0"
+direction = "minimize"
+comparability_scope = "examples.distogram_bin_probe_v1"
+
+[loss.params]
+bin_index = 31
+
+[optimizer]
+id = "hallucination_lab.adam"
+version = "1.0.0"
+state_version = 1
+
+[optimizer.params]
+learning_rate = 0.1

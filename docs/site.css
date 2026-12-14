@@ -1,0 +1,29 @@
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #fff;
+  color: #141414;
+  font: 19px/1.75 "Times New Roman", Times, Georgia, serif;
+}
+:lang(zh-CN) {
+  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", Georgia, serif;
+  font-size: 18px;
+  line-height: 1.8;
+}
+main { max-width: 39em; margin: 0 auto; padding: 2.25rem 1.25rem 3rem; }
+nav { display: flex; justify-content: flex-end; gap: 0.6rem; font-size: 0.9rem; margin-bottom: 1.4rem; }
+nav a[aria-current="page"] { color: #141414; font-weight: 700; text-decoration: none; }
+h1 { font-size: 1.85rem; line-height: 1.25; margin: 0.25rem 0 0.75rem; }
+h2 { font-size: 1.2rem; line-height: 1.35; margin: 1.85rem 0 0.55rem; padding-bottom: 0.2rem; border-bottom: 1px solid #d9d9de; }
+p { margin: 0.7rem 0; }
+ul { margin: 0.5rem 0 0.9rem; padding-left: 1.35rem; }
+li { margin: 0.4rem 0; }
+.meta, footer { color: #4a4a4f; font-size: 0.9rem; }
+.notice { border-left: 3px solid #4a4a4f; padding-left: 0.95rem; margin: 1.15rem 0; }
+a { color: #004a99; text-underline-offset: 0.16em; }
+a:hover { color: #00336b; }
+a:focus-visible { outline: 3px solid #004a99; outline-offset: 2px; }
+code { font: 0.84em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+footer { margin-top: 2.25rem; padding-top: 0.9rem; border-top: 1px solid #d9d9de; }
+@media (max-width: 600px) { main { padding: 1.4rem 1rem 2.25rem; } h1 { font-size: 1.55rem; } }
+@media print { body { font-size: 11pt; } main { max-width: none; padding: 0; } nav { display: none; } h2 { break-after: avoid; } }
