@@ -1,0 +1,114 @@
+# M5 Case 1: GFP Binder (RCSB PDB 9F22, fixed eGFP chain A + short random-start editable chain B)
+# Citation: Commun Biol (2025), DOI 10.1038/s42003-025-08352-w, revision 2025-11-12
+# Chromophore conversion: 9F22 entity 1 _entity_poly_seq pos 68 (auth_seq 66, CRO) expanded to standard
+#   linear precursor TYG at 1-based positions 68..70 (0-based 67..69, len 241) per _entity_poly.pdbx_seq_one_letter_code_can.
+# Chain B is a 15-aa random-start non-antibody demo chain (full chain editable; 9F22 DARPin is NOT used).
+# Supply official AF3 weights at runtime via: --set 'model.weights_path="/path/to/af3.bin"'
+version = 1
+
+[run]
+root_seed = 42
+eval_seed = 42
+vjp_mode = "auto"
+return_aux_embeddings = false
+retain_distograms = true
+
+[model]
+backend = "af3"
+num_msa = 16  # Query-only demo (1 active query row, 0 homologs): reduced from 1024 to omit blank
+              # MSA padding on 24 GB GPUs without truncating valid input; not claimed equivalent to 1024.
+msa_sampling = "af3"
+remat_pairformer = true
+remat_recycle = true
+
+[precision]
+param_dtype = "float32"
+model_weights_storage_dtype = "native_mixed_bf16_fp32"
+model_compute_dtype = "bfloat16"
+output_dtype = "float32"
+loss_dtype = "float32"
+matmul_precision = "default"
+flash_attention_implementation = "triton"
+use_glu_kernel = true
+index_dtype = "int32"
+mask_dtype = "bool"
+
+[eval]
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+rng_policy = "fixed"
+
+[problem]
+init_mode = "random"
+init_std = 0.02
+
+[problem.design_vars]
+binder = 15
+
+[[problem.states]]
+state_id = "gfp_binder_9f22"
+token_buckets = [256]
+feature_seed = 13
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "A"
+business_entity_id = "egfp_9f22_precursor"
+copy_index = 1
+sequence = "SSMVSKGEELFTGVVPILVELDGDVNGHKFSVSGEGEGDATYGKLTLKFICTTGKLPVPWPTLVTTLTYGVQCFSRYPDHMKQHDFFKSAMPEGYVQERTIFFKDDGNYKTRAEVKFEGDTLVNRIELKGIDFKEDGNILGHKLEYNYNSHNVYIMADKQKNGIKVNFKIRHNIEDGSVQLADHYQQNTPIGDGPVLLPDNHYLSTQSALSKDPNEKRDHMVLLEFVTAAGITLGMDELYK"
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "B"
+business_entity_id = "random_demo_binder"
+copy_index = 1
+length = 15
+
+[[problem.states.design_bindings]]
+var_id = "binder"
+var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+chain_id = "B"
+residue_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+
+[schedule]
+kind = "phased"
+terminal_rule = "last_phase_end"
+
+[[schedule.phases]]
+phase_id = "soft_stage"
+steps = 3
+mode = "soft"
+soft_weight = 1.0
+hard_weight = 0.0
+temperature = { start = 1.0, end = 0.5, curve = "linear", endpoint_convention = "zero_to_one" }
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+learning_rate = 0.1
+
+[[schedule.phases]]
+phase_id = "hard_stage"
+steps = 1
+mode = "hard"
+soft_weight = 1.0
+hard_weight = 1.0
+temperature = 0.5
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+learning_rate = 0.1
+
+[loss]
+id = "examples.distogram_bin_probe"
+version = "1.0.0"
+direction = "minimize"
+comparability_scope = "examples.distogram_bin_probe_v1"
+
+[loss.params]
+bin_index = 31
+
+[optimizer]
+id = "hallucination_lab.adam"
+version = "1.0.0"
+state_version = 1
+
+[optimizer.params]
+learning_rate = 0.1

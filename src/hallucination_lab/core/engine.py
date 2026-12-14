@@ -1,0 +1,2019 @@
+"""Shared core optimization loop and pure-hard evaluation engine (M3 + M4 core).
+
+Strict architectural boundaries (M1 §1–§2 & M1-core-contracts §2–§4):
+- Depends ONLY on stdlib, JAX/NumPy, ``hallucination_lab.contracts``, and
+  sibling ``hallucination_lab.core.*`` modules.
+- NEVER imports ``results``, ``config``, ``api``, ``runtime``, ``storage``,
+  ``reports``, or ``cli`` (one-way dependency DAG).
+- Enforces the exact closed-interval ``k = 0..N`` unique timeline:
+  - At every logical state point ``k``: five-tuple ``(V_k, O_k, S_k, K_k, H_k)``.
+  - ``K_k`` is derived deterministically as a pure function of ``(root_seed, k)``.
+  - ``H_k = Projection(V_k, S_k, K_k)`` is computed ONCE and retained across:
+    (a) pure-hard evaluation for ``commit_seq = k``;
+    (b) update step ``t = k`` (model identity, atom map, ``Representation.apply``,
+        and ``Backward.value_and_grad`` sharing the same ``rep_key``).
+  - Update step ``t in {0, ..., N-1}`` consumes retained ``(V_t, S_t, H_t)``,
+    computes ``opt_loss_t`` (``source_step = t``) & total gradients ``g_t``,
+    updates ``(V_{t+1}, O_{t+1})``, advances ``S_{t+1} = Schedule.advance(S_t, obs_t)``,
+    projects ``H_{t+1}`` ONCE, and synchronously evaluates ``H_{t+1}`` under the
+    frozen pure-hard ``EvalProtocol`` for ``commit_seq = commit_seq + 1``.
+  - Resume from ``LoopState`` at ``k`` reuses retained ``(V_k, O_k, S_k, K_k, H_k)``
+    without re-advancing ``S_k``, re-projecting ``H_k``, or resetting global ``k``.
+- Pure-hard ``evaluate_hard_candidate`` NEVER reads continuous ``DesignVars`` or
+  optimizer ``ScheduleState`` and enforces all three sequence channels
+  (token/MSA-query/MSA-profile) from the discrete candidate only.
+- Dedup cache reuses ONLY immutable verified evaluation payloads when
+  ``eval_rng_policy == "fixed"``, NEVER reusing an earlier ``commit_seq``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import time
+from types import MappingProxyType
+from typing import Any, Literal, Mapping, Sequence
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from hallucination_lab.contracts import (
+    AF3AdapterProtocol,
+    BackwardProtocol,
+    CandidateEval,
+    DesignSpace,
+    DesignVars,
+    Diagnostic,
+    DiffDeclaration,
+    DiscreteCandidate,
+    DistogramOutput,
+    ErrorCode,
+    EvalProtocol,
+    FeatureStrategyProtocol,
+    GradRecord,
+    HallucinationLabError,
+    HardDecision,
+    HardEvalDedupCache,
+    HardEvalPayload,
+    LoopHooksProtocol,
+    LoopState,
+    LossMetadata,
+    LossProtocol,
+    ModelIdentityFeatures,
+    MultistateBinderProtocol,
+    MultistateVjpMode,
+    OptimizerProtocol,
+    PrecisionPolicy,
+    PreparedProblem,
+    RepresentationProtocol,
+    RunStatus,
+    SCHEMA_VERSION,
+    ScheduleProtocol,
+    SeqRepresentation,
+    StateForwardOutput,
+    StateId,
+    StateLossView,
+    StepAtomMap,
+    StepObs,
+    VarId,
+    is_better_candidate,
+    sha256_canonical_json,
+    validate_candidate_eval,
+    validate_resume_parent_history,
+    verify_candidate_integrity,
+    verify_eval_protocol_integrity,
+)
+from hallucination_lab.core.alphabet import AF3_NUM_STANDARD_AA, encode_sequence
+from hallucination_lab.core.features import make_step_masks
+from hallucination_lab.core.loss import (
+    build_pure_hard_loss_input,
+    compute_loss,
+    extract_host_loss_scalars,
+    validate_adapter_msa_sampling,
+    validate_adapter_precision_policy,
+    validate_forward_precision_policy,
+    validate_loss_protocol,
+)
+from hallucination_lab.core.multistate import resolve_state_binding_indices
+from hallucination_lab.core.optimizer import (
+    checked_optimizer_step,
+    validate_optimizer_protocol,
+)
+from hallucination_lab.core.pytree import (
+    dtype_from_name,
+    is_pytree_finite,
+    pack_forward_output,
+    validate_design_vars,
+)
+from hallucination_lab.core.schedule import (
+    get_schedule_spec_digest,
+    validate_resumed_schedule_state,
+    verify_schedule_state_digest,
+)
+
+
+# ---------------------------------------------------------------------------
+# Functional deterministic PRNG derivation (pure function of root_seed & k)
+# ---------------------------------------------------------------------------
+
+_PRNG_DERIVATION_TAG = "sha256_prng_v1"
+
+
+def _require_int_seed(name: str, value: Any, *, phase: str = "engine.rng") -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONFIG,
+                phase=phase,
+                field=name,
+                impact="Deterministic PRNG requires an explicit integer seed.",
+                message=f"{name} must be an int (not bool), got {value!r}.",
+            )
+        )
+    return int(value)
+
+
+def _derive_u32_seed(domain: str, *parts: int | str) -> int:
+    """Derive a deterministic unsigned 32-bit seed via SHA-256."""
+    payload = "|".join([domain, *(str(p) for p in parts)]).encode("utf-8")
+    return int.from_bytes(hashlib.sha256(payload).digest()[:4], "big", signed=False)
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class StepRngBundle:
+    """Non-overlapping PRNG keys ``K_k`` for logical state point ``k``."""
+
+    root_seed: int
+    step_index: int
+    rep_key: jax.Array
+    rep_key_digest: str
+    model_keys: Mapping[StateId, jax.Array]
+    opt_key: jax.Array
+    rng_state: Mapping[str, Any]
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class EvalRngBundle:
+    """Deterministic PRNG keys and provenance identity for pure-hard evaluation."""
+
+    eval_seed: int
+    eval_rng_identity: str
+    model_keys: Mapping[StateId, jax.Array]
+
+
+def derive_step_rng_bundle(
+    root_seed: int,
+    step_index: int,
+    state_ids: Sequence[StateId],
+) -> StepRngBundle:
+    """Purely derive non-overlapping ``(rep_key, model_keys[s], opt_key)`` for ``(root_seed, k)``.
+
+    Uses ``jax.random.PRNGKey`` for full compatibility with Haiku 0.0.16 / AF3 b2f3d45.
+    ``rng_state`` is strictly JSON-serializable host metadata (zero JAX arrays).
+    """
+    seed_i = _require_int_seed("root_seed", root_seed)
+    if not isinstance(step_index, int) or isinstance(step_index, bool) or step_index < 0:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase="engine.rng",
+                field="step_index",
+                impact="Logical step index must be >= 0.",
+                message=f"step_index must be int >= 0, got {step_index!r}.",
+            )
+        )
+    rep_u32 = _derive_u32_seed("rep_v1", seed_i, step_index)
+    opt_u32 = _derive_u32_seed("opt_v1", seed_i, step_index)
+    rep_key_digest = sha256_canonical_json({
+        "derivation": _PRNG_DERIVATION_TAG,
+        "domain": "rep_v1",
+        "root_seed": seed_i,
+        "step_index": step_index,
+        "seed_u32": rep_u32,
+    })
+    model_keys = {
+        sid: jax.random.PRNGKey(_derive_u32_seed("model_v1", seed_i, step_index, sid))
+        for sid in sorted(state_ids)
+    }
+    rng_state = MappingProxyType({
+        "version": SCHEMA_VERSION,
+        "derivation": _PRNG_DERIVATION_TAG,
+        "root_seed": seed_i,
+        "step_index": step_index,
+        "rep_key_digest": rep_key_digest,
+    })
+    return StepRngBundle(
+        root_seed=seed_i,
+        step_index=step_index,
+        rep_key=jax.random.PRNGKey(rep_u32),
+        rep_key_digest=rep_key_digest,
+        model_keys=MappingProxyType(model_keys),
+        opt_key=jax.random.PRNGKey(opt_u32),
+        rng_state=rng_state,
+    )
+
+
+def derive_eval_rng_bundle(
+    eval_seed: int,
+    eval_protocol: EvalProtocol,
+    state_ids: Sequence[StateId],
+    *,
+    commit_seq: int,
+) -> EvalRngBundle:
+    """Derive deterministic evaluation keys honoring ``EvalProtocol.eval_rng_policy``.
+
+    - ``"fixed"``: independent of ``commit_seq`` (allows payload-only dedup cache).
+    - ``"per_step"``: varies with ``commit_seq`` (cross-step cache strictly forbidden).
+    """
+    seed_i = _require_int_seed("eval_seed", eval_seed, phase="engine.eval.rng")
+    if not isinstance(commit_seq, int) or isinstance(commit_seq, bool) or commit_seq < 0:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase="engine.eval.rng",
+                field="commit_seq",
+                impact="Invalid commit sequence number for evaluation RNG.",
+                message=f"commit_seq must be int >= 0, got {commit_seq!r}.",
+            )
+        )
+    proto_digest = verify_eval_protocol_integrity(eval_protocol, phase="engine.eval.rng")
+    if eval_protocol.eval_rng_policy == "fixed":
+        eval_rng_identity = sha256_canonical_json({
+            "derivation": _PRNG_DERIVATION_TAG,
+            "policy": "fixed",
+            "eval_seed": seed_i,
+            "eval_protocol_digest": proto_digest,
+        })
+        model_keys = {
+            sid: jax.random.PRNGKey(_derive_u32_seed("eval_fixed_v1", seed_i, proto_digest, sid))
+            for sid in sorted(state_ids)
+        }
+    elif eval_protocol.eval_rng_policy == "per_step":
+        eval_rng_identity = sha256_canonical_json({
+            "derivation": _PRNG_DERIVATION_TAG,
+            "policy": "per_step",
+            "eval_seed": seed_i,
+            "eval_protocol_digest": proto_digest,
+            "commit_seq": commit_seq,
+        })
+        model_keys = {
+            sid: jax.random.PRNGKey(
+                _derive_u32_seed("eval_per_step_v1", seed_i, proto_digest, commit_seq, sid)
+            )
+            for sid in sorted(state_ids)
+        }
+    else:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONFIG,
+                phase="engine.eval.rng",
+                field="eval_rng_policy",
+                impact="Unsupported evaluation RNG policy.",
+                message=f"Unsupported eval_rng_policy: {eval_protocol.eval_rng_policy!r}.",
+            )
+        )
+    return EvalRngBundle(
+        eval_seed=seed_i,
+        eval_rng_identity=eval_rng_identity,
+        model_keys=MappingProxyType(model_keys),
+    )
+
+
+# ---------------------------------------------------------------------------
+# In-core pure-hard dedup cache (payload-only; zero results.py dependency)
+# ---------------------------------------------------------------------------
+
+# Single authoritative pure-stdlib result rules & hard-eval dedup cache
+# imported from hallucination_lab.contracts (shared identically with results.py;
+# preserves the unidirectional core -> contracts DAG without duplicating logic).
+CoreHardEvalPayload = HardEvalPayload
+CoreHardEvalCache = HardEvalDedupCache
+is_better_candidate_eval = is_better_candidate
+
+
+# ---------------------------------------------------------------------------
+# Engine-specific validation, integrity, and host-detachment helpers
+# ---------------------------------------------------------------------------
+
+def _verify_hard_decision(hard_decision: HardDecision, *, phase: str) -> str:
+    if not isinstance(hard_decision, HardDecision):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase=phase,
+                field="hard_decision",
+                impact="Invalid HardDecision object.",
+                message=f"Expected HardDecision, got {type(hard_decision).__name__}.",
+            )
+        )
+    try:
+        return hard_decision.verify_digest()
+    except ValueError as exc:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase=phase,
+                field="hard_decision.decision_digest",
+                impact="HardDecision digest verification failed.",
+                message=str(exc),
+            )
+        ) from exc
+
+
+def validate_opt_loss_for_optimization(
+    opt_loss_fn: LossProtocol,
+    *,
+    phase: str = "engine.init",
+) -> LossMetadata:
+    """Validate ``opt_loss_fn`` for the optimization role (M1-core-contracts §3).
+
+    ``LossMetadata.direction`` declares the evaluation direction of a loss
+    function's returned scalar. Per M1-core-contracts §3, the optimization role
+    strictly requires a minimized scalar (``direction == "minimize"``); the
+    engine never silently negates ``total_loss`` or gradients. To maximize an
+    objective ``F``, wrap ``-F`` explicitly as an optimization loss marked
+    ``direction="minimize"`` (with explicit identity, params, and term
+    descriptions), while pure-hard ``eval_loss_fn`` / ``EvalProtocol`` may
+    independently return ``F`` with ``direction="maximize"``. Custom optimizers
+    continue to receive exact raw gradients and retain arbitrary update freedom.
+    """
+    meta = validate_loss_protocol(opt_loss_fn)
+    if meta.direction != "minimize":
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase=phase,
+                field="opt_loss_fn.metadata.direction",
+                impact=(
+                    "Optimization requires a minimized scalar total_loss "
+                    "(M1-core-contracts §3); the engine never silently flips signs."
+                ),
+                message=(
+                    f"opt_loss_fn.metadata.direction must be 'minimize', got {meta.direction!r}. "
+                    "To maximize an objective F, return -F as an explicit optimization loss "
+                    "wrapper marked direction='minimize' (with explicit identity/params/terms); "
+                    "pure-hard eval_loss_fn / EvalProtocol may independently return F with "
+                    "direction='maximize'."
+                ),
+            )
+        )
+    return meta
+
+
+def validate_eval_loss_matches_protocol(
+    eval_loss_fn: LossProtocol,
+    eval_protocol: EvalProtocol,
+    *,
+    phase: str = "engine.eval.contract",
+) -> LossMetadata:
+    """Verify ``eval_loss_fn.metadata`` strictly matches frozen ``EvalProtocol``."""
+    meta = validate_loss_protocol(eval_loss_fn)
+    verify_eval_protocol_integrity(eval_protocol, phase=phase)
+    mismatches: list[str] = []
+    if meta.loss_id != eval_protocol.loss_id:
+        mismatches.append(f"loss_id={meta.loss_id!r} != {eval_protocol.loss_id!r}")
+    if meta.loss_version != eval_protocol.loss_version:
+        mismatches.append(f"loss_version={meta.loss_version!r} != {eval_protocol.loss_version!r}")
+    if meta.direction != eval_protocol.eval_direction:
+        mismatches.append(f"direction={meta.direction!r} != {eval_protocol.eval_direction!r}")
+    if meta.comparability_scope != eval_protocol.comparability_scope:
+        mismatches.append(
+            f"comparability_scope={meta.comparability_scope!r} != {eval_protocol.comparability_scope!r}"
+        )
+    if dict(meta.params) != dict(eval_protocol.loss_params):
+        mismatches.append("loss_params mismatch")
+    if mismatches:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase=phase,
+                field="eval_loss_fn",
+                impact="Evaluation loss does not match frozen EvalProtocol.",
+                message="eval_loss_fn disagrees with EvalProtocol: " + "; ".join(mismatches),
+            )
+        )
+    return meta
+
+
+def validate_discrete_candidate_against_problem(
+    candidate: DiscreteCandidate,
+    prepared: PreparedProblem,
+    *,
+    phase: str = "engine.candidate",
+) -> None:
+    """Verify candidate alphabet, variable lengths, bindings, fixed residues, and ligands."""
+    verify_candidate_integrity(candidate, phase=phase)
+    try:
+        prepared.design_space.verify_digest()
+    except ValueError as exc:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase=phase,
+                field="design_space.space_digest",
+                impact="DesignSpace digest verification failed.",
+                message=str(exc),
+            )
+        ) from exc
+
+    space = prepared.design_space
+    if candidate.alphabet_digest != space.alphabet_digest:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase=phase,
+                field="candidate.alphabet_digest",
+                impact="Candidate alphabet disagrees with PreparedProblem design space.",
+                message=(
+                    f"alphabet_digest mismatch: {candidate.alphabet_digest!r} != "
+                    f"{space.alphabet_digest!r}."
+                ),
+            )
+        )
+
+    expected_vars = set(space.vars.keys())
+    actual_vars = set(candidate.var_seqs.keys())
+    if actual_vars != expected_vars:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase=phase,
+                field="candidate.var_seqs",
+                impact="Candidate design variable keys disagree with DesignSpace.",
+                message=f"var_seqs keys {sorted(actual_vars)} != {sorted(expected_vars)}.",
+            )
+        )
+    valid_letters = set(space.aa_alphabet)
+    for vid, length in space.vars.items():
+        seq = candidate.var_seqs[vid]
+        if len(seq) != length:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase=phase,
+                    field=f"candidate.var_seqs.{vid}",
+                    impact="Candidate variable sequence length disagrees with DesignSpace.",
+                    message=f"var_seqs[{vid!r}] length {len(seq)} != {length}.",
+                )
+            )
+        invalid = sorted(set(seq) - valid_letters)
+        if invalid:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase=phase,
+                    field=f"candidate.var_seqs.{vid}",
+                    impact="Candidate variable sequence contains non-alphabet characters.",
+                    message=f"var_seqs[{vid!r}] contains invalid amino acids {invalid}.",
+                )
+            )
+
+    expected_states = set(prepared.topology_maps.keys())
+    if set(candidate.state_chain_seqs.keys()) != expected_states:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase=phase,
+                field="candidate.state_chain_seqs",
+                impact="Candidate state keys disagree with PreparedProblem.",
+                message=(
+                    f"state_chain_seqs keys {sorted(candidate.state_chain_seqs.keys())} != "
+                    f"{sorted(expected_states)}."
+                ),
+            )
+        )
+
+    aa_alphabet = space.aa_alphabet
+    for sid in sorted(expected_states):
+        topo = prepared.topology_maps[sid]
+        static_s = prepared.state_statics[sid]
+        masks_s = prepared.static_masks[sid]
+        fixed_mask = np.asarray(masks_s.fixed_residue_mask, dtype=bool)
+        fixed_aa = np.asarray(static_s.fixed_protein_aa, dtype=np.int64)
+
+        state_seqs = candidate.state_chain_seqs[sid]
+        state_ligs = candidate.ligand_digests.get(sid, {})
+        protein_chains = [c for c in topo.chains if c.kind == "protein"]
+        ligand_chains = [c for c in topo.chains if c.kind == "ligand"]
+
+        expected_protein_ids = {c.chain_id for c in protein_chains}
+        if set(state_seqs.keys()) != expected_protein_ids:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase=phase,
+                    field=f"candidate.state_chain_seqs.{sid}",
+                    impact="Candidate protein chain keys disagree with StateTopologyMap.",
+                    message=(
+                        f"state {sid!r} protein chains {sorted(state_seqs.keys())} != "
+                        f"{sorted(expected_protein_ids)}."
+                    ),
+                )
+            )
+
+        global_chars: list[str] = [""] * topo.num_residues
+        for chain in protein_chains:
+            assert chain.residue_span is not None
+            start, end = chain.residue_span
+            seq = state_seqs[chain.chain_id]
+            if len(seq) != end - start:
+                raise HallucinationLabError(
+                    Diagnostic(
+                        code=ErrorCode.CONTRACT,
+                        phase=phase,
+                        field=f"candidate.state_chain_seqs.{sid}.{chain.chain_id}",
+                        impact="Candidate chain length disagrees with ChainSpec.residue_span.",
+                        message=(
+                            f"state {sid!r} chain {chain.chain_id!r} length {len(seq)} != "
+                            f"{end - start}."
+                        ),
+                    )
+                )
+            invalid = sorted(set(seq) - valid_letters)
+            if invalid:
+                raise HallucinationLabError(
+                    Diagnostic(
+                        code=ErrorCode.CONTRACT,
+                        phase=phase,
+                        field=f"candidate.state_chain_seqs.{sid}.{chain.chain_id}",
+                        impact="Candidate chain contains characters outside aa_alphabet.",
+                        message=f"Invalid characters {invalid} in {sid}/{chain.chain_id}.",
+                    )
+                )
+            for offset, ch in enumerate(seq):
+                global_chars[start + offset] = ch
+
+        for r_idx in range(topo.num_residues):
+            if fixed_mask[r_idx]:
+                expected_ch = aa_alphabet[int(fixed_aa[r_idx])]
+                if global_chars[r_idx] != expected_ch:
+                    raise HallucinationLabError(
+                        Diagnostic(
+                            code=ErrorCode.CONTRACT,
+                            phase=phase,
+                            field=f"candidate.state_chain_seqs.{sid}",
+                            impact="Fixed protein residue was altered in DiscreteCandidate.",
+                            message=(
+                                f"Fixed residue drift in state {sid!r} at global residue {r_idx}: "
+                                f"got {global_chars[r_idx]!r}, expected {expected_ch!r}."
+                            ),
+                        )
+                    )
+
+        resolved = resolve_state_binding_indices(topo, masks_s, static_s, space.vars)
+        for vid, var_idxs, global_idxs in resolved:
+            vseq = candidate.var_seqs[vid]
+            for v_i, g_i in zip(var_idxs.tolist(), global_idxs.tolist()):
+                if global_chars[g_i] != vseq[v_i]:
+                    raise HallucinationLabError(
+                        Diagnostic(
+                            code=ErrorCode.CONTRACT,
+                            phase=phase,
+                            field=f"candidate.state_chain_seqs.{sid}",
+                            impact="Editable residue in state_chain_seqs disagrees with bound var_seqs.",
+                            message=(
+                                f"Binding mismatch in state {sid!r} at global residue {g_i}: "
+                                f"chain has {global_chars[g_i]!r}, var {vid!r}[{v_i}] has {vseq[v_i]!r}."
+                            ),
+                        )
+                    )
+
+        expected_lig_ids = {c.chain_id for c in ligand_chains}
+        if set(state_ligs.keys()) != expected_lig_ids:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase=phase,
+                    field=f"candidate.ligand_digests.{sid}",
+                    impact="Candidate ligand digest keys disagree with StateTopologyMap.",
+                    message=(
+                        f"state {sid!r} ligands {sorted(state_ligs.keys())} != "
+                        f"{sorted(expected_lig_ids)}."
+                    ),
+                )
+            )
+        for chain in ligand_chains:
+            assert chain.ligand_spec is not None
+            expected_dig = chain.ligand_spec.verify_digest()
+            if state_ligs[chain.chain_id] != expected_dig:
+                raise HallucinationLabError(
+                    Diagnostic(
+                        code=ErrorCode.INTEGRITY,
+                        phase=phase,
+                        field=f"candidate.ligand_digests.{sid}.{chain.chain_id}",
+                        impact="Ligand digest mismatch in DiscreteCandidate.",
+                        message=(
+                            f"state {sid!r} ligand {chain.chain_id!r} digest mismatch: "
+                            f"{state_ligs[chain.chain_id]!r} != {expected_dig!r}."
+                        ),
+                    )
+                )
+
+
+def _readonly_host_array(value: Any, *, dtype: Any | None = None) -> np.ndarray:
+    """Return an independent, read-only host NumPy copy (never aliases input buffers)."""
+    arr = np.array(value, dtype=dtype, copy=True)
+    arr.setflags(write=False)
+    return arr
+
+
+def _detach_distogram_to_host(dgram: DistogramOutput) -> DistogramOutput:
+    """Copy a DistogramOutput onto independent read-only host NumPy arrays.
+
+    The pure-stdlib shared cache leaves opaque frozen dataclasses unchanged;
+    creating independent read-only copies here at the engine numerical boundary
+    ensures neither caller/adapter buffer mutations nor mutations through
+    returned history records can poison cached payloads or prior commits.
+    """
+    return DistogramOutput(
+        logits=_readonly_host_array(dgram.logits),
+        probs=_readonly_host_array(dgram.probs),
+        bin_edges=_readonly_host_array(dgram.bin_edges),
+        contact_probs=_readonly_host_array(dgram.contact_probs),
+        pair_valid_mask=_readonly_host_array(dgram.pair_valid_mask, dtype=bool),
+        topology_digest=dgram.topology_digest,
+        atom_map_digest=dgram.atom_map_digest,
+        identity_digest=dgram.identity_digest,
+        bin_endpoint_convention=dgram.bin_endpoint_convention,
+        version=dgram.version,
+    )
+
+
+def _check_forward_output_finite(
+    sid: StateId,
+    fwd: StateForwardOutput,
+    *,
+    phase: str,
+    step_index: int | None = None,
+) -> None:
+    flag_ok = bool(jnp.asarray(fwd.finite_ok))
+    diff_num, _, _ = pack_forward_output(fwd)
+    leaves_ok = bool(is_pytree_finite(diff_num))
+    if not (flag_ok and leaves_ok):
+        related = {"state_id": sid, "stage": "forward"}
+        if step_index is not None:
+            related["step_index"] = str(step_index)
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.EXECUTION,
+                phase=phase,
+                field=f"states.{sid}",
+                impact="Non-finite forward output detected on host; silent continuation is forbidden.",
+                message=(
+                    f"Non-finite forward output in state {sid!r} "
+                    f"(finite_ok={flag_ok}, leaves_finite={leaves_ok})."
+                ),
+                related_ids=related,
+            )
+        )
+
+
+def _check_vars_or_grads_finite(
+    mapping: Mapping[VarId, Any],
+    design_space: DesignSpace,
+    expected_dtype: jnp.dtype,
+    *,
+    phase: str,
+    field_prefix: str,
+    stage: str,
+    step_index: int | None = None,
+) -> dict[VarId, jax.Array]:
+    try:
+        validated = validate_design_vars(mapping, design_space, expected_dtype=expected_dtype)
+    except ValueError as exc:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase=phase,
+                field=field_prefix,
+                impact=f"Invalid {field_prefix} structure or dtype.",
+                message=str(exc),
+            )
+        ) from exc
+    for vid in sorted(validated.keys()):
+        if not bool(jnp.all(jnp.isfinite(validated[vid]))):
+            related = {"var_id": vid, "stage": stage}
+            if step_index is not None:
+                related["step_index"] = str(step_index)
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.EXECUTION,
+                    phase=phase,
+                    field=f"{field_prefix}.{vid}",
+                    impact=f"Non-finite tensor detected in {field_prefix}[{vid!r}]; silent zeroing is forbidden.",
+                    message=f"Non-finite value in {field_prefix}[{vid!r}] at stage {stage!r}.",
+                    related_ids=related,
+                )
+            )
+    return validated
+
+
+def _extract_adapter_policy_digest(adapter: Any) -> str:
+    """Extract verified precision_policy_digest exposed by an adapter (empty if absent)."""
+    pol = getattr(adapter, "precision_policy", None)
+    if isinstance(pol, PrecisionPolicy):
+        return pol.verify_digest()
+    loaded = getattr(adapter, "loaded_params", None)
+    if loaded is not None:
+        loaded_pol = getattr(loaded, "precision_policy", None)
+        if isinstance(loaded_pol, PrecisionPolicy):
+            return loaded_pol.verify_digest()
+    raw_dig = getattr(adapter, "precision_policy_digest", None)
+    if isinstance(raw_dig, str) and raw_dig:
+        return raw_dig
+    return ""
+
+
+def _adapter_provenance_key(adapter: Any) -> dict[str, Any]:
+    """Build canonical adapter provenance for hard-eval dedup cache keys.
+
+    Captures actual model/weight/config identity — including ``num_msa``,
+    actual adapter ``precision_policy_digest``, and rematerialization flags —
+    so adapters with different MSA budgets, precision policies, weights, or
+    remat settings never collide in a shared hard-eval dedup cache.
+    """
+    loaded = getattr(adapter, "loaded_params", None)
+    raw_num_msa = getattr(adapter, "num_msa", None)
+    num_msa_val = None if raw_num_msa is None else int(raw_num_msa)
+    raw_msa_sampling = getattr(adapter, "msa_sampling", None)
+    msa_sampling_val = "af3" if raw_msa_sampling is None else str(raw_msa_sampling)
+    policy_digest = _extract_adapter_policy_digest(adapter)
+    remat_pf = getattr(adapter, "remat_pairformer", None)
+    remat_rec = getattr(adapter, "remat_recycle", None)
+    if loaded is not None:
+        prov: dict[str, Any] = {
+            "adapter_type": f"{type(adapter).__module__}.{type(adapter).__qualname__}",
+            "model_digest": str(getattr(loaded, "model_digest", "")),
+            "weights_digest": str(getattr(loaded, "weights_digest", "")),
+            "precision_policy_digest": policy_digest,
+            "num_msa": num_msa_val,
+            "msa_sampling": msa_sampling_val,
+            "remat_pairformer": bool(remat_pf) if remat_pf is not None else False,
+            "remat_recycle": bool(remat_rec) if remat_rec is not None else False,
+        }
+        return prov
+    prov = {
+        "adapter_type": f"{type(adapter).__module__}.{type(adapter).__qualname__}",
+        "adapter_id": str(
+            getattr(adapter, "adapter_digest", getattr(adapter, "model_digest", f"instance:{id(adapter)}"))
+        ),
+        "model_digest": str(getattr(adapter, "model_digest", "")),
+        "weights_digest": str(getattr(adapter, "weights_digest", "")),
+        "precision_policy_digest": policy_digest,
+        "num_msa": num_msa_val,
+        "msa_sampling": msa_sampling_val,
+        "remat_pairformer": bool(remat_pf) if remat_pf is not None else False,
+        "remat_recycle": bool(remat_rec) if remat_rec is not None else False,
+    }
+    return prov
+
+
+# ---------------------------------------------------------------------------
+# Pure-hard representation & evaluation primitive (M3 + M4 shared)
+# ---------------------------------------------------------------------------
+
+def build_pure_hard_representation(
+    hard_decision: HardDecision,
+    design_space: DesignSpace,
+    param_dtype: jnp.dtype,
+) -> SeqRepresentation:
+    """Build a strictly discrete one-hot ``SeqRepresentation`` from ``HardDecision`` ONLY.
+
+    Guarantees ZERO dependence on continuous ``DesignVars``, soft probabilities,
+    temperature, or schedule soft/hard blending weights. All three
+    injected channels (``token_seq``, ``msa_query_seq``, ``profile_seq``) equal
+    the exact stop-gradient one-hot encoding of ``hard_decision.var_hard_aa_ids``.
+    """
+    ids_map: dict[VarId, jax.Array] = {}
+    oh_map: dict[VarId, jax.Array] = {}
+    for vid in sorted(design_space.vars.keys()):
+        if vid not in hard_decision.var_hard_aa_ids:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase="engine.eval.rep",
+                    field=f"hard_decision.var_hard_aa_ids.{vid}",
+                    impact="HardDecision is missing a design variable.",
+                    message=f"Missing var_id {vid!r} in HardDecision.var_hard_aa_ids.",
+                )
+            )
+        ids = jnp.asarray(hard_decision.var_hard_aa_ids[vid], dtype=jnp.int32)
+        expected_len = design_space.vars[vid]
+        if ids.shape != (expected_len,):
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase="engine.eval.rep",
+                    field=f"hard_decision.var_hard_aa_ids.{vid}",
+                    impact="HardDecision variable length disagrees with DesignSpace.",
+                    message=f"var {vid!r}: expected shape ({expected_len},), got {ids.shape}.",
+                )
+            )
+        one_hot = jax.lax.stop_gradient(
+            jax.nn.one_hot(ids, AF3_NUM_STANDARD_AA, dtype=param_dtype)
+        )
+        ids_map[vid] = ids
+        oh_map[vid] = one_hot
+
+    return SeqRepresentation(
+        mode="hard",
+        continuous_seq=oh_map,
+        probs=oh_map,
+        pssm=oh_map,
+        hard_one_hot=oh_map,
+        hard_aa_ids=ids_map,
+        token_seq=oh_map,
+        msa_query_seq=oh_map,
+        profile_seq=oh_map,
+        diff_declaration=DiffDeclaration(
+            diff_kind="detached",
+            detached_branches=(
+                "seq_rep_hard_stop",
+                "msa_query_grad_disabled",
+                "profile_grad_disabled",
+            ),
+        ),
+    )
+
+
+def evaluate_hard_candidate(
+    *,
+    prepared: PreparedProblem,
+    candidate: DiscreteCandidate,
+    eval_protocol: EvalProtocol,
+    eval_loss_fn: LossProtocol,
+    binder: MultistateBinderProtocol,
+    feature_strategy: FeatureStrategyProtocol,
+    adapter: AF3AdapterProtocol,
+    commit_seq: int = 0,
+    source_step: int = 0,
+    eval_seed: int = 0,
+    hard_decision: HardDecision | None = None,
+    atom_map_cache: Any | None = None,
+    hard_eval_cache: Any | None = None,
+    return_aux_embeddings: bool = False,
+    retain_distograms: bool = False,
+    forward_outputs_out: dict[StateId, StateForwardOutput] | None = None,
+) -> CandidateEval:
+    """Evaluate a discrete candidate strictly under frozen pure-hard ``EvalProtocol``.
+
+    Shared by standalone ``score_candidate`` (allows 0 editable variables),
+    M3 ``run_loop`` (``commit_seq = 0..N``), and M4 ``api.score``/``run``/``resume``.
+
+    Pure-hard isolation guarantees:
+    - Does NOT accept or read continuous ``DesignVars`` or ``ScheduleState``.
+    - Forces ``EvalProtocol.pure_hard_rep_params()`` (``hard_stop`` across token,
+      MSA query, and MSA profile channels; ``ste_backend='none'``).
+    - Supplies ``LossInput(states=..., design_vars=None, seq_rep=None,
+      sched_params={}, loss_cfg=eval_protocol.loss_params)``.
+    - Out-of-trace dedup cache reuses ONLY verified immutable payloads under
+      ``eval_rng_policy == "fixed"``, binding fresh ``commit_seq`` / ``source_step``.
+    """
+    proto_digest = verify_eval_protocol_integrity(eval_protocol, phase="engine.eval")
+    validate_eval_loss_matches_protocol(eval_loss_fn, eval_protocol, phase="engine.eval")
+    validate_adapter_precision_policy(
+        adapter,
+        eval_protocol.precision_policy,
+        phase="engine.eval",
+    )
+    validate_adapter_msa_sampling(prepared, adapter, phase="engine.eval")
+    validate_discrete_candidate_against_problem(candidate, prepared, phase="engine.eval")
+
+    state_ids = tuple(sorted(prepared.topology_maps.keys()))
+    if not state_ids:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase="engine.eval",
+                field="states",
+                impact="Cannot evaluate a problem with zero states.",
+                message="PreparedProblem contains zero states.",
+            )
+        )
+
+    eval_rng = derive_eval_rng_bundle(
+        eval_seed,
+        eval_protocol,
+        state_ids,
+        commit_seq=commit_seq,
+    )
+
+    aa_alphabet = prepared.design_space.aa_alphabet
+    if hard_decision is None:
+        var_hard_ids = {
+            vid: encode_sequence(candidate.var_seqs[vid], aa_alphabet)
+            for vid in sorted(prepared.design_space.vars.keys())
+        }
+        active_decision = HardDecision(
+            step_index=source_step,
+            var_hard_aa_ids=var_hard_ids,
+            discrete_candidate=candidate,
+            projection_mode="logits_argmax",
+            schedule_digest="pure_hard_eval",
+            rng_key_digest=eval_rng.eval_rng_identity,
+        )
+    else:
+        _verify_hard_decision(hard_decision, phase="engine.eval")
+        if hard_decision.discrete_candidate.verify_digest() != candidate.seq_digest:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.INTEGRITY,
+                    phase="engine.eval",
+                    field="hard_decision.discrete_candidate",
+                    impact="HardDecision discrete_candidate disagrees with candidate being evaluated.",
+                    message=(
+                        f"seq_digest mismatch: {hard_decision.discrete_candidate.seq_digest!r} != "
+                        f"{candidate.seq_digest!r}."
+                    ),
+                )
+            )
+        for vid in sorted(prepared.design_space.vars.keys()):
+            expected_ids = encode_sequence(candidate.var_seqs[vid], aa_alphabet)
+            if hard_decision.var_hard_aa_ids.get(vid) != expected_ids:
+                raise HallucinationLabError(
+                    Diagnostic(
+                        code=ErrorCode.INTEGRITY,
+                        phase="engine.eval",
+                        field=f"hard_decision.var_hard_aa_ids.{vid}",
+                        impact="HardDecision var_hard_aa_ids disagrees with candidate.var_seqs.",
+                        message=f"var_hard_aa_ids mismatch for var {vid!r}.",
+                    )
+                )
+        active_decision = hard_decision
+
+    tier0_key = sha256_canonical_json({
+        "problem_digest": prepared.problem_digest,
+        "precision_policy_digest": eval_protocol.precision_policy.policy_digest,
+        "adapter": _adapter_provenance_key(adapter),
+        "return_aux_embeddings": bool(return_aux_embeddings),
+        "retain_distograms": bool(retain_distograms),
+    })
+
+    if (
+        hard_eval_cache is not None
+        and forward_outputs_out is None
+        and eval_protocol.eval_rng_policy == "fixed"
+    ):
+        cached = hard_eval_cache.get(
+            tier0_key=tier0_key,
+            eval_protocol=eval_protocol,
+            eval_rng_identity=eval_rng.eval_rng_identity,
+            candidate=candidate,
+        )
+        if cached is not None:
+            if isinstance(hard_eval_cache, HardEvalDedupCache):
+                return hard_eval_cache.materialize_candidate_eval(
+                    cached,
+                    commit_seq=commit_seq,
+                    source_step=source_step,
+                    candidate=candidate,
+                    eval_protocol=eval_protocol,
+                    expected_alphabet_digest=prepared.design_space.alphabet_digest,
+                    expected_state_ids=state_ids,
+                    phase="engine.eval.cache",
+                )
+            materialized = hard_eval_cache.materialize_candidate_eval(
+                cached,
+                commit_seq=commit_seq,
+                source_step=source_step,
+                candidate=candidate,
+                eval_protocol=eval_protocol,
+            )
+            validate_candidate_eval(
+                materialized,
+                eval_protocol,
+                expected_alphabet_digest=prepared.design_space.alphabet_digest,
+                expected_state_ids=state_ids,
+                phase="engine.eval.cache",
+            )
+            return materialized
+
+    param_dtype = dtype_from_name(eval_protocol.precision_policy.param_dtype)
+    loss_dtype = dtype_from_name(eval_protocol.precision_policy.loss_dtype)
+    pure_hard_rep_params = eval_protocol.pure_hard_rep_params()
+    pure_hard_rep = build_pure_hard_representation(
+        active_decision,
+        prepared.design_space,
+        param_dtype,
+    )
+
+    state_views: dict[StateId, StateLossView] = {}
+    topo_digests: dict[StateId, str] = {}
+    atom_digests: dict[StateId, str] = {}
+    ident_digests: dict[StateId, str] = {}
+    distogram_refs: dict[StateId, DistogramOutput] = {}
+
+    for sid in state_ids:
+        static_s = prepared.state_statics[sid]
+        topo_s = prepared.topology_maps[sid]
+        masks_s = prepared.static_masks[sid]
+
+        identity_s = feature_strategy.build_model_identity(static_s, topo_s, active_decision)
+        atom_map_s = feature_strategy.prepare_atom_map(
+            static_s,
+            topo_s,
+            active_decision,
+            eval_protocol.atomic_feature_mode,
+            cache=atom_map_cache,
+        )
+        binding_s = binder.bind_state_seq(pure_hard_rep, static_s, topo_s, masks_s)
+        if not prepared.design_space.vars and jnp.asarray(binding_s.token_seq).dtype != param_dtype:
+            binding_s = dataclasses.replace(
+                binding_s,
+                continuous_seq=jax.lax.stop_gradient(jnp.asarray(binding_s.continuous_seq, dtype=param_dtype)),
+                probs=jax.lax.stop_gradient(jnp.asarray(binding_s.probs, dtype=param_dtype)),
+                pssm=jax.lax.stop_gradient(jnp.asarray(binding_s.pssm, dtype=param_dtype)),
+                token_seq=jax.lax.stop_gradient(jnp.asarray(binding_s.token_seq, dtype=param_dtype)),
+                msa_query_seq=jax.lax.stop_gradient(jnp.asarray(binding_s.msa_query_seq, dtype=param_dtype)),
+                profile_seq=jax.lax.stop_gradient(jnp.asarray(binding_s.profile_seq, dtype=param_dtype)),
+            )
+        feats_s = feature_strategy.assemble_step_features(
+            static_s,
+            topo_s,
+            masks_s,
+            atom_map_s,
+            identity_s,
+            binding_s,
+            aa_alphabet,
+            eval_protocol.atomic_feature_mode,
+            pure_hard_rep_params,
+        )
+        fwd_s = adapter.forward(
+            feats_s,
+            atom_map_s,
+            identity_s,
+            eval_protocol.recycle_count,
+            eval_rng.model_keys[sid],
+            recycle_grad_mode="full",
+            return_aux_embeddings=return_aux_embeddings,
+        )
+        validate_forward_precision_policy(
+            fwd_s,
+            eval_protocol.precision_policy,
+            phase="engine.eval.forward",
+        )
+        _check_forward_output_finite(sid, fwd_s, phase="engine.eval.forward", step_index=source_step)
+        if forward_outputs_out is not None:
+            forward_outputs_out[sid] = fwd_s
+
+        step_masks = make_step_masks(masks_s, atom_map_s)
+
+        state_views[sid] = StateLossView(
+            state_id=sid,
+            forward_out=fwd_s,
+            distogram=fwd_s.distogram,
+            topology_map=topo_s,
+            atom_map=atom_map_s,
+            identity_features=identity_s,
+            masks=step_masks,
+            seq_binding=binding_s,
+            static_context=static_s,
+            reference_structures=static_s.reference_structures,
+        )
+        topo_digests[sid] = topo_s.topology_digest
+        atom_digests[sid] = atom_map_s.atom_map_digest
+        ident_digests[sid] = identity_s.identity_digest
+        if retain_distograms:
+            distogram_refs[sid] = _detach_distogram_to_host(fwd_s.distogram)
+
+    loss_input = build_pure_hard_loss_input(
+        states=MappingProxyType(state_views),
+        loss_cfg=eval_protocol.loss_params,
+    )
+    loss_out = compute_loss(
+        eval_loss_fn,
+        loss_input,
+        expected_dtype=eval_protocol.precision_policy.loss_dtype,
+        check_finite=True,
+    )
+    eval_score, eval_terms = extract_host_loss_scalars(loss_out)
+
+    candidate_eval = CandidateEval(
+        commit_seq=commit_seq,
+        source_step=source_step,
+        candidate=candidate,
+        eval_score=eval_score,
+        eval_terms=MappingProxyType(dict(eval_terms)),
+        eval_direction=eval_protocol.eval_direction,
+        eval_protocol_digest=proto_digest,
+        topology_digests=MappingProxyType(dict(topo_digests)),
+        atom_map_digests=MappingProxyType(dict(atom_digests)),
+        identity_digests=MappingProxyType(dict(ident_digests)),
+        distogram_refs=MappingProxyType(dict(distogram_refs)),
+        cache_hit=False,
+    )
+    validate_candidate_eval(
+        candidate_eval,
+        eval_protocol,
+        expected_alphabet_digest=prepared.design_space.alphabet_digest,
+        expected_state_ids=state_ids,
+        phase="engine.eval",
+    )
+
+    if hard_eval_cache is not None and eval_protocol.eval_rng_policy == "fixed":
+        payload = HardEvalPayload(
+            eval_score=eval_score,
+            eval_terms=eval_terms,
+            topology_digests=topo_digests,
+            atom_map_digests=atom_digests,
+            identity_digests=ident_digests,
+            distogram_refs=distogram_refs,
+        )
+        hard_eval_cache.put(
+            tier0_key=tier0_key,
+            eval_protocol=eval_protocol,
+            eval_rng_identity=eval_rng.eval_rng_identity,
+            candidate=candidate,
+            payload=payload,
+        )
+
+    return candidate_eval
+
+
+# ---------------------------------------------------------------------------
+# Optimization step records, in-memory hooks, and run result
+# ---------------------------------------------------------------------------
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class OptStepSummary:
+    """Host-detached optimization step observation for ``source_step = t`` (pre-update ``V_t``).
+
+    Strictly separated from hard ``CandidateEval``; NEVER participates in ``best``.
+    """
+
+    source_step: int
+    opt_loss: float
+    opt_terms: Mapping[str, float]
+    grad_record: GradRecord
+    opt_meta: Mapping[str, Any]
+    phase_id: str
+    seq_rep_mode: str
+    atomic_feature_mode: str
+    recycle_count: int
+    version: int = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "opt_terms",
+            MappingProxyType({str(k): float(v) for k, v in self.opt_terms.items()}),
+        )
+        object.__setattr__(self, "opt_meta", MappingProxyType(dict(self.opt_meta)))
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class EngineRunResult:
+    """Complete output returned by ``run_loop``."""
+
+    run_status: RunStatus
+    final_loop_state: LoopState
+    final_eval: CandidateEval
+    best_eval: CandidateEval
+    commit_history: tuple[CandidateEval, ...]
+    opt_history: tuple[OptStepSummary, ...]
+    checkpoint_commits: tuple[int, ...] = ()
+    stop_reason: str | None = None
+    elapsed_seconds: float = 0.0
+    eval_protocol_digest: str = ""
+    version: int = SCHEMA_VERSION
+
+
+class InMemoryHooks(LoopHooksProtocol):
+    """Default M3 in-memory ``LoopHooksProtocol`` (zero disk/CLI/results coupling).
+
+    Supports deterministic checkpoint and early-stop testing, including M1 §3
+    simultaneous checkpoint-then-stop precedence.
+    """
+
+    def __init__(
+        self,
+        *,
+        stop_after_commit: int | None = None,
+        checkpoint_at_commits: Sequence[int] = (),
+    ) -> None:
+        self.stop_after_commit = stop_after_commit
+        self._pending_checkpoints: set[int] = set(int(c) for c in checkpoint_at_commits)
+        self.commits: list[CandidateEval] = []
+        self.loop_states: list[LoopState] = []
+        self.opt_observations: list[tuple[int, float | None, dict[str, float] | None, GradRecord | None]] = []
+        self.checkpoint_states: list[LoopState] = []
+
+    def on_commit(
+        self,
+        loop_state: LoopState,
+        candidate_eval: CandidateEval,
+        opt_loss: float | None = None,
+        opt_terms: Mapping[str, float] | None = None,
+        grad_record: GradRecord | None = None,
+    ) -> None:
+        self.loop_states.append(loop_state)
+        self.commits.append(candidate_eval)
+        self.opt_observations.append((
+            candidate_eval.commit_seq,
+            None if opt_loss is None else float(opt_loss),
+            None if opt_terms is None else {str(k): float(v) for k, v in opt_terms.items()},
+            grad_record,
+        ))
+
+    def on_checkpoint(self, loop_state: LoopState) -> None:
+        """Optional hook called by ``run_loop`` when ``poll_control`` returns ``'checkpoint'``."""
+        self.checkpoint_states.append(loop_state)
+
+    def poll_control(self, loop_state: LoopState) -> Literal["continue", "checkpoint", "stop"]:
+        if loop_state.commit_seq in self._pending_checkpoints:
+            self._pending_checkpoints.remove(loop_state.commit_seq)
+            return "checkpoint"
+        if self.stop_after_commit is not None and loop_state.commit_seq >= self.stop_after_commit:
+            return "stop"
+        return "continue"
+
+
+def _handle_hooks_control(
+    hooks: LoopHooksProtocol,
+    loop_state: LoopState,
+    checkpoint_commits: list[int],
+) -> bool:
+    """Poll ``hooks.poll_control`` honoring M1 §3 checkpoint-before-stop precedence."""
+    while True:
+        action = hooks.poll_control(loop_state)
+        if action == "continue":
+            return False
+        if action == "stop":
+            return True
+        if action == "checkpoint":
+            checkpoint_commits.append(loop_state.commit_seq)
+            on_cp = getattr(hooks, "on_checkpoint", None)
+            if callable(on_cp):
+                on_cp(loop_state)
+            if checkpoint_commits.count(loop_state.commit_seq) >= 2:
+                return False
+            continue
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase="engine.hooks",
+                field="poll_control",
+                impact="LoopHooks.poll_control returned an unknown control signal.",
+                message=f"Expected 'continue', 'checkpoint', or 'stop', got {action!r}.",
+            )
+        )
+
+
+# ---------------------------------------------------------------------------
+# Shared M3 / M4 optimization loop (closed interval 0..N unique timeline)
+# ---------------------------------------------------------------------------
+
+def _validate_resumed_state(
+    *,
+    initial_loop_state: LoopState,
+    parent_history: Sequence[CandidateEval],
+    prepared: PreparedProblem,
+    schedule: ScheduleProtocol,
+    eval_protocol: EvalProtocol,
+    precision_policy: PrecisionPolicy,
+    optimizer: OptimizerProtocol,
+    root_seed: int,
+    state_ids: tuple[StateId, ...],
+) -> tuple[dict[VarId, jax.Array], CandidateEval, CandidateEval, list[CandidateEval], str]:
+    """Validate snapshot/resume invariants without re-advancing S_k or re-projecting H_k."""
+    verify_eval_protocol_integrity(eval_protocol, phase="engine.resume")
+    param_dtype = dtype_from_name(precision_policy.param_dtype)
+    k = initial_loop_state.step_index
+    c = initial_loop_state.commit_seq
+
+    if k < 0 or k > schedule.total_steps:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state.step_index",
+                impact="Resumed step_index lies outside schedule closed interval [0, total_steps].",
+                message=f"step_index={k} outside [0, {schedule.total_steps}].",
+            )
+        )
+    if c != k:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state.commit_seq",
+                impact="Canonical closed-interval timeline requires commit_seq == step_index on resume.",
+                message=f"LoopState commit_seq={c} != step_index={k}.",
+            )
+        )
+    _, verified_schedule_spec_digest = validate_resumed_schedule_state(
+        schedule,
+        initial_loop_state.schedule_state,
+        saved_schedule_spec_digest=initial_loop_state.schedule_spec_digest,
+        expected_step_index=k,
+        hard_decision=initial_loop_state.hard_decision,
+        phase="engine.resume",
+    )
+
+    opt_meta = validate_optimizer_protocol(optimizer)
+    opt_k = initial_loop_state.optimizer_state
+    if (
+        opt_k.optimizer_id != opt_meta.optimizer_id
+        or opt_k.optimizer_version != opt_meta.optimizer_version
+        or opt_k.state_version != opt_meta.state_version
+    ):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state.optimizer_state",
+                impact="Resumed OptimizerState identity disagrees with active optimizer.",
+                message=(
+                    f"OptimizerState({opt_k.optimizer_id}, {opt_k.optimizer_version}, v{opt_k.state_version}) "
+                    f"!= Optimizer({opt_meta.optimizer_id}, {opt_meta.optimizer_version}, v{opt_meta.state_version})."
+                ),
+            )
+        )
+    if opt_k.step != k:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state.optimizer_state.step",
+                impact="Resumed OptimizerState.step disagrees with LoopState.step_index.",
+                message=f"OptimizerState.step={opt_k.step} != LoopState.step_index={k}.",
+            )
+        )
+
+    expected_rng = derive_step_rng_bundle(root_seed, k, state_ids)
+    saved_rng = initial_loop_state.rng_state
+    if (
+        saved_rng.get("root_seed") != root_seed
+        or saved_rng.get("step_index") != k
+        or saved_rng.get("rep_key_digest") != expected_rng.rep_key_digest
+    ):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state.rng_state",
+                impact="Resumed RNG state disagrees with (root_seed, step_index).",
+                message=f"rng_state mismatch at step {k}: saved={dict(saved_rng)!r}.",
+            )
+        )
+
+    _verify_hard_decision(initial_loop_state.hard_decision, phase="engine.resume")
+    if initial_loop_state.hard_decision.step_index != k:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state.hard_decision.step_index",
+                impact="Retained HardDecision step_index disagrees with LoopState.step_index.",
+                message=(
+                    f"HardDecision.step_index={initial_loop_state.hard_decision.step_index} != {k}."
+                ),
+            )
+        )
+    if initial_loop_state.hard_decision.rng_key_digest != expected_rng.rep_key_digest:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state.hard_decision.rng_key_digest",
+                impact="Retained HardDecision RNG digest disagrees with K_k.",
+                message="HardDecision.rng_key_digest mismatch on resume.",
+            )
+        )
+
+    validate_discrete_candidate_against_problem(
+        initial_loop_state.hard_decision.discrete_candidate,
+        prepared,
+        phase="engine.resume",
+    )
+
+    validated_vars = _check_vars_or_grads_finite(
+        initial_loop_state.design_vars,
+        prepared.design_space,
+        param_dtype,
+        phase="engine.resume",
+        field_prefix="design_vars",
+        stage="resume",
+        step_index=k,
+    )
+
+    if initial_loop_state.final_eval is None or initial_loop_state.best_eval is None:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state",
+                impact="Resumed snapshot must carry confirmed final_eval and best_eval up to commit_seq.",
+                message="initial_loop_state.final_eval and best_eval must be non-null on resume.",
+            )
+        )
+
+    final_parent, best_parent, verified_history = validate_resume_parent_history(
+        parent_history,
+        eval_protocol,
+        expected_last_commit_seq=c,
+        expected_alphabet_digest=prepared.design_space.alphabet_digest,
+        expected_state_ids=state_ids,
+        snapshot_final_eval=initial_loop_state.final_eval,
+        snapshot_best_eval=initial_loop_state.best_eval,
+        phase="engine.resume",
+    )
+    if (
+        final_parent.candidate.seq_digest
+        != initial_loop_state.hard_decision.discrete_candidate.seq_digest
+    ):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="initial_loop_state.final_eval",
+                impact="Resumed final_eval candidate disagrees with retained HardDecision H_k.",
+                message=(
+                    f"final_eval seq_digest={final_parent.candidate.seq_digest[:12]} != "
+                    f"hard_decision seq_digest="
+                    f"{initial_loop_state.hard_decision.discrete_candidate.seq_digest[:12]}."
+                ),
+            )
+        )
+    active_msa_mode = validate_adapter_msa_sampling(
+        prepared, phase="engine.resume", mismatch_code=ErrorCode.INTEGRITY, check_layout=True
+    )
+    # Legacy in-memory LoopState without msa_sampling represents default "af3" and
+    # MUST NOT silently resume into "fixed" mode.
+    saved_msa_mode = initial_loop_state.msa_sampling if initial_loop_state.msa_sampling is not None else "af3"
+    if saved_msa_mode != active_msa_mode:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="model.msa_sampling",
+                impact="Resumed LoopState msa_sampling disagrees with active PreparedProblem.",
+                message=(
+                    f"Resumed msa_sampling={saved_msa_mode!r} != "
+                    f"active msa_sampling={active_msa_mode!r}; refusing silent strategy switch on resume."
+                ),
+            )
+        )
+    if active_msa_mode == "fixed" and not initial_loop_state.problem_digest:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="problem_digest",
+                impact="Resumed fixed-MSA LoopState is missing required problem_digest identity.",
+                message="Fixed-MSA resume requires LoopState.problem_digest binding.",
+            )
+        )
+    if initial_loop_state.problem_digest and initial_loop_state.problem_digest != prepared.problem_digest:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.resume",
+                field="problem_digest",
+                impact="Resumed LoopState problem_digest disagrees with active PreparedProblem.",
+                message=(
+                    f"Resumed problem_digest={initial_loop_state.problem_digest[:12]} != "
+                    f"active problem_digest={prepared.problem_digest[:12]}; cannot resume across changed inputs/MSA strategy."
+                ),
+            )
+        )
+    for item in verified_history:
+        validate_discrete_candidate_against_problem(
+            item.candidate,
+            prepared,
+            phase="engine.resume",
+        )
+    return validated_vars, final_parent, best_parent, list(verified_history), verified_schedule_spec_digest
+
+def run_loop(
+    *,
+    prepared: PreparedProblem,
+    schedule: ScheduleProtocol,
+    representation: RepresentationProtocol,
+    binder: MultistateBinderProtocol,
+    feature_strategy: FeatureStrategyProtocol,
+    adapter: AF3AdapterProtocol,
+    opt_loss_fn: LossProtocol,
+    eval_loss_fn: LossProtocol,
+    optimizer: OptimizerProtocol,
+    backward: BackwardProtocol,
+    eval_protocol: EvalProtocol,
+    precision_policy: PrecisionPolicy,
+    root_seed: int,
+    eval_seed: int | None = None,
+    hooks: LoopHooksProtocol | None = None,
+    vjp_mode: MultistateVjpMode = "auto",
+    atom_map_cache: Any | None = None,
+    hard_eval_cache: Any | None = None,
+    initial_loop_state: LoopState | None = None,
+    parent_history: Sequence[CandidateEval] = (),
+    return_aux_embeddings: bool = False,
+    retain_distograms: bool = False,
+) -> EngineRunResult:
+    """Execute the closed-interval ``k = 0..N`` hallucination optimization timeline.
+
+    Shared core loop for M3 in-memory runs and M4 persistent/resumable runtime.
+
+    Loss direction contract (M1-core-contracts §3):
+    - ``LossMetadata.direction`` declares the evaluation direction of a loss's
+      returned scalar. The optimization role (``opt_loss_fn``) accepts ONLY
+      ``direction == "minimize"`` and is rejected before any model call otherwise
+      (to maximize ``F``, pass an explicit ``-F`` wrapper marked ``"minimize"``).
+    - Pure-hard ``eval_loss_fn`` / ``EvalProtocol`` may independently use
+      ``"minimize"`` or ``"maximize"`` (e.g., returning raw ``F``).
+    - ``Backward``, ``StepObs``, and ``opt_history`` always use the raw minimized
+      scalar and its exact derivative; custom optimizers receive exact raw
+      gradients and may perform arbitrary updates without a forced descent guard.
+    """
+    t0_wall = time.perf_counter()
+
+    if not prepared.design_space.vars:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase="engine.init",
+                field="design_space.vars",
+                impact="Optimization run requires at least one editable design variable.",
+                message="PreparedProblem.design_space.vars is empty; use evaluate_hard_candidate for fixed scoring.",
+            )
+        )
+    try:
+        prepared.design_space.verify_digest()
+        precision_policy.verify_digest()
+    except ValueError as exc:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="engine.init",
+                field="digests",
+                impact="DesignSpace or PrecisionPolicy digest verification failed.",
+                message=str(exc),
+            )
+        ) from exc
+
+    proto_digest = verify_eval_protocol_integrity(eval_protocol, phase="engine.init")
+    if eval_protocol.precision_policy.policy_digest != precision_policy.policy_digest:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase="engine.init",
+                field="eval_protocol.precision_policy",
+                impact="Single-adapter engine cannot execute conflicting optimization and evaluation precision policies.",
+                message=(
+                    f"eval_protocol.precision_policy ({eval_protocol.precision_policy.policy_digest[:12]}) "
+                    f"!= run precision_policy ({precision_policy.policy_digest[:12]}). "
+                    "Use matching precision policies or separate matching executors."
+                ),
+            )
+        )
+    validate_adapter_precision_policy(adapter, precision_policy, phase="engine.init")
+    active_msa_sampling = validate_adapter_msa_sampling(
+        prepared,
+        adapter,
+        phase="engine.resume" if initial_loop_state is not None else "engine.init",
+        mismatch_code=ErrorCode.INTEGRITY if initial_loop_state is not None else ErrorCode.CONTRACT,
+        check_layout=True,
+    )
+    validate_opt_loss_for_optimization(opt_loss_fn, phase="engine.init")
+    validate_eval_loss_matches_protocol(eval_loss_fn, eval_protocol, phase="engine.init")
+    validate_optimizer_protocol(optimizer)
+    seed_i = _require_int_seed("root_seed", root_seed, phase="engine.init")
+    eval_seed_i = seed_i if eval_seed is None else _require_int_seed("eval_seed", eval_seed, phase="engine.init")
+
+    state_ids = tuple(sorted(prepared.topology_maps.keys()))
+    if not state_ids:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase="engine.init",
+                field="states",
+                impact="Optimization requires at least one state.",
+                message="PreparedProblem contains zero states.",
+            )
+        )
+
+    active_hooks: LoopHooksProtocol = InMemoryHooks() if hooks is None else hooks
+    active_eval_cache = HardEvalDedupCache() if hard_eval_cache is None else hard_eval_cache
+    active_atom_cache: Any = {} if atom_map_cache is None else atom_map_cache
+    param_dtype = dtype_from_name(precision_policy.param_dtype)
+    total_steps = int(schedule.total_steps)
+    if total_steps < 0:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONFIG,
+                phase="engine.init",
+                field="schedule.total_steps",
+                impact="Schedule total_steps must be >= 0.",
+                message=f"schedule.total_steps must be >= 0, got {total_steps}.",
+            )
+        )
+
+    opt_history: list[OptStepSummary] = []
+    checkpoint_commits: list[int] = []
+    stop_reason: str | None = None
+
+    if initial_loop_state is None:
+        if parent_history:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase="engine.init",
+                    field="parent_history",
+                    impact="Fresh run cannot attach orphaned parent_history without initial_loop_state.",
+                    message="parent_history must be empty when initial_loop_state is None.",
+                )
+            )
+        vars_0 = _check_vars_or_grads_finite(
+            prepared.init_vars,
+            prepared.design_space,
+            param_dtype,
+            phase="engine.init",
+            field_prefix="init_vars",
+            stage="init",
+            step_index=0,
+        )
+        opt_state_0 = optimizer.init(vars_0, prepared.design_space, precision_policy)
+        if opt_state_0.step != 0:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase="engine.init",
+                    field="optimizer_state.step",
+                    impact="Fresh Optimizer.init must return step == 0.",
+                    message=f"Expected optimizer_state.step == 0, got {opt_state_0.step}.",
+                )
+            )
+        active_schedule_spec_digest = get_schedule_spec_digest(schedule, phase="engine.init") or ""
+        sched_0 = schedule.initial_state()
+        verify_schedule_state_digest(sched_0, phase="engine.init")
+        if (
+            sched_0.step_index != 0
+            or sched_0.total_steps != total_steps
+            or sched_0.is_terminal != (total_steps == 0)
+        ):
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase="engine.init",
+                    field="schedule.initial_state",
+                    impact="Schedule.initial_state violated closed-interval [0, N] contract.",
+                    message=(
+                        f"Expected step_index=0, total_steps={total_steps}, "
+                        f"is_terminal={total_steps == 0}; got {sched_0}."
+                    ),
+                )
+            )
+
+        rng_0 = derive_step_rng_bundle(seed_i, 0, state_ids)
+        hard_0 = representation.project_hard(
+            vars_0,
+            prepared.design_space,
+            prepared.state_statics,
+            prepared.topology_maps,
+            sched_0,
+            rng_0.rep_key,
+            rng_0.rep_key_digest,
+        )
+        _verify_hard_decision(hard_0, phase="engine.init")
+        if hard_0.step_index != 0:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase="engine.init",
+                    field="hard_decision.step_index",
+                    impact="Initial HardDecision must correspond to step_index=0.",
+                    message=f"Expected hard_0.step_index == 0, got {hard_0.step_index}.",
+                )
+            )
+
+        eval_0 = evaluate_hard_candidate(
+            prepared=prepared,
+            candidate=hard_0.discrete_candidate,
+            hard_decision=hard_0,
+            eval_protocol=eval_protocol,
+            eval_loss_fn=eval_loss_fn,
+            binder=binder,
+            feature_strategy=feature_strategy,
+            adapter=adapter,
+            commit_seq=0,
+            source_step=0,
+            eval_seed=eval_seed_i,
+            atom_map_cache=active_atom_cache,
+            hard_eval_cache=active_eval_cache,
+            return_aux_embeddings=return_aux_embeddings,
+            retain_distograms=retain_distograms,
+        )
+
+        loop_state = LoopState(
+            step_index=0,
+            commit_seq=0,
+            design_vars=MappingProxyType(dict(vars_0)),
+            optimizer_state=opt_state_0,
+            schedule_state=sched_0,
+            rng_state=rng_0.rng_state,
+            hard_decision=hard_0,
+            best_eval=eval_0,
+            final_eval=eval_0,
+            schedule_spec_digest=active_schedule_spec_digest,
+            problem_digest=prepared.problem_digest,
+            msa_sampling=active_msa_sampling,
+        )
+        commit_history: list[CandidateEval] = [eval_0]
+        active_hooks.on_commit(
+            loop_state,
+            eval_0,
+            opt_loss=None,
+            opt_terms=None,
+            grad_record=None,
+        )
+        if _handle_hooks_control(active_hooks, loop_state, checkpoint_commits):
+            if not loop_state.schedule_state.is_terminal:
+                return EngineRunResult(
+                    run_status=RunStatus.STOPPED,
+                    final_loop_state=loop_state,
+                    final_eval=eval_0,
+                    best_eval=eval_0,
+                    commit_history=tuple(commit_history),
+                    opt_history=tuple(opt_history),
+                    checkpoint_commits=tuple(checkpoint_commits),
+                    stop_reason="hook_requested_stop",
+                    elapsed_seconds=time.perf_counter() - t0_wall,
+                    eval_protocol_digest=proto_digest,
+                )
+    else:
+        (
+            validated_vars,
+            final_parent,
+            best_parent,
+            commit_history,
+            active_schedule_spec_digest,
+        ) = _validate_resumed_state(
+            initial_loop_state=initial_loop_state,
+            parent_history=parent_history,
+            prepared=prepared,
+            schedule=schedule,
+            eval_protocol=eval_protocol,
+            precision_policy=precision_policy,
+            optimizer=optimizer,
+            root_seed=seed_i,
+            state_ids=state_ids,
+        )
+        loop_state = LoopState(
+            step_index=initial_loop_state.step_index,
+            commit_seq=initial_loop_state.commit_seq,
+            design_vars=MappingProxyType(dict(validated_vars)),
+            optimizer_state=initial_loop_state.optimizer_state,
+            schedule_state=initial_loop_state.schedule_state,
+            rng_state=MappingProxyType(dict(initial_loop_state.rng_state)),
+            hard_decision=initial_loop_state.hard_decision,
+            best_eval=best_parent,
+            final_eval=final_parent,
+            schedule_spec_digest=active_schedule_spec_digest,
+            problem_digest=prepared.problem_digest,
+            msa_sampling=active_msa_sampling,
+        )
+
+    while not loop_state.schedule_state.is_terminal:
+        t = loop_state.step_index
+        V_t = loop_state.design_vars
+        O_t = loop_state.optimizer_state
+        S_t = loop_state.schedule_state
+        H_t = loop_state.hard_decision
+
+        # Derive K_t deterministically; verify H_t matches K_t (NEVER re-project H_t).
+        K_t = derive_step_rng_bundle(seed_i, t, state_ids)
+        if (
+            H_t.step_index != t
+            or H_t.rng_key_digest != K_t.rep_key_digest
+            or H_t.schedule_digest != S_t.schedule_digest
+        ):
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.INTEGRITY,
+                    phase="engine.step",
+                    field="hard_decision",
+                    impact="Retained H_t disagrees with current logical state point (t, K_t).",
+                    message=f"H_t mismatch at step {t}.",
+                )
+            )
+
+        identities_t: dict[StateId, ModelIdentityFeatures] = {}
+        atom_maps_t: dict[StateId, StepAtomMap] = {}
+        for sid in state_ids:
+            static_s = prepared.state_statics[sid]
+            topo_s = prepared.topology_maps[sid]
+            identities_t[sid] = feature_strategy.build_model_identity(static_s, topo_s, H_t)
+            atom_maps_t[sid] = feature_strategy.prepare_atom_map(
+                static_s,
+                topo_s,
+                H_t,
+                S_t.atomic_feature_mode,
+                cache=active_atom_cache,
+            )
+
+        loss_out_t, grads_t, grad_record_t, fwd_outs_t = backward.value_and_grad(
+            V_t,
+            prepared=prepared,
+            sched_state=S_t,
+            hard_decision=H_t,
+            atom_maps=atom_maps_t,
+            identities=identities_t,
+            model_keys=K_t.model_keys,
+            rep_key=K_t.rep_key,
+            representation=representation,
+            binder=binder,
+            feature_strategy=feature_strategy,
+            adapter=adapter,
+            loss_fn=opt_loss_fn,
+            vjp_mode=vjp_mode,
+            precision_policy=precision_policy,
+            return_aux_embeddings=return_aux_embeddings,
+        )
+
+        for sid in state_ids:
+            validate_forward_precision_policy(
+                fwd_outs_t[sid],
+                precision_policy,
+                phase="engine.forward",
+            )
+            _check_forward_output_finite(
+                sid, fwd_outs_t[sid], phase="engine.forward", step_index=t
+            )
+        opt_loss_val, opt_terms_vals = extract_host_loss_scalars(loss_out_t)
+        if not grad_record_t.finite_ok:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.EXECUTION,
+                    phase="engine.backward",
+                    field="grad_record.finite_ok",
+                    impact="GradRecord reported non-finite gradients.",
+                    message=f"Non-finite gradient reported at step {t}.",
+                    related_ids={"step_index": str(t), "stage": "backward"},
+                )
+            )
+        checked_grads_t = _check_vars_or_grads_finite(
+            grads_t,
+            prepared.design_space,
+            param_dtype,
+            phase="engine.backward",
+            field_prefix="grads",
+            stage="backward",
+            step_index=t,
+        )
+
+        obs_t = StepObs(
+            step_index=t,
+            total_loss=opt_loss_val,
+            terms=MappingProxyType(dict(opt_terms_vals)),
+        )
+
+        V_next, O_next, opt_meta_t = checked_optimizer_step(
+            optimizer,
+            V_t,
+            checked_grads_t,
+            O_t,
+            S_t.opt_params,
+            K_t.opt_key,
+            design_space=prepared.design_space,
+            precision_policy=precision_policy,
+            obs=obs_t,
+        )
+
+        next_step = t + 1
+        S_next = schedule.advance(S_t, obs=obs_t)
+        verify_schedule_state_digest(S_next, phase="engine.step")
+        if (
+            S_next.step_index != next_step
+            or S_next.total_steps != total_steps
+            or S_next.is_terminal != (next_step == total_steps)
+        ):
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase="engine.schedule",
+                    field="schedule.advance",
+                    impact="Schedule.advance violated closed-interval [0, N] state transition.",
+                    message=(
+                        f"Expected step_index={next_step}, total_steps={total_steps}, "
+                        f"is_terminal={next_step == total_steps}; got {S_next}."
+                    ),
+                )
+            )
+
+        next_commit_seq = loop_state.commit_seq + 1
+        K_next = derive_step_rng_bundle(seed_i, next_step, state_ids)
+        H_next = representation.project_hard(
+            V_next,
+            prepared.design_space,
+            prepared.state_statics,
+            prepared.topology_maps,
+            S_next,
+            K_next.rep_key,
+            K_next.rep_key_digest,
+        )
+        _verify_hard_decision(H_next, phase="engine.project")
+        if H_next.step_index != next_step:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase="engine.project",
+                    field="hard_decision.step_index",
+                    impact="Projected HardDecision step_index disagrees with next logical step.",
+                    message=f"Expected H_next.step_index == {next_step}, got {H_next.step_index}.",
+                )
+            )
+
+        eval_next = evaluate_hard_candidate(
+            prepared=prepared,
+            candidate=H_next.discrete_candidate,
+            hard_decision=H_next,
+            eval_protocol=eval_protocol,
+            eval_loss_fn=eval_loss_fn,
+            binder=binder,
+            feature_strategy=feature_strategy,
+            adapter=adapter,
+            commit_seq=next_commit_seq,
+            source_step=next_step,
+            eval_seed=eval_seed_i,
+            atom_map_cache=active_atom_cache,
+            hard_eval_cache=active_eval_cache,
+            return_aux_embeddings=return_aux_embeddings,
+            retain_distograms=retain_distograms,
+        )
+
+        assert loop_state.best_eval is not None
+        best_next = (
+            eval_next
+            if is_better_candidate(eval_next, loop_state.best_eval, phase="engine.compare")
+            else loop_state.best_eval
+        )
+
+        opt_history.append(
+            OptStepSummary(
+                source_step=t,
+                opt_loss=opt_loss_val,
+                opt_terms=opt_terms_vals,
+                grad_record=grad_record_t,
+                opt_meta=opt_meta_t,
+                phase_id=S_t.phase_id,
+                seq_rep_mode=S_t.rep_params.mode,
+                atomic_feature_mode=S_t.atomic_feature_mode,
+                recycle_count=S_t.recycle_count,
+            )
+        )
+        commit_history.append(eval_next)
+
+        loop_state = LoopState(
+            step_index=next_step,
+            commit_seq=next_commit_seq,
+            design_vars=MappingProxyType(dict(V_next)),
+            optimizer_state=O_next,
+            schedule_state=S_next,
+            rng_state=K_next.rng_state,
+            hard_decision=H_next,
+            best_eval=best_next,
+            final_eval=eval_next,
+            schedule_spec_digest=active_schedule_spec_digest,
+            problem_digest=prepared.problem_digest,
+            msa_sampling=active_msa_sampling,
+        )
+
+        active_hooks.on_commit(
+            loop_state,
+            eval_next,
+            opt_loss=opt_loss_val,
+            opt_terms=opt_terms_vals,
+            grad_record=grad_record_t,
+        )
+
+        if _handle_hooks_control(active_hooks, loop_state, checkpoint_commits):
+            if not loop_state.schedule_state.is_terminal:
+                stop_reason = "hook_requested_stop"
+                assert loop_state.final_eval is not None and loop_state.best_eval is not None
+                return EngineRunResult(
+                    run_status=RunStatus.STOPPED,
+                    final_loop_state=loop_state,
+                    final_eval=loop_state.final_eval,
+                    best_eval=loop_state.best_eval,
+                    commit_history=tuple(commit_history),
+                    opt_history=tuple(opt_history),
+                    checkpoint_commits=tuple(checkpoint_commits),
+                    stop_reason=stop_reason,
+                    elapsed_seconds=time.perf_counter() - t0_wall,
+                    eval_protocol_digest=proto_digest,
+                )
+
+    assert loop_state.final_eval is not None and loop_state.best_eval is not None
+    return EngineRunResult(
+        run_status=RunStatus.COMPLETED,
+        final_loop_state=loop_state,
+        final_eval=loop_state.final_eval,
+        best_eval=loop_state.best_eval,
+        commit_history=tuple(commit_history),
+        opt_history=tuple(opt_history),
+        checkpoint_commits=tuple(checkpoint_commits),
+        stop_reason=stop_reason,
+        elapsed_seconds=time.perf_counter() - t0_wall,
+        eval_protocol_digest=proto_digest,
+    )

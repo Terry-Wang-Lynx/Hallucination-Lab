@@ -1,0 +1,109 @@
+# Public M4 example configuration (UTF-8 TOML, schema version = 1)
+# Supply official AF3 weights at runtime via:
+#   --set 'model.weights_path="/path/to/af3.bin"'
+version = 1
+
+[run]
+root_seed = 42
+eval_seed = 42
+vjp_mode = "auto"
+return_aux_embeddings = false
+retain_distograms = true
+
+[model]
+backend = "af3"
+num_msa = 1024
+msa_sampling = "af3"  # "af3" (default, official per-recycle sampling) | "fixed" (deterministic per-state selection)
+remat_pairformer = true
+remat_recycle = true
+
+[precision]
+param_dtype = "float32"
+model_weights_storage_dtype = "native_mixed_bf16_fp32"
+model_compute_dtype = "bfloat16"
+output_dtype = "float32"
+loss_dtype = "float32"
+matmul_precision = "default"
+flash_attention_implementation = "triton"
+use_glu_kernel = true
+index_dtype = "int32"
+mask_dtype = "bool"
+
+[eval]
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+rng_policy = "fixed"
+
+[problem]
+init_mode = "random"
+init_std = 0.02
+
+[problem.design_vars]
+binder = 12
+
+[[problem.states]]
+state_id = "complex"
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "A"
+sequence = "MVLSPADKTNVKAAWGKVGAHAGEYGAEALERMFLSFPTTKTYFPHFDLSH"
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "B"
+length = 12
+
+[[problem.states.design_bindings]]
+var_id = "binder"
+var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+chain_id = "B"
+residue_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+[schedule]
+kind = "phased"
+terminal_rule = "last_phase_end"
+
+[[schedule.phases]]
+phase_id = "soft_stage"
+steps = 3
+mode = "soft"
+soft_weight = 1.0
+hard_weight = 0.0
+temperature = { start = 1.0, end = 0.2, curve = "linear", endpoint_convention = "zero_to_one" }
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+learning_rate = 0.05
+
+[[schedule.phases]]
+phase_id = "hard_stage"
+steps = 2
+mode = "hard"
+soft_weight = 1.0
+hard_weight = 1.0
+temperature = 0.1
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+learning_rate = 0.02
+
+[loss]
+id = "examples.contact_entropy_loss"
+version = "1.0.0"
+direction = "minimize"
+comparability_scope = "examples.contact_entropy_v1"
+
+[loss.params]
+contact_weight = 1.0
+entropy_weight = 0.05
+
+[optimizer]
+id = "examples.clipped_rmsprop"
+version = "1.0.0"
+state_version = 1
+restore_compatibility = "examples.clipped_rmsprop.v1"
+
+[optimizer.params]
+learning_rate = 0.05
+decay = 0.9
+eps = 1e-8
+clip_norm = 5.0

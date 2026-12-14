@@ -1,6 +1,36 @@
 Hallucination Lab
 Copyright 2026 Hallucination Lab contributors
 
+Current Scope (PR1)
+-------------------
+
+This package provides the PR1 AlphaFold 3 Distogram Hallucination core
+reference engine (Trunk + Distogram only; no DiffusionHead, ConfidenceHead,
+AF2 backend, or native CUDA wrapper).
+
+The AF3 Trunk + Distogram adapter (src/hallucination_lab/core/af3_adapter.py)
+interfaces with and adapts invocation and parameter-scope compatibility
+conventions from AlphaFold 3 (Google DeepMind, Apache-2.0), source
+b2f3d45fbfcacc5183bd5345d15df93571b8437f:
+https://github.com/google-deepmind/alphafold3
+Its parameter names and module conventions are retained for compatibility.
+
+Sequence relaxation schedules and gradient-normalization presets include
+conventions from ColabDesign (see full notice retained below).
+
+No model parameters, databases, or third-party runtime installations are
+included. They are obtained separately and retain their own terms. AF3
+parameters and outputs have terms separate from the Apache-2.0 code license.
+This independent project is not affiliated with Google DeepMind.
+
+Historical Release Notices (Preserved from Prior Releases)
+----------------------------------------------------------
+
+The notices below are preserved from earlier repository releases (through
+commit c9a92537a3132085cc67f3e39b841c33256b9b0e / 0.3.0rc4). The former paths
+src/hallucination_lab/backends/_af3/, optional AF2 backend, and native_cuda/
+are not part of the current PR1 tree.
+
 The internal AF3 adapter includes modified code from AlphaFold3 Hallucination
 (Copyright 2026 AlphaFold3 Hallucination Contributors, Apache-2.0), formerly
 published at https://github.com/Terry-Wang-Lynx/AlphaFold3-Hallucination.
@@ -21,11 +51,6 @@ ColabDesign, Sergey Ovchinnikov and contributors:
 whatever you want with this stuff. If we meet some day, and you think this
 stuff is worth it, you can buy me a beer in return. Sergey Ovchinnikov
 https://github.com/sokrypton/ColabDesign
-
-No model parameters, databases, or third-party runtime installations are
-included. They are obtained separately and retain their own terms. AF3
-parameters and outputs have terms separate from the Apache-2.0 code license.
-This independent project is not affiliated with Google DeepMind.
 
 The optional native AF3 R10 wrapper builds against ColabFold CUDA by Sergey
 Ovchinnikov and contributors, revision 11f29c46747a7c20627436b85bf5c46a70245545

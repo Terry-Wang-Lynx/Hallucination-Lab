@@ -1,17 +1,73 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Protein hallucination, open to customization. · Hallucination Lab</title><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#1d1d1f;font:18px/1.8 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}main{max-width:920px;margin:auto;padding:54px 28px 80px}h1{font-size:38px;line-height:1.2;letter-spacing:-.025em}h2{font-size:26px;line-height:1.4;margin-top:38px}h3{font-size:20px;line-height:1.5}a{color:#0066cc;text-underline-offset:3px}a:focus-visible{outline:3px solid #0066cc;outline-offset:3px}nav{display:flex;flex-wrap:wrap;gap:8px 19px;font-size:15px;margin-bottom:32px}p{margin:14px 0}.lead{font-size:21px}.muted,footer{color:#535359}code{font: .85em/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}pre{padding:18px;background:#f5f5f7;overflow-x:auto;line-height:1.6;border-radius:8px}pre code{font-size:14px;overflow-wrap:normal}.table{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:16px}td,th{text-align:left;vertical-align:top;padding:12px;border-bottom:1px solid #dedee3}th{background:#f5f5f7}li{margin:10px 0}footer{border-top:1px solid #dedee3;margin-top:46px;padding-top:18px;font-size:14px}.note{border-left:3px solid #68686d;padding-left:18px;margin:22px 0}@media(max-width:620px){main{padding:28px 18px 52px}h1{font-size:30px}h2{font-size:23px}.lead{font-size:19px}.table table{min-width:540px}}@media print{main{max-width:none;padding:0}nav{display:none}body{font-size:11pt}h1{font-size:24pt}h2{font-size:17pt;break-after:avoid}pre{white-space:pre-wrap;overflow:visible}.table{overflow:visible}.table table{min-width:0}td,th{font-size:10pt}tr{break-inside:avoid}}.languages{justify-content:flex-end;margin-bottom:18px;gap:10px;font-size:15px}.languages a[aria-current="page"]{color:#1d1d1f;font-weight:600;text-decoration:none}.languages span{color:#68686d}.doc-note{font-size:15px;color:#535359;margin-top:-18px;margin-bottom:26px}</style><link rel="alternate" hreflang="en" href="index.html"><link rel="alternate" hreflang="zh-CN" href="index.zh-CN.html"><link rel="alternate" hreflang="x-default" href="index.html"></head><body><main><nav class="languages" aria-label="Language"><a href="index.html" lang="en" hreflang="en" aria-current="page">English</a><span aria-hidden="true">|</span><a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a></nav><nav aria-label="Documentation"><a href="index.html">Overview</a><a href="install.html">Install</a><a href="guide.html">Use</a><a href="api.html">API</a><a href="numerics.html">Numerics</a><a href="migration.html">Migration</a><a href="provenance.html">Attribution</a><a href="contributing.html">Contribute</a></nav><p class="muted">Hallucination Lab · 0.3.0rc4 · Release candidate</p><h1>Protein hallucination, open to customization.</h1><p class="lead">Customize an objective, choose AF2 or AF3, and control sequence optimization from ordinary Python.</p>
-<p>The framework provides model adapters, mathematical objectives, a replaceable optimization step, staged controls, checkpoints, and explicit evaluation records. Model runtimes and weights are separate installations.</p>
-<h2>Start with a numerical example</h2><pre><code>python3 -m venv .venv
-.venv/bin/python -m pip install &#x27;.[jax]&#x27;
-.venv/bin/hallulab doctor
-.venv/bin/hallulab run hallucination_lab.toy:build --max-steps 3
-.venv/bin/hallulab run hallucination_lab.toy:build --resume runs/toy/checkpoint.npz</code></pre>
-<p>Run these commands from the unpacked source directory. The toy is an artificial quadratic objective, not a protein predictor. For a wheel install, pass the wheel path to pip and install JAX in the same environment.</p>
-<h2>What you can customize</h2><div class="table"><table><thead><tr><th scope="col">Layer</th><th scope="col">Public interface</th></tr></thead><tbody>
-<tr><td>Model</td><td>AF2, AF3, Functional and Composite backends.</td></tr>
-<tr><td>Objective</td><td>Distribution cross-entropy, distance events, exclusions, contacts, weighted combinations, or a custom JAX callable.</td></tr>
-<tr><td>Optimization</td><td>Stage controls and ramps, Adam or SGD, gradient transforms, caller-defined steps and observers.</td></tr>
-<tr><td>Records</td><td>Source/runtime identity, random keys, controls, evaluated sequence identity, atomic checkpoints and explicit exports.</td></tr>
-</tbody></table></div><h2>Computational scope</h2>
-<p>AF2 uses a separately installed ColabDesign runtime. AF3 differentiates through its adapted trunk and distogram paths. AF3 diffusion coordinates and confidence are forward-only. Hard-sequence steps use a declared straight-through surrogate.</p>
-<p>The software exposes mathematical objectives. Lower objective values do not by themselves establish folding, affinity or biological function. See the numerical contract before changing runtimes or gradient semantics.</p>
-<h2>Package contents</h2><p>The wheel contains the importable library and CLI. The source package additionally contains HTML documentation, examples, runtime profiles, software tests and build checks. No model weights, databases or project-specific design datasets are bundled.</p><footer>Independent research software. Project code: Apache-2.0. External runtimes, model parameters and outputs retain their own terms.</footer></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hallucination Lab · Documentation</title>
+  <link rel="stylesheet" href="site.css">
+  <link rel="alternate" hreflang="en" href="index.html">
+  <link rel="alternate" hreflang="zh-CN" href="index.zh-CN.html">
+  <link rel="alternate" hreflang="x-default" href="index.html">
+</head>
+<body>
+  <main>
+    <nav aria-label="Language">
+      <a href="index.html" lang="en" hreflang="en" aria-current="page">English</a>
+      <span aria-hidden="true">|</span>
+      <a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a>
+    </nav>
+
+    <header>
+      <p class="meta">Hallucination Lab · <code>0.1.0.dev0</code> · PR1 Reference Engine</p>
+      <h1>Hallucination Lab</h1>
+      <p>Documentation entry for the PR1 AlphaFold 3 Distogram Hallucination core reference engine (<code>hallucination-lab</code>).</p>
+    </header>
+
+    <section aria-labelledby="scope">
+      <h2 id="scope">Scope and Boundaries</h2>
+      <p>Targets unmodified official AlphaFold 3 (commit <code>b2f3d45fbfcacc5183bd5345d15df93571b8437f</code>) Trunk and Distogram paths only, with zero <code>DiffusionHead</code> and zero <code>ConfidenceHead</code> invocations.</p>
+      <div class="notice">
+        <p><strong>External prerequisites and limits:</strong> Official AlphaFold 3 and legally obtained <code>af3.bin</code> weights are separate external prerequisites and are not bundled. Distogram outputs are reflection-invariant distance distributions and do not prove 3D chirality, binding affinity, or experimental biological function.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="docs">
+      <h2 id="docs">Current Source Usage and Limitations</h2>
+      <ul>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/README.md">README (Overview)</a> · <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md">Getting Started (Installation, Quick Start, API, Testing)</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/known-limitations.md">Known Limitations and PR1 Scope Boundaries</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/core-math.md">Core Mathematical Specification</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/parameter-reference.md">Parameter Reference</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/M4-config-and-cli.md">Configuration, Python API, and CLI Contract</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/performance-baseline.md">Performance Baseline</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/README.md">Minimal Probe and Extension Examples</a></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="history">
+      <h2 id="history">Historical Documentation (Pinned Archive)</h2>
+      <p>The legacy <code>0.3.0rc4</code> multi-page site (<code>install.html</code>, <code>guide.html</code>, <code>api.html</code>, <code>numerics.html</code>, <code>migration.html</code>, <code>provenance.html</code>, <code>contributing.html</code>) is archived at pinned commit <code>c9a92537a3132085cc67f3e39b841c33256b9b0e</code>:</p>
+      <ul>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/tree/c9a92537a3132085cc67f3e39b841c33256b9b0e/docs">Historical HTML docs directory (<code>0.3.0rc4</code>)</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/c9a92537a3132085cc67f3e39b841c33256b9b0e/README.md">Historical English README (<code>0.3.0rc4</code>)</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/c9a92537a3132085cc67f3e39b841c33256b9b0e/README.zh-CN.md">Historical Chinese README (<code>0.3.0rc4</code>)</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/tree/c9a92537a3132085cc67f3e39b841c33256b9b0e">Historical repository tree (<code>c9a92537</code>)</a></li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="repo">
+      <h2 id="repo">Repository, License, and Attribution</h2>
+      <ul>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab">GitHub Repository</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/LICENSE">LICENSE (Apache-2.0)</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/NOTICE">NOTICE (Attribution and Historical Notices)</a></li>
+        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/CITATION.cff">CITATION.cff</a></li>
+      </ul>
+    </section>
+
+    <footer>
+      <p>Independent research software licensed under Apache-2.0. Not affiliated with Google DeepMind. External runtimes, model parameters, and outputs remain subject to their own terms.</p>
+    </footer>
+  </main>
+</body>
+</html>

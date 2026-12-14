@@ -1,0 +1,261 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 568" width="1500" height="568" role="img" aria-labelledby="overview-title overview-desc">
+  <title id="overview-title">AlphaFold 3 distogram hallucination architecture overview</title>
+  <desc id="overview-desc">Horizontal conceptual architecture diagram adapting the AlphaFold 3 trunk layout on a plain white background to illustrate distogram hallucination. Continuous Sequence logits feed the Input embedder alongside a detached gray branch with a stop-gradient cut for Atom features (argmax) and fixed context inputs. Uniform deep ink-blue pathways carry Inputs, Pair, and Single representations through the Template module (receiving provided templates), MSA module (receiving provided MSA), Pairformer (with gray dashed optional stop-gradient recycling loops), symmetric Distogram, and Loss, with a Gradient return path from Loss back to Sequence logits. On the right, Diffusion module pointing to 3D structure with a branch to Confidence module is shown in muted dashed gray and marked Not run.</desc>
+  <defs>
+    <clipPath id="distogramClip">
+      <rect x="1054.0" y="373.4" width="101.2" height="101.2"/>
+    </clipPath>
+  </defs>
+
+  <!-- Pure white academic canvas (no outer frame) -->
+  <rect x="0" y="0" width="1500" height="568" fill="#ffffff"/>
+
+  <!-- ===================================================================== -->
+  <!-- NOT-RUN ZONE (Diffusion & Confidence — not executed by engine)        -->
+  <!-- ===================================================================== -->
+  <g id="not-run-zone">
+    <rect x="1138.0" y="88.0" width="338.0" height="240.0" rx="8" ry="8" fill="none" stroke="#b8c2ca" stroke-width="1.4" stroke-dasharray="7 5"/>
+    <text x="1307.0" y="77.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="18.5" font-weight="400" text-anchor="middle" fill="#5c6872">Not run</text>
+
+    <!-- Pale dashed continuations from AF3 trunk into Diffusion & Confidence -->
+    <!-- Inputs dashed continuation -->
+    <path fill="none" stroke="#aeb8c0" stroke-width="1.8" stroke-dasharray="6 5" d="M875.0,124.0H1338.0"/>
+    <path fill="none" stroke="#aeb8c0" stroke-width="1.8" stroke-dasharray="6 5" d="M1242.0,124.0Q1250.0,124.0 1250.0,132.0V210.0"/>
+    <path fill="#aeb8c0" d="M1342.5,124.0L1334.5,120.2L1336.7,124.0L1334.5,127.8Z"/>
+    <path fill="#aeb8c0" d="M1250.0,214.5L1246.2,206.5L1250.0,208.7L1253.8,206.5Z"/>
+
+    <!-- Pair dashed continuation stepping up to upper highway -->
+    <path fill="none" stroke="#aeb8c0" stroke-width="1.8" stroke-dasharray="6 5" d="M1014.0,238.0V154.0Q1014.0,144.0 1024.0,144.0H1338.0"/>
+    <path fill="none" stroke="#aeb8c0" stroke-width="1.8" stroke-dasharray="6 5" d="M1219.0,144.0Q1227.0,144.0 1227.0,152.0V210.0"/>
+    <path fill="#aeb8c0" d="M1342.5,144.0L1334.5,140.2L1336.7,144.0L1334.5,147.8Z"/>
+    <path fill="#aeb8c0" d="M1227.0,214.5L1223.2,206.5L1227.0,208.7L1230.8,206.5Z"/>
+
+    <!-- Single dashed continuation stepping up right after Pairformer -->
+    <path fill="none" stroke="#aeb8c0" stroke-width="1.8" stroke-dasharray="6 5" d="M966.0,338.0H980.0Q990.0,338.0 990.0,328.0V174.0Q990.0,164.0 1000.0,164.0H1338.0"/>
+    <path fill="none" stroke="#aeb8c0" stroke-width="1.8" stroke-dasharray="6 5" d="M1196.0,164.0Q1204.0,164.0 1204.0,172.0V210.0"/>
+    <path fill="#aeb8c0" d="M1342.5,164.0L1334.5,160.2L1336.7,164.0L1334.5,167.8Z"/>
+    <path fill="#aeb8c0" d="M1204.0,214.5L1200.2,206.5L1204.0,208.7L1207.8,206.5Z"/>
+
+    <!-- Diffusion module box (muted dashed gray) -->
+    <rect x="1158.0" y="216.0" width="134.0" height="92.0" rx="5" ry="5" fill="#ffffff" stroke="#b8c2ca" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text x="1225.0" y="257.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="20" text-anchor="middle" fill="#68747e">Diffusion</text>
+    <text x="1225.0" y="281.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="19" text-anchor="middle" fill="#68747e">module</text>
+
+    <!-- Confidence module box (muted dashed gray) -->
+    <rect x="1344.0" y="108.0" width="118.0" height="90.0" rx="5" ry="5" fill="#ffffff" stroke="#b8c2ca" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text x="1403.0" y="148.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="18.5" text-anchor="middle" fill="#68747e">Confidence</text>
+    <text x="1403.0" y="171.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="18" text-anchor="middle" fill="#68747e">module</text>
+
+    <!-- Diffusion -> 3D structure (straight right) + clear upward branch -> Confidence (no reverse arrow!) -->
+    <path fill="none" stroke="#aeb8c0" stroke-width="1.8" stroke-dasharray="6 4" d="M1292.0,262.0H1343.0"/>
+    <path fill="#aeb8c0" d="M1347.5,262.0L1339.0,258.0L1341.4,262.0L1339.0,266.0Z"/>
+    <path fill="none" stroke="#aeb8c0" stroke-width="1.8" stroke-dasharray="6 4" d="M1316.0,262.0V193.0Q1316.0,185.0 1324.0,185.0H1338.0"/>
+    <path fill="#aeb8c0" d="M1342.5,185.0L1334.5,181.2L1336.7,185.0L1334.5,188.8Z"/>
+
+    <!-- Plain light-gray 3D structure output label -->
+    <text x="1408.0" y="268.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="18" text-anchor="middle" fill="#68747e">3D structure</text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- FIXED AUXILIARY INPUTS & DETACHED BRANCH (Gray)                       -->
+  <!-- ===================================================================== -->
+  <g id="fixed-and-detached">
+    <!-- Provided templates (fixed input -> Template module) -->
+    <rect x="468.0" y="32.0" width="178.0" height="44.0" rx="6" ry="6" fill="#ffffff" stroke="#a4b0b9" stroke-width="1.4"/>
+    <text x="557.0" y="60.5" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="18" text-anchor="middle" fill="#5a6670">Provided templates</text>
+
+    <!-- Provided MSA (fixed input -> MSA module) -->
+    <rect x="664.0" y="32.0" width="138.0" height="44.0" rx="6" ry="6" fill="#ffffff" stroke="#a4b0b9" stroke-width="1.4"/>
+    <text x="733.0" y="60.5" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="18" text-anchor="middle" fill="#5a6670">Provided MSA</text>
+
+    <!-- Gray vertical feeds from Provided templates & MSA into active modules -->
+    <line x1="557.0" y1="76.0" x2="557.0" y2="184.0" stroke="#7b8790" stroke-width="1.9"/>
+    <path fill="#7b8790" d="M557.0,188.5L553.0,180.0L557.0,182.4L561.0,180.0Z"/>
+
+    <path fill="none" stroke="#7b8790" stroke-width="1.9" d="M696.0,76.0V184.0"/>
+    <path fill="#7b8790" d="M696.0,188.5L692.0,180.0L696.0,182.4L700.0,180.0Z"/>
+
+    <!-- Detached branch: Sequence logits -> (stop-grad //) -> Atom features (argmax) -> Input embedder -->
+    <!-- Upper segment down to stop-grad cut -->
+    <line x1="166.0" y1="217.8" x2="166.0" y2="238.5" stroke="#7b8790" stroke-width="2.0"/>
+    <!-- Lower segment from stop-grad cut into Atom features box -->
+    <line x1="166.0" y1="248.5" x2="166.0" y2="270.0" stroke="#7b8790" stroke-width="2.0"/>
+    <path fill="#7b8790" d="M166.0,274.5L162.0,266.0L166.0,268.4L170.0,266.0Z"/>
+
+    <!-- Stop-gradient double-bar break symbol (//) -->
+    <g id="stop-grad-symbol">
+      <line x1="157.5" y1="241.0" x2="174.5" y2="236.5" stroke="#5a6670" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="157.5" y1="250.0" x2="174.5" y2="245.5" stroke="#5a6670" stroke-width="2.2" stroke-linecap="round"/>
+      <text x="181.0" y="249.5" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="17.5" font-weight="400" fill="#5a6670">Detached</text>
+    </g>
+
+    <!-- Atom features (argmax) box -->
+    <rect x="104.0" y="276.0" width="134.0" height="56.0" rx="6" ry="6" fill="#ffffff" stroke="#a4b0b9" stroke-width="1.5"/>
+    <text x="171.0" y="300.5" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="17.5" text-anchor="middle" fill="#5a6670">Atom features</text>
+    <text x="171.0" y="321.5" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="16.5" text-anchor="middle" fill="#7b8790">(argmax)</text>
+
+    <!-- Gray arrow: Atom features (argmax) -> Input embedder -->
+    <line x1="238.0" y1="304.0" x2="265.5" y2="304.0" stroke="#7b8790" stroke-width="2.0"/>
+    <path fill="#7b8790" d="M270.5,304.0L262.0,300.0L264.4,304.0L262.0,308.0Z"/>
+
+    <!-- Fixed target / ligands context input -> Input embedder -->
+    <rect x="104.0" y="352.0" width="134.0" height="44.0" rx="6" ry="6" fill="#ffffff" stroke="#a4b0b9" stroke-width="1.4"/>
+    <text x="171.0" y="379.5" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="16.8" text-anchor="middle" fill="#5a6670">Fixed context</text>
+    <path fill="none" stroke="#7b8790" stroke-width="1.9" d="M238.0,374.0H252.0Q258.0,374.0 258.0,368.0V356.0Q258.0,350.0 264.0,350.0H265.5"/>
+    <path fill="#7b8790" d="M270.5,350.0L262.0,346.0L264.4,350.0L262.0,354.0Z"/>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- AF3 ACTIVE FORWARD TRUNK & RECYCLING (Navy-Blue)                      -->
+  <!-- ===================================================================== -->
+  <g id="af3-forward-trunk">
+    <!-- White bridge halos where blue Inputs rail crosses gray Template/MSA drops -->
+    <line x1="551.0" y1="124.0" x2="563.0" y2="124.0" stroke="#ffffff" stroke-width="5.6"/>
+    <line x1="690.0" y1="124.0" x2="702.0" y2="124.0" stroke="#ffffff" stroke-width="5.6"/>
+
+    <!-- Top blue Inputs rail: Input embedder -> MSA module & Pairformer -->
+    <path fill="none" stroke="#203f63" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M432.0,124.0H875.0Q885.0,124.0 885.0,134.0V182.5"/>
+    <!-- Drop into MSA module -->
+    <path fill="none" stroke="#203f63" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M720.0,124.0Q730.0,124.0 730.0,134.0V182.5"/>
+    <path fill="#203f63" d="M730.0,188.5L725.8,179.5L730.0,182.2L734.2,179.5Z"/>
+    <path fill="#203f63" d="M885.0,188.5L880.8,179.5L885.0,182.2L889.2,179.5Z"/>
+
+    <!-- Middle blue Pair pathway: Pair icon -> (+) -> Template -> MSA -> Pairformer -->
+    <line x1="428.0" y1="238.0" x2="442.5" y2="238.0" stroke="#203f63" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="465.0" y1="238.0" x2="492.5" y2="238.0" stroke="#203f63" stroke-width="2.2" stroke-linecap="round"/>
+    <path fill="#203f63" d="M498.5,238.0L489.5,233.8L492.2,238.0L489.5,242.2Z"/>
+
+    <line x1="614.0" y1="238.0" x2="646.5" y2="238.0" stroke="#203f63" stroke-width="2.2" stroke-linecap="round"/>
+    <path fill="#203f63" d="M652.5,238.0L643.5,233.8L646.2,238.0L643.5,242.2Z"/>
+
+    <line x1="764.0" y1="238.0" x2="796.5" y2="238.0" stroke="#203f63" stroke-width="2.2" stroke-linecap="round"/>
+    <path fill="#203f63" d="M802.5,238.0L793.5,233.8L796.2,238.0L793.5,242.2Z"/>
+
+    <!-- Lower blue Single pathway: Single icon -> (+) -> parallel straight into Pairformer -->
+    <line x1="430.0" y1="338.0" x2="470.5" y2="338.0" stroke="#203f63" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="493.0" y1="338.0" x2="796.5" y2="338.0" stroke="#203f63" stroke-width="2.2" stroke-linecap="round"/>
+    <path fill="#203f63" d="M802.5,338.0L793.5,333.8L796.2,338.0L793.5,342.2Z"/>
+
+    <!-- AF3 Recycling dashed gray loops (Single inner, Pair outer; stop-grad optional) -->
+    <!-- Inner loop: Pairformer -> Single (+) -->
+    <path fill="none" stroke="#6e7b85" stroke-width="1.9" stroke-dasharray="6 4.5" d="M924.0,364.0V388.0Q924.0,398.0 914.0,398.0H492.0Q482.0,398.0 482.0,388.0V355.0"/>
+    <path fill="#6e7b85" d="M482.0,350.0L478.1,358.4L482.0,356.0L485.9,358.4Z"/>
+
+    <!-- Outer loop: Pairformer -> Pair (+) (with subtle white bridge over Single rail) -->
+    <path fill="none" stroke="#6e7b85" stroke-width="1.9" stroke-dasharray="6 4.5" d="M944.0,364.0V412.0Q944.0,422.0 934.0,422.0H464.0Q454.0,422.0 454.0,412.0V255.0"/>
+    <line x1="448.5" y1="338.0" x2="459.5" y2="338.0" stroke="#ffffff" stroke-width="5.6"/>
+    <line x1="447.0" y1="338.0" x2="461.0" y2="338.0" stroke="#203f63" stroke-width="2.2"/>
+    <path fill="#6e7b85" d="M454.0,250.0L450.1,258.4L454.0,256.0L457.9,258.4Z"/>
+
+    <!-- Recycling label -->
+    <text x="699.0" y="450.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="18.5" text-anchor="middle" fill="#6e7b85">Recycling <tspan font-size="16.5" fill="#83909a">(stop-grad optional)</tspan></text>
+
+    <!-- Plus merge circles -->
+    <g><circle cx="454.0" cy="238.0" r="11.0" fill="#ffffff" stroke="#203f63" stroke-width="1.8"/><path fill="none" stroke="#203f63" stroke-width="1.8" stroke-linecap="round" d="M448.5,238.0H459.5M454.0,232.5V243.5"/></g>
+    <g><circle cx="482.0" cy="338.0" r="11.0" fill="#ffffff" stroke="#203f63" stroke-width="1.8"/><path fill="none" stroke="#203f63" stroke-width="1.8" stroke-linecap="round" d="M476.5,338.0H487.5M482.0,332.5V343.5"/></g>
+
+    <!-- Representation mini glyphs (Inputs, Pair, Single) -->
+    <g id="repr-glyphs">
+      <rect x="386.0" y="118.0" width="7.4" height="12.0" fill="#edf0f3"/><rect x="394.0" y="118.0" width="7.4" height="12.0" fill="#c9d1da"/><rect x="402.0" y="118.0" width="7.4" height="12.0" fill="#798ca1"/><rect x="410.0" y="118.0" width="7.4" height="12.0" fill="#aab6c4"/><rect x="418.0" y="118.0" width="7.4" height="12.0" fill="#edf0f3"/>
+      <text x="406.0" y="149.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="17.5" text-anchor="middle" fill="#203f63">Inputs</text>
+
+      <rect x="388.0" y="220.0" width="8.5" height="8.5" fill="#48627f"/><rect x="397.0" y="220.0" width="8.5" height="8.5" fill="#8b9bae"/><rect x="406.0" y="220.0" width="8.5" height="8.5" fill="#c5cdd6"/><rect x="415.0" y="220.0" width="8.5" height="8.5" fill="#c5cdd6"/><rect x="388.0" y="229.0" width="8.5" height="8.5" fill="#8b9bae"/><rect x="397.0" y="229.0" width="8.5" height="8.5" fill="#48627f"/><rect x="406.0" y="229.0" width="8.5" height="8.5" fill="#8b9bae"/><rect x="415.0" y="229.0" width="8.5" height="8.5" fill="#edf0f3"/><rect x="388.0" y="238.0" width="8.5" height="8.5" fill="#c5cdd6"/><rect x="397.0" y="238.0" width="8.5" height="8.5" fill="#8b9bae"/><rect x="406.0" y="238.0" width="8.5" height="8.5" fill="#48627f"/><rect x="415.0" y="238.0" width="8.5" height="8.5" fill="#8b9bae"/><rect x="388.0" y="247.0" width="8.5" height="8.5" fill="#c5cdd6"/><rect x="397.0" y="247.0" width="8.5" height="8.5" fill="#edf0f3"/><rect x="406.0" y="247.0" width="8.5" height="8.5" fill="#8b9bae"/><rect x="415.0" y="247.0" width="8.5" height="8.5" fill="#48627f"/>
+      <text x="406.0" y="275.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="17.5" text-anchor="middle" fill="#203f63">Pair</text>
+
+      <rect x="386.0" y="332.0" width="7.4" height="12.0" fill="#edf0f3"/><rect x="394.0" y="332.0" width="7.4" height="12.0" fill="#afbac7"/><rect x="402.0" y="332.0" width="7.4" height="12.0" fill="#677c95"/><rect x="410.0" y="332.0" width="7.4" height="12.0" fill="#c9d1da"/><rect x="418.0" y="332.0" width="7.4" height="12.0" fill="#edf0f3"/>
+      <text x="406.0" y="363.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="17.5" text-anchor="middle" fill="#203f63">Single</text>
+    </g>
+
+    <!-- Active AF3 Trunk Module Boxes -->
+    <!-- Input embedder -->
+    <rect x="272.0" y="106.0" width="102.0" height="266.0" rx="5" ry="5" fill="#ffffff" stroke="#203f63" stroke-width="1.4"/>
+    <text x="323.0" y="232.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="20" text-anchor="middle" fill="#203f63">Input</text>
+    <text x="323.0" y="257.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="19" text-anchor="middle" fill="#203f63">embedder</text>
+
+    <!-- Template module -->
+    <rect x="500.0" y="190.0" width="114.0" height="96.0" rx="5" ry="5" fill="#ffffff" stroke="#203f63" stroke-width="1.4"/>
+    <text x="557.0" y="234.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="20" text-anchor="middle" fill="#203f63">Template</text>
+    <text x="557.0" y="258.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="19" text-anchor="middle" fill="#203f63">module</text>
+
+    <!-- MSA module -->
+    <rect x="654.0" y="190.0" width="110.0" height="96.0" rx="5" ry="5" fill="#ffffff" stroke="#203f63" stroke-width="1.4"/>
+    <text x="709.0" y="234.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="20" text-anchor="middle" fill="#203f63">MSA</text>
+    <text x="709.0" y="258.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="19" text-anchor="middle" fill="#203f63">module</text>
+
+    <!-- Pairformer -->
+    <rect x="804.0" y="190.0" width="162.0" height="174.0" rx="5" ry="5" fill="#ffffff" stroke="#203f63" stroke-width="1.4"/>
+    <text x="885.0" y="284.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="22.5" font-weight="400" text-anchor="middle" fill="#203f63">Pairformer</text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- HALLUCINATION LOOP (Hallucination Gradient Loop)             -->
+  <!-- ===================================================================== -->
+  <g id="hallucination-hero">
+    <!-- Sequence logits heatmap + crisp neutral hairline frame -->
+    <text x="118.2" y="112.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#203f63">Sequence logits</text>
+    <rect x="42.5" y="122.5" width="151.5" height="94.8" rx="3" ry="3" fill="#ffffff" stroke="#203f63" stroke-opacity="0.58" stroke-width="1.25"/>
+    <path fill="#f2f3f6" d="M46.0,126.0h6.8v6.8h-6.8zM62.2,126.0h6.8v6.8h-6.8zM70.3,126.0h6.8v6.8h-6.8zM94.6,126.0h6.8v6.8h-6.8zM135.1,126.0h6.8v6.8h-6.8zM151.3,126.0h6.8v6.8h-6.8zM159.4,126.0h6.8v6.8h-6.8zM183.7,126.0h6.8v6.8h-6.8zM54.1,134.1h6.8v6.8h-6.8zM86.5,134.1h6.8v6.8h-6.8zM110.8,134.1h6.8v6.8h-6.8zM118.9,134.1h6.8v6.8h-6.8zM143.2,134.1h6.8v6.8h-6.8zM175.6,134.1h6.8v6.8h-6.8zM183.7,134.1h6.8v6.8h-6.8zM46.0,142.2h6.8v6.8h-6.8zM70.3,142.2h6.8v6.8h-6.8zM78.4,142.2h6.8v6.8h-6.8zM102.7,142.2h6.8v6.8h-6.8zM110.8,142.2h6.8v6.8h-6.8zM143.2,142.2h6.8v6.8h-6.8zM159.4,142.2h6.8v6.8h-6.8zM62.2,150.3h6.8v6.8h-6.8zM70.3,150.3h6.8v6.8h-6.8zM94.6,150.3h6.8v6.8h-6.8zM102.7,150.3h6.8v6.8h-6.8zM118.9,150.3h6.8v6.8h-6.8zM127.0,150.3h6.8v6.8h-6.8zM151.3,150.3h6.8v6.8h-6.8zM159.4,150.3h6.8v6.8h-6.8zM183.7,150.3h6.8v6.8h-6.8zM54.1,158.4h6.8v6.8h-6.8zM62.2,158.4h6.8v6.8h-6.8zM86.5,158.4h6.8v6.8h-6.8zM118.9,158.4h6.8v6.8h-6.8zM143.2,158.4h6.8v6.8h-6.8zM151.3,158.4h6.8v6.8h-6.8zM167.5,158.4h6.8v6.8h-6.8zM175.6,158.4h6.8v6.8h-6.8zM46.0,166.5h6.8v6.8h-6.8zM78.4,166.5h6.8v6.8h-6.8zM102.7,166.5h6.8v6.8h-6.8zM110.8,166.5h6.8v6.8h-6.8zM127.0,166.5h6.8v6.8h-6.8zM159.4,166.5h6.8v6.8h-6.8zM70.3,174.6h6.8v6.8h-6.8zM86.5,174.6h6.8v6.8h-6.8zM94.6,174.6h6.8v6.8h-6.8zM118.9,174.6h6.8v6.8h-6.8zM151.3,174.6h6.8v6.8h-6.8zM183.7,174.6h6.8v6.8h-6.8zM54.1,182.7h6.8v6.8h-6.8zM78.4,182.7h6.8v6.8h-6.8zM110.8,182.7h6.8v6.8h-6.8zM135.1,182.7h6.8v6.8h-6.8zM143.2,182.7h6.8v6.8h-6.8zM167.5,182.7h6.8v6.8h-6.8zM175.6,182.7h6.8v6.8h-6.8zM70.3,190.8h6.8v6.8h-6.8zM78.4,190.8h6.8v6.8h-6.8zM94.6,190.8h6.8v6.8h-6.8zM127.0,190.8h6.8v6.8h-6.8zM135.1,190.8h6.8v6.8h-6.8zM159.4,190.8h6.8v6.8h-6.8zM167.5,190.8h6.8v6.8h-6.8zM183.7,190.8h6.8v6.8h-6.8zM54.1,198.9h6.8v6.8h-6.8zM62.2,198.9h6.8v6.8h-6.8zM86.5,198.9h6.8v6.8h-6.8zM94.6,198.9h6.8v6.8h-6.8zM118.9,198.9h6.8v6.8h-6.8zM143.2,198.9h6.8v6.8h-6.8zM151.3,198.9h6.8v6.8h-6.8zM175.6,198.9h6.8v6.8h-6.8zM46.0,207.0h6.8v6.8h-6.8zM54.1,207.0h6.8v6.8h-6.8zM78.4,207.0h6.8v6.8h-6.8zM102.7,207.0h6.8v6.8h-6.8zM135.1,207.0h6.8v6.8h-6.8zM143.2,207.0h6.8v6.8h-6.8zM175.6,207.0h6.8v6.8h-6.8z"/>
+    <path fill="#e0e4e9" d="M54.1,126.0h6.8v6.8h-6.8zM78.4,126.0h6.8v6.8h-6.8zM86.5,126.0h6.8v6.8h-6.8zM110.8,126.0h6.8v6.8h-6.8zM143.2,126.0h6.8v6.8h-6.8zM167.5,126.0h6.8v6.8h-6.8zM175.6,126.0h6.8v6.8h-6.8zM46.0,134.1h6.8v6.8h-6.8zM78.4,134.1h6.8v6.8h-6.8zM102.7,134.1h6.8v6.8h-6.8zM135.1,134.1h6.8v6.8h-6.8zM167.5,134.1h6.8v6.8h-6.8zM62.2,142.2h6.8v6.8h-6.8zM94.6,142.2h6.8v6.8h-6.8zM118.9,142.2h6.8v6.8h-6.8zM127.0,142.2h6.8v6.8h-6.8zM54.1,150.3h6.8v6.8h-6.8zM86.5,150.3h6.8v6.8h-6.8zM167.5,150.3h6.8v6.8h-6.8zM46.0,158.4h6.8v6.8h-6.8zM70.3,158.4h6.8v6.8h-6.8zM127.0,158.4h6.8v6.8h-6.8zM135.1,158.4h6.8v6.8h-6.8zM183.7,158.4h6.8v6.8h-6.8zM62.2,166.5h6.8v6.8h-6.8zM86.5,166.5h6.8v6.8h-6.8zM94.6,166.5h6.8v6.8h-6.8zM151.3,166.5h6.8v6.8h-6.8zM175.6,166.5h6.8v6.8h-6.8zM183.7,166.5h6.8v6.8h-6.8zM46.0,174.6h6.8v6.8h-6.8zM54.1,174.6h6.8v6.8h-6.8zM102.7,174.6h6.8v6.8h-6.8zM135.1,174.6h6.8v6.8h-6.8zM143.2,174.6h6.8v6.8h-6.8zM167.5,174.6h6.8v6.8h-6.8zM62.2,182.7h6.8v6.8h-6.8zM70.3,182.7h6.8v6.8h-6.8zM102.7,182.7h6.8v6.8h-6.8zM127.0,182.7h6.8v6.8h-6.8zM159.4,182.7h6.8v6.8h-6.8zM110.8,190.8h6.8v6.8h-6.8zM118.9,190.8h6.8v6.8h-6.8zM151.3,190.8h6.8v6.8h-6.8zM110.8,198.9h6.8v6.8h-6.8zM159.4,198.9h6.8v6.8h-6.8zM167.5,198.9h6.8v6.8h-6.8zM62.2,207.0h6.8v6.8h-6.8zM94.6,207.0h6.8v6.8h-6.8zM118.9,207.0h6.8v6.8h-6.8zM127.0,207.0h6.8v6.8h-6.8zM159.4,207.0h6.8v6.8h-6.8zM183.7,207.0h6.8v6.8h-6.8z"/>
+    <path fill="#cfd5dd" d="M127.0,126.0h6.8v6.8h-6.8zM151.3,134.1h6.8v6.8h-6.8zM175.6,142.2h6.8v6.8h-6.8zM78.4,150.3h6.8v6.8h-6.8zM135.1,150.3h6.8v6.8h-6.8zM110.8,158.4h6.8v6.8h-6.8zM86.5,182.7h6.8v6.8h-6.8zM46.0,190.8h6.8v6.8h-6.8zM102.7,198.9h6.8v6.8h-6.8zM70.3,207.0h6.8v6.8h-6.8z"/>
+    <path fill="#bdc6d1" d="M167.5,142.2h6.8v6.8h-6.8zM94.6,158.4h6.8v6.8h-6.8zM54.1,166.5h6.8v6.8h-6.8zM143.2,166.5h6.8v6.8h-6.8zM78.4,174.6h6.8v6.8h-6.8zM110.8,174.6h6.8v6.8h-6.8zM46.0,198.9h6.8v6.8h-6.8zM127.0,198.9h6.8v6.8h-6.8zM183.7,198.9h6.8v6.8h-6.8zM151.3,207.0h6.8v6.8h-6.8z"/>
+    <path fill="#acb7c5" d="M102.7,126.0h6.8v6.8h-6.8zM70.3,134.1h6.8v6.8h-6.8zM135.1,142.2h6.8v6.8h-6.8zM159.4,158.4h6.8v6.8h-6.8zM175.6,174.6h6.8v6.8h-6.8zM118.9,182.7h6.8v6.8h-6.8zM62.2,190.8h6.8v6.8h-6.8zM86.5,207.0h6.8v6.8h-6.8z"/>
+    <path fill="#9aa8b9" d="M94.6,134.1h6.8v6.8h-6.8zM151.3,142.2h6.8v6.8h-6.8zM78.4,158.4h6.8v6.8h-6.8zM118.9,166.5h6.8v6.8h-6.8zM62.2,174.6h6.8v6.8h-6.8zM183.7,182.7h6.8v6.8h-6.8zM167.5,207.0h6.8v6.8h-6.8z"/>
+    <path fill="#8999ac" d="M54.1,142.2h6.8v6.8h-6.8zM110.8,150.3h6.8v6.8h-6.8zM135.1,166.5h6.8v6.8h-6.8zM159.4,174.6h6.8v6.8h-6.8zM46.0,182.7h6.8v6.8h-6.8zM86.5,190.8h6.8v6.8h-6.8z"/>
+    <path fill="#788aa0" d="M127.0,134.1h6.8v6.8h-6.8zM175.6,150.3h6.8v6.8h-6.8zM102.7,190.8h6.8v6.8h-6.8zM143.2,190.8h6.8v6.8h-6.8zM70.3,198.9h6.8v6.8h-6.8z"/>
+    <path fill="#667b94" d="M143.2,150.3h6.8v6.8h-6.8zM102.7,158.4h6.8v6.8h-6.8zM70.3,166.5h6.8v6.8h-6.8zM175.6,190.8h6.8v6.8h-6.8z"/>
+    <path fill="#556c88" d="M159.4,134.1h6.8v6.8h-6.8zM86.5,142.2h6.8v6.8h-6.8zM127.0,174.6h6.8v6.8h-6.8z"/>
+    <path fill="#435d7c" d="M118.9,126.0h6.8v6.8h-6.8zM183.7,142.2h6.8v6.8h-6.8zM46.0,150.3h6.8v6.8h-6.8zM167.5,166.5h6.8v6.8h-6.8zM54.1,190.8h6.8v6.8h-6.8zM78.4,198.9h6.8v6.8h-6.8zM135.1,198.9h6.8v6.8h-6.8zM110.8,207.0h6.8v6.8h-6.8z"/>
+    <path fill="#324e6f" d="M62.2,134.1h6.8v6.8h-6.8zM94.6,182.7h6.8v6.8h-6.8zM151.3,182.7h6.8v6.8h-6.8z"/>
+
+    <!-- Differentiable Sequence logits -> Input embedder arrow -->
+    <line x1="194.5" y1="169.9" x2="264.5" y2="169.9" stroke="#203f63" stroke-width="2.2" stroke-linecap="round"/>
+    <path fill="#203f63" d="M270.5,169.9L261.3,165.6L264.1,169.9L261.3,174.2Z"/>
+
+    <!-- Pairformer Pair output -> Distogram branch -->
+    <path fill="none" stroke="#203f63" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M966.0,238.0H1000.0Q1014.0,238.0 1014.0,252.0V410.0Q1014.0,424.0 1028.0,424.0H1045.0"/>
+    <path fill="#203f63" d="M1051.5,424.0L1042.3,419.7L1045.1,424.0L1042.3,428.3Z"/>
+
+    <!-- Distogram 22x22 symmetric heatmap -->
+    <text x="1104.6" y="361.4" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#203f63">Distogram</text>
+    <g clip-path="url(#distogramClip)">
+      <rect x="1054.0" y="373.4" width="101.2" height="101.2" fill="#f4f5f7"/>
+      <path fill="#e6e9ed" d="M1081.6,373.4h4.8v4.8h-4.8zM1090.8,373.4h4.8v4.8h-4.8zM1095.4,373.4h4.8v4.8h-4.8zM1118.4,373.4h4.8v4.8h-4.8zM1141.4,373.4h4.8v4.8h-4.8zM1146.0,373.4h4.8v4.8h-4.8zM1150.6,373.4h4.8v4.8h-4.8zM1081.6,378.0h4.8v4.8h-4.8zM1086.2,378.0h4.8v4.8h-4.8zM1113.8,378.0h4.8v4.8h-4.8zM1118.4,378.0h4.8v4.8h-4.8zM1086.2,382.6h4.8v4.8h-4.8zM1118.4,382.6h4.8v4.8h-4.8zM1118.4,387.2h4.8v4.8h-4.8zM1113.8,391.8h4.8v4.8h-4.8zM1054.0,401.0h4.8v4.8h-4.8zM1058.6,401.0h4.8v4.8h-4.8zM1058.6,405.6h4.8v4.8h-4.8zM1063.2,405.6h4.8v4.8h-4.8zM1141.4,405.6h4.8v4.8h-4.8zM1150.6,405.6h4.8v4.8h-4.8zM1054.0,410.2h4.8v4.8h-4.8zM1146.0,410.2h4.8v4.8h-4.8zM1150.6,410.2h4.8v4.8h-4.8zM1054.0,414.8h4.8v4.8h-4.8zM1132.2,414.8h4.8v4.8h-4.8zM1141.4,414.8h4.8v4.8h-4.8zM1146.0,414.8h4.8v4.8h-4.8zM1150.6,414.8h4.8v4.8h-4.8zM1132.2,419.4h4.8v4.8h-4.8zM1141.4,419.4h4.8v4.8h-4.8zM1146.0,419.4h4.8v4.8h-4.8zM1141.4,424.0h4.8v4.8h-4.8zM1146.0,424.0h4.8v4.8h-4.8zM1150.6,424.0h4.8v4.8h-4.8zM1132.2,428.6h4.8v4.8h-4.8zM1146.0,428.6h4.8v4.8h-4.8zM1150.6,428.6h4.8v4.8h-4.8zM1058.6,433.2h4.8v4.8h-4.8zM1072.4,433.2h4.8v4.8h-4.8zM1141.4,433.2h4.8v4.8h-4.8zM1150.6,433.2h4.8v4.8h-4.8zM1054.0,437.8h4.8v4.8h-4.8zM1058.6,437.8h4.8v4.8h-4.8zM1063.2,437.8h4.8v4.8h-4.8zM1067.8,437.8h4.8v4.8h-4.8zM1141.4,437.8h4.8v4.8h-4.8zM1146.0,437.8h4.8v4.8h-4.8zM1150.6,437.8h4.8v4.8h-4.8zM1146.0,442.4h4.8v4.8h-4.8zM1150.6,442.4h4.8v4.8h-4.8zM1150.6,447.0h4.8v4.8h-4.8zM1095.4,451.6h4.8v4.8h-4.8zM1100.0,451.6h4.8v4.8h-4.8zM1109.2,451.6h4.8v4.8h-4.8zM1054.0,460.8h4.8v4.8h-4.8zM1086.2,460.8h4.8v4.8h-4.8zM1095.4,460.8h4.8v4.8h-4.8zM1100.0,460.8h4.8v4.8h-4.8zM1104.6,460.8h4.8v4.8h-4.8zM1113.8,460.8h4.8v4.8h-4.8zM1118.4,460.8h4.8v4.8h-4.8zM1054.0,465.4h4.8v4.8h-4.8zM1090.8,465.4h4.8v4.8h-4.8zM1095.4,465.4h4.8v4.8h-4.8zM1100.0,465.4h4.8v4.8h-4.8zM1104.6,465.4h4.8v4.8h-4.8zM1109.2,465.4h4.8v4.8h-4.8zM1118.4,465.4h4.8v4.8h-4.8zM1123.0,465.4h4.8v4.8h-4.8zM1054.0,470.0h4.8v4.8h-4.8zM1086.2,470.0h4.8v4.8h-4.8zM1090.8,470.0h4.8v4.8h-4.8zM1095.4,470.0h4.8v4.8h-4.8zM1104.6,470.0h4.8v4.8h-4.8zM1109.2,470.0h4.8v4.8h-4.8zM1113.8,470.0h4.8v4.8h-4.8zM1118.4,470.0h4.8v4.8h-4.8zM1123.0,470.0h4.8v4.8h-4.8zM1127.6,470.0h4.8v4.8h-4.8z"/>
+      <path fill="#d8dde3" d="M1072.4,373.4h4.8v4.8h-4.8zM1077.0,373.4h4.8v4.8h-4.8zM1086.2,373.4h4.8v4.8h-4.8zM1100.0,373.4h4.8v4.8h-4.8zM1104.6,373.4h4.8v4.8h-4.8zM1109.2,373.4h4.8v4.8h-4.8zM1113.8,373.4h4.8v4.8h-4.8zM1136.8,373.4h4.8v4.8h-4.8zM1090.8,378.0h4.8v4.8h-4.8zM1095.4,378.0h4.8v4.8h-4.8zM1146.0,378.0h4.8v4.8h-4.8zM1150.6,378.0h4.8v4.8h-4.8zM1090.8,382.6h4.8v4.8h-4.8zM1113.8,382.6h4.8v4.8h-4.8zM1150.6,382.6h4.8v4.8h-4.8zM1090.8,387.2h4.8v4.8h-4.8zM1113.8,387.2h4.8v4.8h-4.8zM1123.0,387.2h4.8v4.8h-4.8zM1150.6,387.2h4.8v4.8h-4.8zM1054.0,391.8h4.8v4.8h-4.8zM1118.4,391.8h4.8v4.8h-4.8zM1054.0,396.4h4.8v4.8h-4.8zM1100.0,396.4h4.8v4.8h-4.8zM1104.6,396.4h4.8v4.8h-4.8zM1109.2,396.4h4.8v4.8h-4.8zM1113.8,396.4h4.8v4.8h-4.8zM1100.0,401.0h4.8v4.8h-4.8zM1104.6,401.0h4.8v4.8h-4.8zM1109.2,401.0h4.8v4.8h-4.8zM1127.6,401.0h4.8v4.8h-4.8zM1132.2,401.0h4.8v4.8h-4.8zM1136.8,401.0h4.8v4.8h-4.8zM1054.0,405.6h4.8v4.8h-4.8zM1104.6,405.6h4.8v4.8h-4.8zM1132.2,405.6h4.8v4.8h-4.8zM1136.8,405.6h4.8v4.8h-4.8zM1146.0,405.6h4.8v4.8h-4.8zM1058.6,410.2h4.8v4.8h-4.8zM1063.2,410.2h4.8v4.8h-4.8zM1067.8,410.2h4.8v4.8h-4.8zM1132.2,410.2h4.8v4.8h-4.8zM1136.8,410.2h4.8v4.8h-4.8zM1141.4,410.2h4.8v4.8h-4.8zM1058.6,414.8h4.8v4.8h-4.8zM1136.8,414.8h4.8v4.8h-4.8zM1054.0,419.4h4.8v4.8h-4.8zM1077.0,419.4h4.8v4.8h-4.8zM1081.6,419.4h4.8v4.8h-4.8zM1127.6,419.4h4.8v4.8h-4.8zM1136.8,419.4h4.8v4.8h-4.8zM1054.0,424.0h4.8v4.8h-4.8zM1077.0,424.0h4.8v4.8h-4.8zM1081.6,424.0h4.8v4.8h-4.8zM1086.2,424.0h4.8v4.8h-4.8zM1123.0,424.0h4.8v4.8h-4.8zM1127.6,424.0h4.8v4.8h-4.8zM1132.2,424.0h4.8v4.8h-4.8zM1136.8,424.0h4.8v4.8h-4.8zM1054.0,428.6h4.8v4.8h-4.8zM1077.0,428.6h4.8v4.8h-4.8zM1081.6,428.6h4.8v4.8h-4.8zM1136.8,428.6h4.8v4.8h-4.8zM1141.4,428.6h4.8v4.8h-4.8zM1054.0,433.2h4.8v4.8h-4.8zM1063.2,433.2h4.8v4.8h-4.8zM1067.8,433.2h4.8v4.8h-4.8zM1077.0,433.2h4.8v4.8h-4.8zM1136.8,433.2h4.8v4.8h-4.8zM1146.0,433.2h4.8v4.8h-4.8zM1072.4,437.8h4.8v4.8h-4.8zM1067.8,442.4h4.8v4.8h-4.8zM1104.6,442.4h4.8v4.8h-4.8zM1081.6,447.0h4.8v4.8h-4.8zM1100.0,447.0h4.8v4.8h-4.8zM1104.6,447.0h4.8v4.8h-4.8zM1081.6,451.6h4.8v4.8h-4.8zM1086.2,451.6h4.8v4.8h-4.8zM1090.8,451.6h4.8v4.8h-4.8zM1104.6,451.6h4.8v4.8h-4.8zM1150.6,451.6h4.8v4.8h-4.8zM1054.0,456.2h4.8v4.8h-4.8zM1081.6,456.2h4.8v4.8h-4.8zM1086.2,456.2h4.8v4.8h-4.8zM1090.8,456.2h4.8v4.8h-4.8zM1095.4,456.2h4.8v4.8h-4.8zM1100.0,456.2h4.8v4.8h-4.8zM1104.6,456.2h4.8v4.8h-4.8zM1109.2,456.2h4.8v4.8h-4.8zM1113.8,456.2h4.8v4.8h-4.8zM1090.8,460.8h4.8v4.8h-4.8zM1109.2,460.8h4.8v4.8h-4.8zM1058.6,465.4h4.8v4.8h-4.8zM1086.2,465.4h4.8v4.8h-4.8zM1113.8,465.4h4.8v4.8h-4.8zM1058.6,470.0h4.8v4.8h-4.8zM1063.2,470.0h4.8v4.8h-4.8zM1067.8,470.0h4.8v4.8h-4.8zM1132.2,470.0h4.8v4.8h-4.8z"/>
+      <path fill="#c9d1da" d="M1067.8,373.4h4.8v4.8h-4.8zM1123.0,373.4h4.8v4.8h-4.8zM1127.6,373.4h4.8v4.8h-4.8zM1132.2,373.4h4.8v4.8h-4.8zM1109.2,378.0h4.8v4.8h-4.8zM1141.4,378.0h4.8v4.8h-4.8zM1123.0,382.6h4.8v4.8h-4.8zM1146.0,382.6h4.8v4.8h-4.8zM1054.0,387.2h4.8v4.8h-4.8zM1095.4,391.8h4.8v4.8h-4.8zM1109.2,391.8h4.8v4.8h-4.8zM1150.6,391.8h4.8v4.8h-4.8zM1132.2,396.4h4.8v4.8h-4.8zM1141.4,401.0h4.8v4.8h-4.8zM1150.6,401.0h4.8v4.8h-4.8zM1100.0,405.6h4.8v4.8h-4.8zM1127.6,405.6h4.8v4.8h-4.8zM1104.6,410.2h4.8v4.8h-4.8zM1072.4,414.8h4.8v4.8h-4.8zM1086.2,419.4h4.8v4.8h-4.8zM1090.8,424.0h4.8v4.8h-4.8zM1118.4,424.0h4.8v4.8h-4.8zM1058.6,428.6h4.8v4.8h-4.8zM1072.4,428.6h4.8v4.8h-4.8zM1104.6,437.8h4.8v4.8h-4.8zM1054.0,442.4h4.8v4.8h-4.8zM1063.2,442.4h4.8v4.8h-4.8zM1054.0,447.0h4.8v4.8h-4.8zM1086.2,447.0h4.8v4.8h-4.8zM1054.0,451.6h4.8v4.8h-4.8zM1077.0,451.6h4.8v4.8h-4.8zM1150.6,456.2h4.8v4.8h-4.8zM1058.6,460.8h4.8v4.8h-4.8zM1081.6,460.8h4.8v4.8h-4.8zM1063.2,465.4h4.8v4.8h-4.8zM1072.4,470.0h4.8v4.8h-4.8zM1081.6,470.0h4.8v4.8h-4.8zM1136.8,470.0h4.8v4.8h-4.8z"/>
+      <path fill="#bbc5d0" d="M1077.0,378.0h4.8v4.8h-4.8zM1100.0,378.0h4.8v4.8h-4.8zM1104.6,378.0h4.8v4.8h-4.8zM1123.0,378.0h4.8v4.8h-4.8zM1095.4,382.6h4.8v4.8h-4.8zM1058.6,396.4h4.8v4.8h-4.8zM1095.4,396.4h4.8v4.8h-4.8zM1150.6,396.4h4.8v4.8h-4.8zM1146.0,401.0h4.8v4.8h-4.8zM1127.6,410.2h4.8v4.8h-4.8zM1063.2,414.8h4.8v4.8h-4.8zM1077.0,414.8h4.8v4.8h-4.8zM1127.6,414.8h4.8v4.8h-4.8zM1058.6,419.4h4.8v4.8h-4.8zM1058.6,424.0h4.8v4.8h-4.8zM1127.6,428.6h4.8v4.8h-4.8zM1058.6,442.4h4.8v4.8h-4.8zM1090.8,447.0h4.8v4.8h-4.8zM1095.4,447.0h4.8v4.8h-4.8zM1109.2,447.0h4.8v4.8h-4.8zM1146.0,447.0h4.8v4.8h-4.8zM1146.0,451.6h4.8v4.8h-4.8zM1081.6,465.4h4.8v4.8h-4.8zM1127.6,465.4h4.8v4.8h-4.8zM1132.2,465.4h4.8v4.8h-4.8zM1077.0,470.0h4.8v4.8h-4.8z"/>
+      <path fill="#adb9c6" d="M1072.4,378.0h4.8v4.8h-4.8zM1136.8,378.0h4.8v4.8h-4.8zM1081.6,382.6h4.8v4.8h-4.8zM1109.2,382.6h4.8v4.8h-4.8zM1095.4,387.2h4.8v4.8h-4.8zM1109.2,387.2h4.8v4.8h-4.8zM1127.6,387.2h4.8v4.8h-4.8zM1146.0,387.2h4.8v4.8h-4.8zM1058.6,391.8h4.8v4.8h-4.8zM1090.8,391.8h4.8v4.8h-4.8zM1100.0,391.8h4.8v4.8h-4.8zM1104.6,391.8h4.8v4.8h-4.8zM1136.8,396.4h4.8v4.8h-4.8zM1063.2,401.0h4.8v4.8h-4.8zM1095.4,401.0h4.8v4.8h-4.8zM1109.2,405.6h4.8v4.8h-4.8zM1123.0,405.6h4.8v4.8h-4.8zM1072.4,410.2h4.8v4.8h-4.8zM1067.8,414.8h4.8v4.8h-4.8zM1081.6,414.8h4.8v4.8h-4.8zM1072.4,419.4h4.8v4.8h-4.8zM1123.0,419.4h4.8v4.8h-4.8zM1072.4,424.0h4.8v4.8h-4.8zM1063.2,428.6h4.8v4.8h-4.8zM1067.8,428.6h4.8v4.8h-4.8zM1086.2,428.6h4.8v4.8h-4.8zM1123.0,428.6h4.8v4.8h-4.8zM1132.2,433.2h4.8v4.8h-4.8zM1086.2,442.4h4.8v4.8h-4.8zM1100.0,442.4h4.8v4.8h-4.8zM1109.2,442.4h4.8v4.8h-4.8zM1141.4,442.4h4.8v4.8h-4.8zM1067.8,447.0h4.8v4.8h-4.8zM1113.8,451.6h4.8v4.8h-4.8zM1058.6,456.2h4.8v4.8h-4.8zM1077.0,456.2h4.8v4.8h-4.8zM1123.0,460.8h4.8v4.8h-4.8zM1067.8,465.4h4.8v4.8h-4.8z"/>
+      <path fill="#9facbc" d="M1141.4,382.6h4.8v4.8h-4.8zM1086.2,387.2h4.8v4.8h-4.8zM1132.2,391.8h4.8v4.8h-4.8zM1067.8,405.6h4.8v4.8h-4.8zM1095.4,405.6h4.8v4.8h-4.8zM1100.0,410.2h4.8v4.8h-4.8zM1086.2,414.8h4.8v4.8h-4.8zM1090.8,419.4h4.8v4.8h-4.8zM1113.8,419.4h4.8v4.8h-4.8zM1100.0,433.2h4.8v4.8h-4.8zM1136.8,437.8h4.8v4.8h-4.8zM1072.4,451.6h4.8v4.8h-4.8zM1118.4,456.2h4.8v4.8h-4.8zM1063.2,460.8h4.8v4.8h-4.8z"/>
+      <path fill="#91a0b2" d="M1127.6,378.0h4.8v4.8h-4.8zM1132.2,378.0h4.8v4.8h-4.8zM1077.0,382.6h4.8v4.8h-4.8zM1100.0,382.6h4.8v4.8h-4.8zM1104.6,382.6h4.8v4.8h-4.8zM1077.0,387.2h4.8v4.8h-4.8zM1100.0,387.2h4.8v4.8h-4.8zM1081.6,391.8h4.8v4.8h-4.8zM1123.0,391.8h4.8v4.8h-4.8zM1063.2,396.4h4.8v4.8h-4.8zM1067.8,396.4h4.8v4.8h-4.8zM1086.2,396.4h4.8v4.8h-4.8zM1090.8,396.4h4.8v4.8h-4.8zM1127.6,396.4h4.8v4.8h-4.8zM1072.4,401.0h4.8v4.8h-4.8zM1090.8,401.0h4.8v4.8h-4.8zM1113.8,401.0h4.8v4.8h-4.8zM1077.0,405.6h4.8v4.8h-4.8zM1118.4,405.6h4.8v4.8h-4.8zM1077.0,410.2h4.8v4.8h-4.8zM1081.6,410.2h4.8v4.8h-4.8zM1109.2,410.2h4.8v4.8h-4.8zM1104.6,414.8h4.8v4.8h-4.8zM1109.2,414.8h4.8v4.8h-4.8zM1123.0,414.8h4.8v4.8h-4.8zM1063.2,419.4h4.8v4.8h-4.8zM1067.8,419.4h4.8v4.8h-4.8zM1109.2,419.4h4.8v4.8h-4.8zM1118.4,419.4h4.8v4.8h-4.8zM1063.2,424.0h4.8v4.8h-4.8zM1095.4,424.0h4.8v4.8h-4.8zM1113.8,424.0h4.8v4.8h-4.8zM1090.8,428.6h4.8v4.8h-4.8zM1095.4,428.6h4.8v4.8h-4.8zM1100.0,428.6h4.8v4.8h-4.8zM1118.4,428.6h4.8v4.8h-4.8zM1081.6,433.2h4.8v4.8h-4.8zM1104.6,433.2h4.8v4.8h-4.8zM1127.6,433.2h4.8v4.8h-4.8zM1086.2,437.8h4.8v4.8h-4.8zM1100.0,437.8h4.8v4.8h-4.8zM1109.2,437.8h4.8v4.8h-4.8zM1072.4,442.4h4.8v4.8h-4.8zM1095.4,442.4h4.8v4.8h-4.8zM1058.6,447.0h4.8v4.8h-4.8zM1077.0,447.0h4.8v4.8h-4.8zM1113.8,447.0h4.8v4.8h-4.8zM1136.8,447.0h4.8v4.8h-4.8zM1141.4,447.0h4.8v4.8h-4.8zM1058.6,451.6h4.8v4.8h-4.8zM1141.4,451.6h4.8v4.8h-4.8zM1127.6,456.2h4.8v4.8h-4.8zM1146.0,456.2h4.8v4.8h-4.8zM1127.6,460.8h4.8v4.8h-4.8zM1132.2,460.8h4.8v4.8h-4.8zM1150.6,460.8h4.8v4.8h-4.8zM1136.8,465.4h4.8v4.8h-4.8zM1141.4,470.0h4.8v4.8h-4.8z"/>
+      <path fill="#8394a8" d="M1063.2,373.4h4.8v4.8h-4.8zM1067.8,378.0h4.8v4.8h-4.8zM1054.0,382.6h4.8v4.8h-4.8zM1072.4,382.6h4.8v4.8h-4.8zM1127.6,382.6h4.8v4.8h-4.8zM1058.6,387.2h4.8v4.8h-4.8zM1104.6,387.2h4.8v4.8h-4.8zM1063.2,391.8h4.8v4.8h-4.8zM1086.2,391.8h4.8v4.8h-4.8zM1146.0,391.8h4.8v4.8h-4.8zM1118.4,396.4h4.8v4.8h-4.8zM1141.4,396.4h4.8v4.8h-4.8zM1146.0,396.4h4.8v4.8h-4.8zM1123.0,401.0h4.8v4.8h-4.8zM1072.4,405.6h4.8v4.8h-4.8zM1123.0,410.2h4.8v4.8h-4.8zM1067.8,424.0h4.8v4.8h-4.8zM1123.0,433.2h4.8v4.8h-4.8zM1077.0,437.8h4.8v4.8h-4.8zM1127.6,437.8h4.8v4.8h-4.8zM1081.6,442.4h4.8v4.8h-4.8zM1090.8,442.4h4.8v4.8h-4.8zM1113.8,442.4h4.8v4.8h-4.8zM1132.2,442.4h4.8v4.8h-4.8zM1136.8,442.4h4.8v4.8h-4.8zM1063.2,447.0h4.8v4.8h-4.8zM1118.4,447.0h4.8v4.8h-4.8zM1123.0,451.6h4.8v4.8h-4.8zM1123.0,456.2h4.8v4.8h-4.8zM1077.0,460.8h4.8v4.8h-4.8zM1072.4,465.4h4.8v4.8h-4.8zM1077.0,465.4h4.8v4.8h-4.8z"/>
+      <path fill="#75889e" d="M1081.6,387.2h4.8v4.8h-4.8zM1127.6,391.8h4.8v4.8h-4.8zM1067.8,401.0h4.8v4.8h-4.8zM1113.8,405.6h4.8v4.8h-4.8zM1086.2,433.2h4.8v4.8h-4.8zM1132.2,437.8h4.8v4.8h-4.8zM1072.4,447.0h4.8v4.8h-4.8zM1118.4,451.6h4.8v4.8h-4.8z"/>
+      <path fill="#677c94" d="M1113.8,410.2h4.8v4.8h-4.8zM1113.8,414.8h4.8v4.8h-4.8zM1118.4,414.8h4.8v4.8h-4.8zM1090.8,433.2h4.8v4.8h-4.8zM1095.4,433.2h4.8v4.8h-4.8zM1095.4,437.8h4.8v4.8h-4.8z"/>
+      <path fill="#58708b" d="M1136.8,382.6h4.8v4.8h-4.8zM1072.4,387.2h4.8v4.8h-4.8zM1132.2,387.2h4.8v4.8h-4.8zM1141.4,387.2h4.8v4.8h-4.8zM1067.8,391.8h4.8v4.8h-4.8zM1077.0,391.8h4.8v4.8h-4.8zM1072.4,396.4h4.8v4.8h-4.8zM1081.6,396.4h4.8v4.8h-4.8zM1077.0,401.0h4.8v4.8h-4.8zM1086.2,401.0h4.8v4.8h-4.8zM1081.6,405.6h4.8v4.8h-4.8zM1090.8,405.6h4.8v4.8h-4.8zM1086.2,410.2h4.8v4.8h-4.8zM1095.4,410.2h4.8v4.8h-4.8zM1118.4,410.2h4.8v4.8h-4.8zM1090.8,414.8h4.8v4.8h-4.8zM1100.0,414.8h4.8v4.8h-4.8zM1095.4,419.4h4.8v4.8h-4.8zM1104.6,419.4h4.8v4.8h-4.8zM1100.0,424.0h4.8v4.8h-4.8zM1109.2,424.0h4.8v4.8h-4.8zM1104.6,428.6h4.8v4.8h-4.8zM1090.8,437.8h4.8v4.8h-4.8zM1067.8,451.6h4.8v4.8h-4.8zM1136.8,451.6h4.8v4.8h-4.8zM1063.2,456.2h4.8v4.8h-4.8zM1132.2,456.2h4.8v4.8h-4.8zM1141.4,456.2h4.8v4.8h-4.8zM1067.8,460.8h4.8v4.8h-4.8zM1136.8,460.8h4.8v4.8h-4.8zM1146.0,460.8h4.8v4.8h-4.8zM1141.4,465.4h4.8v4.8h-4.8zM1150.6,465.4h4.8v4.8h-4.8zM1146.0,470.0h4.8v4.8h-4.8z"/>
+      <path fill="#4a6381" d="M1058.6,373.4h4.8v4.8h-4.8zM1054.0,378.0h4.8v4.8h-4.8zM1063.2,378.0h4.8v4.8h-4.8zM1058.6,382.6h4.8v4.8h-4.8zM1067.8,382.6h4.8v4.8h-4.8zM1132.2,382.6h4.8v4.8h-4.8zM1063.2,387.2h4.8v4.8h-4.8zM1136.8,391.8h4.8v4.8h-4.8zM1123.0,396.4h4.8v4.8h-4.8zM1118.4,401.0h4.8v4.8h-4.8zM1113.8,428.6h4.8v4.8h-4.8zM1109.2,433.2h4.8v4.8h-4.8zM1118.4,433.2h4.8v4.8h-4.8zM1081.6,437.8h4.8v4.8h-4.8zM1113.8,437.8h4.8v4.8h-4.8zM1123.0,437.8h4.8v4.8h-4.8zM1077.0,442.4h4.8v4.8h-4.8zM1118.4,442.4h4.8v4.8h-4.8zM1127.6,442.4h4.8v4.8h-4.8zM1123.0,447.0h4.8v4.8h-4.8zM1132.2,447.0h4.8v4.8h-4.8zM1063.2,451.6h4.8v4.8h-4.8zM1127.6,451.6h4.8v4.8h-4.8zM1072.4,456.2h4.8v4.8h-4.8z"/>
+      <path fill="#3c5777" d="M1141.4,391.8h4.8v4.8h-4.8zM1072.4,460.8h4.8v4.8h-4.8z"/>
+      <path fill="#2e4b6d" d="M1086.2,405.6h4.8v4.8h-4.8zM1090.8,410.2h4.8v4.8h-4.8zM1095.4,414.8h4.8v4.8h-4.8zM1136.8,456.2h4.8v4.8h-4.8zM1141.4,460.8h4.8v4.8h-4.8zM1146.0,465.4h4.8v4.8h-4.8z"/>
+      <path fill="#203f63" d="M1054.0,373.4h4.8v4.8h-4.8zM1058.6,378.0h4.8v4.8h-4.8zM1063.2,382.6h4.8v4.8h-4.8zM1067.8,387.2h4.8v4.8h-4.8zM1136.8,387.2h4.8v4.8h-4.8zM1072.4,391.8h4.8v4.8h-4.8zM1077.0,396.4h4.8v4.8h-4.8zM1081.6,401.0h4.8v4.8h-4.8zM1100.0,419.4h4.8v4.8h-4.8zM1104.6,424.0h4.8v4.8h-4.8zM1109.2,428.6h4.8v4.8h-4.8zM1113.8,433.2h4.8v4.8h-4.8zM1118.4,437.8h4.8v4.8h-4.8zM1123.0,442.4h4.8v4.8h-4.8zM1127.6,447.0h4.8v4.8h-4.8zM1132.2,451.6h4.8v4.8h-4.8zM1067.8,456.2h4.8v4.8h-4.8zM1150.6,470.0h4.8v4.8h-4.8z"/>
+    </g>
+    <rect x="1054.0" y="373.4" width="101.2" height="101.2" fill="none" stroke="#203f63" stroke-opacity="0.72" stroke-width="1.3"/>
+
+    <!-- Distogram -> Loss paper-blue arrow -->
+    <line x1="1157.2" y1="424.0" x2="1214.5" y2="424.0" stroke="#203f63" stroke-width="2.2" stroke-linecap="round"/>
+    <path fill="#203f63" d="M1220.5,424.0L1211.3,419.7L1214.1,424.0L1211.3,428.3Z"/>
+
+    <!-- Loss box (pale-blue Loss box) -->
+    <rect x="1222.0" y="384.0" width="132.0" height="80.0" rx="5" ry="5" fill="#f3f4f6" stroke="#203f63" stroke-width="1.6"/>
+    <text x="1288.0" y="432.0" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="22.5" font-weight="400" text-anchor="middle" fill="#203f63">Loss</text>
+
+    <!-- Deep-blue Gradient return loop: Loss -> bottom rail -> upward into Sequence logits -->
+    <!-- Right half: Loss bottom -> round down-left -> left arrowhead into Gradient gap -->
+    <path fill="none" stroke="#203f63" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M1288.0,464.0V514.0A16.0,16.0 0 0 1 1272.0,530.0H746.5"/>
+    <path fill="#203f63" d="M740.0,530.0L749.2,525.7L746.4,530.0L749.2,534.3Z"/>
+
+    <!-- Left half: exits Gradient gap left -> round up -> upward arrowhead into Sequence logits -->
+    <path fill="none" stroke="#203f63" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M616.0,530.0H84.0A16.0,16.0 0 0 1 68.0,514.0V224.5"/>
+    <path fill="#203f63" d="M68.0,218.0L63.6,227.4L68.0,224.6L72.4,227.4Z"/>
+
+    <!-- Gradient label centered in return rail gap -->
+    <text x="678.0" y="537.5" font-family="Arial, 'Liberation Sans', Helvetica, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#203f63">Gradient</text>
+  </g>
+
+</svg>

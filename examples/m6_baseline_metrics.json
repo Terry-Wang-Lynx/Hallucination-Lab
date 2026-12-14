@@ -1,0 +1,653 @@
+{
+  "schema_version": 1,
+  "dataset_id": "pr1_m6_reference_baseline",
+  "description": "Sanitized numeric timing, compilation, memory, and cache-hit measurements from the PR1 M6 RTX 4090 reference baseline (docs/performance-baseline.md). Contains no sequences, conformations, local paths, credentials, hostnames, or private run identifiers. Separate subprocess measurements are non-additive.",
+  "measurement_conditions": {
+    "package_version": "0.1.0.dev0",
+    "gpu_model": "NVIDIA GeForce RTX 4090",
+    "gpu_vram_mib": 24564,
+    "cpu_model": "Intel Xeon Gold 6240R @ 2.40 GHz",
+    "os": "Linux x86-64",
+    "python_version": "3.12.11",
+    "jax_version": "0.9.1",
+    "precision": "native_af3",
+    "recycle_count": 0,
+    "remat_pairformer": true,
+    "remat_recycle": true,
+    "non_additive_processes": true
+  },
+  "cases": [
+    {
+      "case_id": "case1_gfp_binder_9f22",
+      "label": "1. GFP Binder (9F22)",
+      "example_config": "examples/m5_case1_gfp_binder_9f22.toml",
+      "valid_tokens": 256,
+      "bucket_tokens": 256,
+      "num_msa": 16,
+      "import_probe": {
+        "import_s": 0.016264052130281925,
+        "eager_scientific_imports": false
+      },
+      "eval_probe": {
+        "startup_s": {
+          "import_s": 0.016294523840770125,
+          "backend_init_s": 0.7323489061091095,
+          "input_prepare_s": 7.833082027034834,
+          "weights_adapter_s": 4.224173331167549,
+          "total_to_ready_s": 12.80624925205484
+        },
+        "cold_first_call_wall_s": 32.7484277728945,
+        "main_backend_compile_s": 25.187341451644897,
+        "cold_compile_events": {
+          "event_count": 951,
+          "jaxpr_trace_s": 2.7637031078338623,
+          "mlir_lower_s": 1.409407377243042,
+          "backend_compile_s": 27.574798345565796
+        },
+        "steady_latencies_s": [
+          1.9052628849167377,
+          1.9213575271423906,
+          1.897281100973487,
+          1.8839340510312468,
+          1.8928762341383845
+        ],
+        "steady_compile_event_counts": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "memory": {
+          "jax_peak_bytes_in_use": 674184192,
+          "nvidia_smi_peak_mib": 1608,
+          "nvidia_smi_poll_interval_ms": 50,
+          "host_vmhwm_kb": 6328660
+        }
+      },
+      "traj_probe": {
+        "startup_s": {
+          "import_s": 0.01620072708465159,
+          "backend_init_s": 0.7405680809170008,
+          "input_prepare_s": 7.630973760969937,
+          "weights_adapter_s": 4.168528824113309,
+          "total_to_ready_s": 12.556648524012417
+        },
+        "cold_4step": {
+          "total_in_memory_wall_s": 109.36661230493337,
+          "per_commit": [
+            {
+              "commit_seq": 0,
+              "wall_s": 32.72710929997265,
+              "compile_event_count": 969,
+              "backend_compile_s": 27.547022104263306,
+              "cache_hit": false
+            },
+            {
+              "commit_seq": 1,
+              "wall_s": 68.13936286815442,
+              "compile_event_count": 1318,
+              "backend_compile_s": 54.6314971446991,
+              "cache_hit": false
+            },
+            {
+              "commit_seq": 2,
+              "wall_s": 2.84560878504999,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.04337644577026367,
+              "cache_hit": false
+            },
+            {
+              "commit_seq": 3,
+              "wall_s": 2.8166952149476856,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.04548358917236328,
+              "cache_hit": false
+            },
+            {
+              "commit_seq": 4,
+              "wall_s": 2.822302616899833,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.042819976806640625,
+              "cache_hit": false
+            }
+          ]
+        },
+        "warm_passes": [
+          {
+            "total_in_memory_wall_s": 13.014187038876116,
+            "per_commit": [
+              {
+                "commit_seq": 0,
+                "wall_s": 1.9334096149541438,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 1,
+                "wall_s": 2.7490856929216534,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 2,
+                "wall_s": 2.752309128874913,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 3,
+                "wall_s": 2.780529835028574,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 4,
+                "wall_s": 2.7937495200894773,
+                "compile_event_count": 0,
+                "cache_hit": false
+              }
+            ]
+          },
+          {
+            "total_in_memory_wall_s": 13.009600545046851,
+            "per_commit": [
+              {
+                "commit_seq": 0,
+                "wall_s": 1.9458919148892164,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 1,
+                "wall_s": 2.7522670100443065,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 2,
+                "wall_s": 2.758437823969871,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 3,
+                "wall_s": 2.7566325508523732,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 4,
+                "wall_s": 2.791045126039535,
+                "compile_event_count": 0,
+                "cache_hit": false
+              }
+            ]
+          }
+        ],
+        "memory": {
+          "jax_peak_bytes_in_use": 16031717632,
+          "nvidia_smi_peak_mib": 17072,
+          "nvidia_smi_poll_interval_ms": 50,
+          "host_vmhwm_kb": 7482972
+        }
+      },
+      "cli": {
+        "cold_run": {
+          "engine_wall_s": 117.0281813510228,
+          "subprocess_wall_s": null,
+          "max_rss_kb": 7503760,
+          "jax_peak_bytes_in_use": 16031716608,
+          "cache_hits": [
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        },
+        "cold_score": {
+          "subprocess_wall_s": 48.22717593610287,
+          "nvidia_smi_peak_mib": 1526,
+          "nvidia_smi_poll_interval_ms": 50
+        },
+        "export": {
+          "json_wall_s": 3.1157484031282365,
+          "markdown_wall_s": 3.138836044119671
+        },
+        "extra_cli_runs": [
+          {
+            "label": "fixed_compile_run1",
+            "subprocess_wall_s": 131.76409793202765,
+            "engine_wall_s": 115.05966953304596,
+            "max_rss_kb": 7280312,
+            "jax_peak_bytes_in_use": 16031710464
+          },
+          {
+            "label": "fixed_compile_run2",
+            "subprocess_wall_s": 128.90478372387588,
+            "engine_wall_s": 112.32710019592196,
+            "max_rss_kb": 7280768,
+            "jax_peak_bytes_in_use": 16031710464
+          },
+          {
+            "label": "cache_copy_run_a",
+            "subprocess_wall_s": 121.38422891008668,
+            "engine_wall_s": 104.95261909300461,
+            "max_rss_kb": 6619524,
+            "jax_peak_bytes_in_use": 16031716096
+          },
+          {
+            "label": "cache_copy_run_b",
+            "subprocess_wall_s": 117.3414106988348,
+            "engine_wall_s": 101.17757880804129,
+            "max_rss_kb": 6619544,
+            "jax_peak_bytes_in_use": 16031716608
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "case2_vhh_alfa_6i2g",
+      "label": "2. ALFA-tag + VHH (6I2G)",
+      "example_config": "examples/m5_case2_vhh_alfa_6i2g.toml",
+      "valid_tokens": 139,
+      "bucket_tokens": 144,
+      "num_msa": 1024,
+      "import_probe": {
+        "import_s": 0.016484088031575084,
+        "eager_scientific_imports": false
+      },
+      "eval_probe": {
+        "startup_s": {
+          "import_s": 0.016239063115790486,
+          "backend_init_s": 0.8357835311908275,
+          "input_prepare_s": 7.706178413005546,
+          "weights_adapter_s": 4.497830921784043,
+          "total_to_ready_s": 13.056423801928759
+        },
+        "cold_first_call_wall_s": 33.45747372391634,
+        "main_backend_compile_s": 26.169049739837646,
+        "cold_compile_events": {
+          "event_count": 993,
+          "jaxpr_trace_s": 3.3421101570129395,
+          "mlir_lower_s": 1.7351772785186768,
+          "backend_compile_s": 28.587774515151978
+        },
+        "steady_latencies_s": [
+          0.9829196250066161,
+          0.9849585539195687,
+          0.9889082689769566,
+          0.9742455938830972,
+          0.9752168888226151
+        ],
+        "steady_compile_event_counts": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "memory": {
+          "jax_peak_bytes_in_use": 664829952,
+          "nvidia_smi_peak_mib": 1588,
+          "nvidia_smi_poll_interval_ms": 50,
+          "host_vmhwm_kb": 6283228
+        }
+      },
+      "traj_probe": {
+        "startup_s": {
+          "import_s": 0.016444636043161154,
+          "backend_init_s": 0.7408536109142005,
+          "input_prepare_s": 7.687360374024138,
+          "weights_adapter_s": 4.295892684953287,
+          "total_to_ready_s": 12.740940086077899
+        },
+        "cold_4step": {
+          "total_in_memory_wall_s": 104.0494268159382,
+          "per_commit": [
+            {
+              "commit_seq": 0,
+              "wall_s": 33.970483363838866,
+              "compile_event_count": 1011,
+              "backend_compile_s": 29.144459009170532,
+              "cache_hit": false
+            },
+            {
+              "commit_seq": 1,
+              "wall_s": 68.83664691098966,
+              "compile_event_count": 1081,
+              "backend_compile_s": 57.03727388381958,
+              "cache_hit": true
+            },
+            {
+              "commit_seq": 2,
+              "wall_s": 0.4396895910613239,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.04265236854553223,
+              "cache_hit": true
+            },
+            {
+              "commit_seq": 3,
+              "wall_s": 0.39449369721114635,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.04165506362915039,
+              "cache_hit": true
+            },
+            {
+              "commit_seq": 4,
+              "wall_s": 0.39471305906772614,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.04260087013244629,
+              "cache_hit": true
+            }
+          ]
+        },
+        "warm_passes": [
+          {
+            "total_in_memory_wall_s": 10.846530772047117,
+            "per_commit": [
+              {
+                "commit_seq": 0,
+                "wall_s": 9.439713082974777,
+                "compile_event_count": 362,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 1,
+                "wall_s": 0.3670249851420522,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 2,
+                "wall_s": 0.33486299286596477,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 3,
+                "wall_s": 0.3463259779382497,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 4,
+                "wall_s": 0.353573361877352,
+                "compile_event_count": 0,
+                "cache_hit": true
+              }
+            ]
+          },
+          {
+            "total_in_memory_wall_s": 2.34568048408255,
+            "per_commit": [
+              {
+                "commit_seq": 0,
+                "wall_s": 0.977573076961562,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 1,
+                "wall_s": 0.3445414761081338,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 2,
+                "wall_s": 0.3408986320719123,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 3,
+                "wall_s": 0.34154522814787924,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 4,
+                "wall_s": 0.3388771670870483,
+                "compile_event_count": 0,
+                "cache_hit": true
+              }
+            ]
+          }
+        ],
+        "memory": {
+          "jax_peak_bytes_in_use": 8376720640,
+          "nvidia_smi_peak_mib": 8844,
+          "nvidia_smi_poll_interval_ms": 50,
+          "host_vmhwm_kb": 7260008
+        }
+      },
+      "cli": {
+        "cold_run": {
+          "engine_wall_s": 108.22366900905035,
+          "subprocess_wall_s": null,
+          "max_rss_kb": 6795744,
+          "jax_peak_bytes_in_use": 8360747520,
+          "cache_hits": [
+            false,
+            true,
+            true,
+            true,
+            true
+          ]
+        },
+        "cold_score": {
+          "subprocess_wall_s": 48.35570414713584,
+          "nvidia_smi_peak_mib": 1516,
+          "nvidia_smi_poll_interval_ms": 50
+        },
+        "export": {
+          "json_wall_s": 0.36732069682329893,
+          "markdown_wall_s": 0.36751071992330253
+        },
+        "extra_cli_runs": []
+      }
+    },
+    {
+      "case_id": "case3_pocket_8uqf_cff",
+      "label": "3. NTF2 + Caffeine (8UQF+CFF)",
+      "example_config": "examples/m5_case3_pocket_8uqf_cff.toml",
+      "valid_tokens": 149,
+      "bucket_tokens": 160,
+      "num_msa": 1024,
+      "import_probe": {
+        "import_s": 0.016273947898298502,
+        "eager_scientific_imports": false
+      },
+      "eval_probe": {
+        "startup_s": {
+          "import_s": 0.01624719682149589,
+          "backend_init_s": 0.8110072321724147,
+          "input_prepare_s": 7.736990495119244,
+          "weights_adapter_s": 4.417701643193141,
+          "total_to_ready_s": 12.982345829019323
+        },
+        "cold_first_call_wall_s": 32.78721771412529,
+        "main_backend_compile_s": 25.40687131881714,
+        "cold_compile_events": {
+          "event_count": 992,
+          "jaxpr_trace_s": 3.410794973373413,
+          "mlir_lower_s": 1.7798779010772705,
+          "backend_compile_s": 27.843655586242676
+        },
+        "steady_latencies_s": [
+          1.0203429940156639,
+          1.026735319988802,
+          1.0270793891977519,
+          1.0166788070928305,
+          1.023000308079645
+        ],
+        "steady_compile_event_counts": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "memory": {
+          "jax_peak_bytes_in_use": 614480896,
+          "nvidia_smi_peak_mib": 1594,
+          "nvidia_smi_poll_interval_ms": 50,
+          "host_vmhwm_kb": 6274692
+        }
+      },
+      "traj_probe": {
+        "startup_s": {
+          "import_s": 0.01635244907811284,
+          "backend_init_s": 0.7377231370192021,
+          "input_prepare_s": 7.876673044171184,
+          "weights_adapter_s": 4.230087717995048,
+          "total_to_ready_s": 12.861197845079005
+        },
+        "cold_4step": {
+          "total_in_memory_wall_s": 102.4841457081493,
+          "per_commit": [
+            {
+              "commit_seq": 0,
+              "wall_s": 33.352743091993034,
+              "compile_event_count": 1010,
+              "backend_compile_s": 28.29348397254944,
+              "cache_hit": false
+            },
+            {
+              "commit_seq": 1,
+              "wall_s": 67.79173938394524,
+              "compile_event_count": 1078,
+              "backend_compile_s": 56.622034788131714,
+              "cache_hit": true
+            },
+            {
+              "commit_seq": 2,
+              "wall_s": 0.45692286104895175,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.04207444190979004,
+              "cache_hit": true
+            },
+            {
+              "commit_seq": 3,
+              "wall_s": 0.4353501459117979,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.0433349609375,
+              "cache_hit": true
+            },
+            {
+              "commit_seq": 4,
+              "wall_s": 0.4340885782148689,
+              "compile_event_count": 3,
+              "backend_compile_s": 0.04145979881286621,
+              "cache_hit": true
+            }
+          ]
+        },
+        "warm_passes": [
+          {
+            "total_in_memory_wall_s": 10.965863229008391,
+            "per_commit": [
+              {
+                "commit_seq": 0,
+                "wall_s": 9.404931533150375,
+                "compile_event_count": 362,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 1,
+                "wall_s": 0.4081144779920578,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 2,
+                "wall_s": 0.37757893395610154,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 3,
+                "wall_s": 0.3936926720198244,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 4,
+                "wall_s": 0.3767825870309025,
+                "compile_event_count": 0,
+                "cache_hit": true
+              }
+            ]
+          },
+          {
+            "total_in_memory_wall_s": 2.517802474088967,
+            "per_commit": [
+              {
+                "commit_seq": 0,
+                "wall_s": 1.0084322849288583,
+                "compile_event_count": 0,
+                "cache_hit": false
+              },
+              {
+                "commit_seq": 1,
+                "wall_s": 0.38289587711915374,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 2,
+                "wall_s": 0.3743707409594208,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 3,
+                "wall_s": 0.37404534802772105,
+                "compile_event_count": 0,
+                "cache_hit": true
+              },
+              {
+                "commit_seq": 4,
+                "wall_s": 0.37588377902284265,
+                "compile_event_count": 0,
+                "cache_hit": true
+              }
+            ]
+          }
+        ],
+        "memory": {
+          "jax_peak_bytes_in_use": 9665952000,
+          "nvidia_smi_peak_mib": 17046,
+          "nvidia_smi_poll_interval_ms": 50,
+          "host_vmhwm_kb": 7514072
+        }
+      },
+      "cli": {
+        "cold_run": {
+          "engine_wall_s": 105.5156810481567,
+          "subprocess_wall_s": null,
+          "max_rss_kb": 7068372,
+          "jax_peak_bytes_in_use": 9664839680,
+          "cache_hits": [
+            false,
+            true,
+            true,
+            true,
+            true
+          ]
+        },
+        "cold_score": {
+          "subprocess_wall_s": 48.62675424409099,
+          "nvidia_smi_peak_mib": 1520,
+          "nvidia_smi_poll_interval_ms": 50
+        },
+        "export": {
+          "json_wall_s": 0.396653160918504,
+          "markdown_wall_s": 0.3980209610890597
+        },
+        "extra_cli_runs": []
+      }
+    }
+  ]
+}
