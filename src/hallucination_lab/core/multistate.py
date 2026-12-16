@@ -1,21 +1,10 @@
-"""Multistate sequence binder mapping global ``SeqRepresentation`` onto each state's residue axis.
+"""Map shared sequence variables to the residue positions in each state.
 
-Implements ``MultistateBinderProtocol`` with chain-local binding resolution,
-fixed-residue stop-gradient isolation, and exact scatter-add VJP accumulation
-across repeated bindings and states.
-
-Key invariants:
-1. ``DesignBinding.residue_indices`` are zero-based CHAIN-LOCAL indices converted ONCE
-   to the state-global residue axis ``[0, R_s)`` via ``chain.residue_span[0]``.
-2. ``StateStaticInput.fixed_protein_aa`` valid entries (``0..19``) are in
-   ``DesignSpace.aa_alphabet`` order (``-1`` sentinel at editable sites); fixed sites
-   receive constant one-hot encodings wrapped in ``jax.lax.stop_gradient``.
-3. Target residue uniqueness: every editable residue in ``[0, R_s)`` is bound by
-   EXACTLY ONE ``(var_id, var_idx)`` slot, and fixed residues are NEVER overwritten.
-4. Repeated source slot bindings ``(var_id, var_idx)`` across multiple target residues
-   (same chain, homomer copies, or multiple states) automatically accumulate exact
-   scatter-add cotangents through JAX VJP of gather/scatter.
-5. Zero tracer-to-host conversions inside ``bind_state_seq`` (safe inside ``jit``/``vjp``).
+A chain-local index becomes a state index by adding the chain's start.
+Each editable residue has one source. A source can appear at multiple
+sites or in multiple states, so the backward pass adds their gradients.
+Fixed positions use constant one-hot rows in the design alphabet and
+contribute no gradient.
 """
 
 from __future__ import annotations
@@ -222,7 +211,7 @@ def resolve_state_binding_indices(
 
 
 class MultistateBinder(MultistateBinderProtocol):
-    """Reference PR1 multistate binder with strict fixed-region ``stop_gradient`` isolation."""
+    """Reference multistate binder with strict fixed-region ``stop_gradient`` isolation."""
 
     def bind_state_seq(
         self,

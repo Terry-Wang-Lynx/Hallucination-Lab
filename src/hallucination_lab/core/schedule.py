@@ -1,14 +1,8 @@
-"""Closed-interval ``[0, N]`` optimization schedules and reference presets.
+"""Map each step from 0 through N to the settings used at that point.
 
-Strict architectural boundaries:
-- Depends ONLY on Python standard library and ``hallucination_lab.contracts``
-  (zero JAX/NumPy/AF3 imports).
-- Defines schedules over the closed interval ``k in [0, total_steps]`` with
-  explicit terminal rules at ``k == total_steps`` (r1 timeline contract).
-- Prevents circular dependencies in adaptive schedules: ``S_{t+1}`` may only
-  read observations with ``obs.step_index == prev_state.step_index`` (<= t).
-- Exposes all research parameters independently; reference presets explicitly
-  cite frozen reference commits without restricting open configuration.
+A schedule with N updates still needs settings at N for the final discrete
+evaluation. Adaptive schedules advance from t using only the observation
+made at t. The named presets construct ordinary replaceable schedules.
 """
 
 from __future__ import annotations
@@ -744,7 +738,7 @@ class PhasedSchedule(ScheduleProtocol):
 class AdaptivePlateauSchedule(ScheduleProtocol):
     """Causal adaptive wrapper decaying ``opt_params[lr_scale]`` on loss plateaus.
 
-    Demonstrates r1 causal schedule transitions: ``S_{t+1}`` depends ONLY on
+    The next schedule state ``S_{t+1}`` depends only on
     ``obs`` from step ``t`` (never circularly on uncreated ``H_{t+1}``), and stores
     all adaptive state inside serializable ``ScheduleState.internal_state``.
     """
@@ -1608,7 +1602,7 @@ def colabdesign_3stage_schedule(
 
     Source verified: ``colabdesign/shared/model.py:194-223``, ``af/model.py:158-167``,
     ``af/inputs.py:109-126``, ``af/design.py:313-392``.
-    Note (r1a #1): actual caller feeds ``pseudo`` to token/MSA-query and
+    The reference implementation feeds ``pseudo`` to token/MSA-query and
     ``hard_ste`` (if ``pssm_hard=True``) else ``pseudo`` to profile (NOT untempered
     ``pssm``). Compatibility covers representation/schedule formulas, not full AF2 workflow.
     """

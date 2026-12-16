@@ -385,6 +385,7 @@ def _make_resume_probe_config(
             "remat_recycle": True,
         },
         "precision": {
+            "tier": precision_policy.tier,
             "param_dtype": precision_policy.param_dtype,
             "model_weights_storage_dtype": precision_policy.model_weights_storage_dtype,
             "model_compute_dtype": precision_policy.model_compute_dtype,

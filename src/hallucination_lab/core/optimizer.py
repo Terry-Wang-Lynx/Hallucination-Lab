@@ -1,17 +1,9 @@
-"""Optimizer protocol enforcement, minimal reference SGD/Adam, and JAX-free serialization.
+"""Update design variables with SGD, Adam or a caller-supplied optimizer.
 
-Per PR1 4.11, M1 §6, and M1-core-contracts §3:
-- Provides a clean, open ``OptimizerProtocol`` allowing arbitrary user custom optimizers
-  without modifying core code.
-- Provides minimal general-purpose reference optimizers: ``SGDOptimizer`` (with optional
-  ColabDesign/BindCraft2/SwitchCraft sequence-gradient normalization, momentum, Nesterov,
-  and weight decay) and ``AdamOptimizer`` (with optional gradient normalization and
-  standard/decoupled weight decay).
-- Serializes optimizer state into strictly JAX-free, JSON-serializable host payloads
-  validated against ``optimizer_id``, ``optimizer_version``, ``state_version``,
-  ``space_digest``, ``alphabet_digest``, and ``precision_policy_digest``.
-- Enforces post-step invariants (exact keys, shapes, ``param_dtype``, finiteness,
-  ``step + 1``, fixed-region exclusion) for BOTH built-in and custom optimizers.
+checked_optimizer_step validates variable keys, shapes, dtype, finiteness
+and the next step number. Only editable positions appear in the variables.
+The built-in optimizers serialize their state without JAX objects and
+check the saved optimizer, alphabet, design space and precision on restore.
 """
 
 from __future__ import annotations
@@ -899,10 +891,10 @@ def checked_optimizer_step(
     precision_policy: PrecisionPolicy,
     obs: StepObs | None = None,
 ) -> tuple[dict[VarId, jax.Array], OptimizerState, dict[str, Any]]:
-    """Run ``optimizer.step`` with strict core pre/post checks (M1-core-contracts §3).
+    """Check inputs and outputs of built-in and custom optimizer steps.
 
-    Enforces exact keys, shapes, ``param_dtype``, finiteness, ``step + 1``, and
-    metadata consistency for ANY built-in or user custom optimizer.
+    Validate keys, shapes, parameter dtype and finite values. The returned
+    state must advance by one step and keep the same optimizer identity.
     """
     meta = validate_optimizer_protocol(optimizer)
     dtype = resolve_jax_float_dtype(precision_policy.param_dtype, phase="optimizer.step")

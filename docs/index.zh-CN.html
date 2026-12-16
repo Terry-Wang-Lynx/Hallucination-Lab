@@ -3,71 +3,109 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hallucination Lab · 文档入口</title>
+  <title>Hallucination Lab — 文档</title>
+  <meta name="description" content="基于 AlphaFold 3 Hallucination 的蛋白质设计工具">
   <link rel="stylesheet" href="site.css">
-  <link rel="alternate" hreflang="en" href="index.html">
-  <link rel="alternate" hreflang="zh-CN" href="index.zh-CN.html">
-  <link rel="alternate" hreflang="x-default" href="index.html">
+  <link rel="canonical" href="https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html">
+  <link rel="alternate" hreflang="en" href="https://terry-wang-lynx.github.io/Hallucination-Lab/">
+  <link rel="alternate" hreflang="zh-CN" href="https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html">
+  <link rel="alternate" hreflang="x-default" href="https://terry-wang-lynx.github.io/Hallucination-Lab/">
 </head>
 <body>
-  <main>
-    <nav aria-label="语言切换">
-      <a href="index.html" lang="en" hreflang="en">English</a>
-      <span aria-hidden="true">|</span>
-      <a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN" aria-current="page">简体中文</a>
+  <a class="skip-link" href="#content">跳至正文</a>
+
+  <div class="page">
+    <nav class="topbar" aria-label="站点导航">
+      <div class="lang-switch">
+        <a href="index.html" lang="en" hreflang="en">English</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN" aria-current="page">简体中文</a>
+      </div>
+      <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab" hreflang="en">GitHub</a>
     </nav>
 
-    <header>
-      <p class="meta">Hallucination Lab · <code>0.1.0.dev0</code> · PR1 核心参考引擎</p>
-      <h1>Hallucination Lab</h1>
-      <p>PR1 AlphaFold 3 Distogram Hallucination 核心参考引擎（<code>hallucination-lab</code>）文档入口。源码中的详细技术文档目前为英文。</p>
-    </header>
+    <main id="content">
+      <header class="hero">
+        <h1 lang="en">Hallucination Lab</h1>
+        <p class="lead">基于 AlphaFold 3 Hallucination 的蛋白质设计工具</p>
+        <p class="entry-links">
+          <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md" hreflang="en">安装与快速开始<span class="arrow" aria-hidden="true"> →</span></a>
+          <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/README.md" hreflang="en">可运行示例<span class="arrow" aria-hidden="true"> →</span></a>
+        </p>
+      </header>
 
-    <section aria-labelledby="scope">
-      <h2 id="scope">当前范围与边界</h2>
-      <p>仅面向未修改的官方 AlphaFold 3（提交 <code>b2f3d45fbfcacc5183bd5345d15df93571b8437f</code>）Trunk 与 Distogram 路径，不调用 <code>DiffusionHead</code> 与 <code>ConfidenceHead</code>。</p>
-      <div class="notice">
-        <p><strong>外部前置条件与限制：</strong>官方 AlphaFold 3 与合法获取的 <code>af3.bin</code> 权重需单独准备，不随仓库或发行包提供。Distogram 输出为反射不变的距离分布，计算结果不能证明三维手性、结合亲和力或实验生物学功能。</p>
+      <figure class="overview-figure">
+        <img src="assets/overview.svg" width="1500" height="568" alt="Hallucination Lab 基于 AlphaFold 3 预测的距离分布优化蛋白质序列。">
+        <img src="assets/capabilities.png" width="3600" height="1425" alt="参考结构展示 Binder、抗体、口袋改造、多链和多态设计等功能。灰色虚线框表示规划中的功能。">
+      </figure>
+
+      <div class="toc">
+        <section class="toc-group" aria-labelledby="getting-started">
+          <h2 id="getting-started">开始使用</h2>
+          <ul class="toc-list">
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md" hreflang="en">安装与快速开始</a>
+              <p class="toc-desc">检查环境、安装软件，了解第一次运行后会得到哪些文件。</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/cuda/README.md" hreflang="en">构建 CUDA 后端</a>
+              <p class="toc-desc">编译 CUDA 库，确认运行时能找到所需文件。</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/README.md" hreflang="en">示例</a>
+              <p class="toc-desc">用 CPU 体验 Python 接口，或对照三份示例了解配置的写法。</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/README.zh-CN.md">项目概览</a>
+              <p class="toc-desc">安装、示例和输出文件。</p>
+            </li>
+          </ul>
+        </section>
+
+        <section class="toc-group" aria-labelledby="method">
+          <h2 id="method">理解方法</h2>
+          <ul class="toc-list">
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/core-math.md" hreflang="en">核心架构与数学原理</a>
+              <p class="toc-desc">序列表示、AlphaFold 3 距离分布与梯度更新。</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/parameter-reference.md" hreflang="en">配置参数参考</a>
+              <p class="toc-desc">查询参数的写法、默认值和生效顺序。</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/known-limitations.md" hreflang="en">常见问题与排障</a>
+              <p class="toc-desc">排查任务为何切换到 JAX、显存不足或无法续跑。</p>
+            </li>
+          </ul>
+        </section>
+
+        <section class="toc-group" aria-labelledby="development">
+          <h2 id="development">开发与扩展</h2>
+          <ul class="toc-list">
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/api-and-cli.md" hreflang="en">API 与命令行</a>
+              <p class="toc-desc">对照 Python 接口和命令行，了解如何读取 JSON 返回值。</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/batch-runtime.md" hreflang="en">单卡批量运行</a>
+              <p class="toc-desc">在一张 GPU 上依次运行独立任务，了解如何从中断处继续。</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/contributing.md" hreflang="en">贡献与测试</a>
+              <p class="toc-desc">找到需要修改的模块和对应的测试。</p>
+            </li>
+          </ul>
+        </section>
       </div>
-    </section>
+    </main>
 
-    <section aria-labelledby="docs">
-      <h2 id="docs">当前源码使用说明与限制</h2>
-      <ul>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/README.zh-CN.md">README（中文首页）</a> · <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md" hreflang="en">安装、快速开始与测试指南（英文）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/known-limitations.md" hreflang="en">已知限制与 PR1 范围边界（英文）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/core-math.md" hreflang="en">核心数学规格说明（英文）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/parameter-reference.md" hreflang="en">完整参数参考（英文）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/M4-config-and-cli.md" hreflang="en">配置、Python API 与 CLI 契约（英文）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/performance-baseline.md" hreflang="en">性能基线记录（英文）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/README.md" hreflang="en">最小探针与扩展示例说明（英文）</a></li>
-      </ul>
-    </section>
-
-    <section aria-labelledby="history">
-      <h2 id="history">历史文档固定归档</h2>
-      <p>旧版 <code>0.3.0rc4</code> 多页文档（<code>install.html</code>、<code>guide.html</code>、<code>api.html</code>、<code>numerics.html</code>、<code>migration.html</code>、<code>provenance.html</code>、<code>contributing.html</code>）保留在固定提交 <code>c9a92537a3132085cc67f3e39b841c33256b9b0e</code>：</p>
-      <ul>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/tree/c9a92537a3132085cc67f3e39b841c33256b9b0e/docs">历史 HTML 文档目录（<code>0.3.0rc4</code>）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/c9a92537a3132085cc67f3e39b841c33256b9b0e/README.zh-CN.md">历史中文 README（<code>0.3.0rc4</code>）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/c9a92537a3132085cc67f3e39b841c33256b9b0e/README.md" hreflang="en">历史英文 README（<code>0.3.0rc4</code>）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/tree/c9a92537a3132085cc67f3e39b841c33256b9b0e">历史仓库快照（<code>c9a92537</code>）</a></li>
-      </ul>
-    </section>
-
-    <section aria-labelledby="repo">
-      <h2 id="repo">仓库、许可与署名</h2>
-      <ul>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab">GitHub 仓库主页</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/LICENSE" hreflang="en">LICENSE（Apache-2.0）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/NOTICE" hreflang="en">NOTICE（署名与历史通知）</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/CITATION.cff" hreflang="en">CITATION.cff（引用信息）</a></li>
-      </ul>
-    </section>
-
-    <footer>
-      <p>独立科研软件，代码采用 Apache-2.0 许可，与 Google DeepMind 无关。外部运行环境、模型参数及输出均受各自条款约束。</p>
+    <footer class="site-footer">
+      <p>
+        <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab" hreflang="en">GitHub</a><span class="sep" aria-hidden="true">·</span><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/CITATION.cff" hreflang="en">引用</a><span class="sep" aria-hidden="true">·</span><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/LICENSE" hreflang="en">许可（Apache-2.0）</a><span class="sep" aria-hidden="true">·</span><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/NOTICE" hreflang="en">声明</a>
+      </p>
+      <p><a href="index.html" lang="en" hreflang="en">English</a></p>
     </footer>
-  </main>
+  </div>
 </body>
 </html>

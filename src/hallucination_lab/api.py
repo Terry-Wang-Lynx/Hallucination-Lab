@@ -1,10 +1,13 @@
-"""Minimal M3 Python API: ``check_problem``, ``score_candidate``, and ``run_in_memory``.
+"""Public Python operations and the shared CLI request dispatcher.
 
-Strict architectural boundaries (M1 §1–§4):
-- Coordinates ``config``, ``results``, and ``core.*`` without duplicating core
-  math/timeline logic or adding M4 CLI/filesystem/service/cluster layers.
-- Heavy JAX/AF3 core modules are imported lazily inside call entrypoints so
-  importing ``hallucination_lab.api`` does not eagerly initialize accelerators.
+Start at execute for dispatch or run for one persistent job. check uses the
+same configuration and input validation without creating a job. run loads
+extensions and passes the prepared problem to runtime.execute_run. resume
+checks the saved configuration and history before creating a child run.
+batch delegates queue handling to _batch and reuses run and resume.
+
+For callers managing their own storage, check_problem, score_candidate and
+run_in_memory accept objects directly. Backend imports stay inside operations.
 """
 
 from __future__ import annotations
@@ -47,7 +50,21 @@ from hallucination_lab.config import (
     validate_request_version,
 )
 from hallucination_lab.contracts import (
+    ACCELERATED_COMPUTE_BACKENDS,
     AF3AdapterProtocol,
+    ExecutionMode,
+    PrecisionTier,
+    CUDA_IMPLEMENTATIONS,
+    LEGACY_DEFAULT_CUDA_GRAD_PRECISION,
+    VALID_CUDA_GRAD_PRECISIONS,
+    VALID_EXECUTION_MODES,
+    VALID_IMPLEMENTATIONS,
+    VALID_PRECISION_TIERS,
+    configure_deterministic_xla_flags,
+    default_implementation_for_tier,
+    legacy_default_implementation_for_tier,
+    tier_for_implementation,
+    resolve_execution_plan,
     BackwardProtocol,
     CandidateEval,
     ChainId,
@@ -89,6 +106,8 @@ from hallucination_lab.contracts import (
     ValidatedCandidateInput,
     VarId,
     build_af3_effective_kernel_policy_from_precision,
+    build_execution_backend_preview,
+    find_fast_cuda_config_incompatibility,
     canonical_typed_json_equal,
     extract_msa_selection_digests,
     find_af3_precision_policy_violation,
@@ -139,9 +158,8 @@ def build_candidate_from_var_seqs(
 ) -> DiscreteCandidate:
     """Materialize a verified ``DiscreteCandidate`` from explicit editable ``var_seqs``.
 
-    Preserves all fixed protein residues and ligand digests verbatim from
-    ``prepared``; supports ``var_seqs == {}`` when ``design_space.vars == {}``
-    (zero-variable standalone scoring per M1-core-contracts §1).
+    Keep the prepared fixed residues and ligand digests. For a standalone
+    score with no editable residues, pass an empty ``var_seqs`` mapping.
     """
     from hallucination_lab.core.multistate import resolve_state_binding_indices
     import numpy as np
@@ -286,7 +304,7 @@ def _new_request_id(prefix: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Public M3 API Result Containers
+# In-memory result types
 # ---------------------------------------------------------------------------
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -315,7 +333,7 @@ class ScoreCandidateResult:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class InMemoryRunResult:
-    """In-memory M3 optimization result returned by ``run_in_memory``."""
+    """In-memory optimization result returned by ``run_in_memory``."""
 
     run_id: str
     run_status: RunStatus
@@ -332,7 +350,7 @@ class InMemoryRunResult:
 
 
 # ---------------------------------------------------------------------------
-# Public M3 API Operations: check_problem / score_candidate / run_in_memory
+# In-memory operations
 # ---------------------------------------------------------------------------
 
 def check_problem(
@@ -351,7 +369,7 @@ def check_problem(
     """Read-only pre-flight validation of inputs, config, schedule, losses, and optimizer.
 
     Never executes AF3 forward/backward passes, never writes files, and never
-    modifies existing runs (M1 §3 ``check`` contract).
+    modifies existing runs.
 
     Loss direction semantics: ``LossMetadata.direction`` declares the evaluation
     direction of a loss's returned scalar. ``opt_loss_fn`` strictly requires
@@ -476,7 +494,13 @@ def check_problem(
             )
         )
 
-    from hallucination_lab.core.loss import validate_adapter_msa_sampling  # noqa: PLC0415
+    from hallucination_lab.core.loss import (  # noqa: PLC0415
+        validate_adapter_compute_backend,
+        validate_adapter_cuda_grad_precision,
+        validate_adapter_execution_mode,
+        validate_adapter_implementation,
+        validate_adapter_msa_sampling,
+    )
 
     if adapter is not None:
         target_policy = (
@@ -485,6 +509,27 @@ def check_problem(
             else run_cfg.precision_policy
         )
         validate_adapter_precision_policy(adapter, target_policy, phase="api.check")
+        validate_adapter_compute_backend(
+            adapter,
+            expected_compute_backend=run_cfg.compute_backend,
+            phase="api.check",
+        )
+        validate_adapter_execution_mode(
+            adapter,
+            expected_execution_mode=run_cfg.execution_mode,
+            phase="api.check",
+        )
+        validate_adapter_implementation(
+            adapter,
+            expected_implementation=run_cfg.implementation,
+            phase="api.check",
+        )
+        validate_adapter_cuda_grad_precision(
+            adapter,
+            expected_implementation=run_cfg.implementation,
+            expected_cuda_grad_precision=run_cfg.cuda_grad_precision,
+            phase="api.check",
+        )
     validate_adapter_msa_sampling(
         prepared,
         adapter,
@@ -609,6 +654,7 @@ def score_candidate(
     subsequent payload-only callers (e.g., ``run_in_memory`` or
     ``evaluate_hard_candidate(..., forward_outputs_out=None)``).
     """
+    configure_deterministic_xla_flags()
     from hallucination_lab.core.engine import evaluate_hard_candidate
     from hallucination_lab.core.loss import (
         validate_adapter_precision_policy,
@@ -622,11 +668,38 @@ def score_candidate(
     active_protocol = (
         run_cfg.build_eval_protocol(eval_meta) if eval_protocol is None else eval_protocol
     )
-    from hallucination_lab.core.loss import validate_adapter_msa_sampling  # noqa: PLC0415
+    from hallucination_lab.core.loss import (  # noqa: PLC0415
+        validate_adapter_compute_backend,
+        validate_adapter_cuda_grad_precision,
+        validate_adapter_execution_mode,
+        validate_adapter_implementation,
+        validate_adapter_msa_sampling,
+    )
 
     validate_adapter_precision_policy(
         adapter,
         active_protocol.precision_policy,
+        phase="api.score",
+    )
+    validate_adapter_compute_backend(
+        adapter,
+        expected_compute_backend=run_cfg.compute_backend,
+        phase="api.score",
+    )
+    validate_adapter_execution_mode(
+        adapter,
+        expected_execution_mode=run_cfg.execution_mode,
+        phase="api.score",
+    )
+    validate_adapter_implementation(
+        adapter,
+        expected_implementation=run_cfg.implementation,
+        phase="api.score",
+    )
+    validate_adapter_cuda_grad_precision(
+        adapter,
+        expected_implementation=run_cfg.implementation,
+        expected_cuda_grad_precision=run_cfg.cuda_grad_precision,
         phase="api.score",
     )
     validate_adapter_msa_sampling(
@@ -660,7 +733,9 @@ def score_candidate(
     if feature_strategy is None:
         from hallucination_lab.core.features import FeatureStrategy
 
-        active_features: FeatureStrategyProtocol = FeatureStrategy()
+        active_features: FeatureStrategyProtocol = FeatureStrategy(
+            accelerate_ref_conformers=(getattr(adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS)
+        )
     else:
         active_features = feature_strategy
 
@@ -675,6 +750,13 @@ def score_candidate(
         else bool(return_aux_embeddings)
     )
 
+    from hallucination_lab.runtime import (  # noqa: PLC0415
+        build_execution_summary,
+        snapshot_fast_cuda_execution,
+        summarize_fast_cuda_execution,
+    )
+
+    fast_cuda_start = snapshot_fast_cuda_execution(adapter)
     fwd_outputs: dict[StateId, StateForwardOutput] = {}
     cand_eval = evaluate_hard_candidate(
         prepared=prepared,
@@ -700,6 +782,31 @@ def score_candidate(
         expected_state_ids=prepared.state_statics.keys(),
         phase="api.score",
     )
+    fast_cuda_exec = summarize_fast_cuda_execution(adapter, fast_cuda_start)
+    exec_summary = build_execution_summary(
+        precision_tier=run_cfg.precision_policy.tier,
+        requested_implementation=str(run_cfg.implementation),
+        execution_mode=run_cfg.execution_mode,
+        adapter=adapter,
+        fast_cuda_execution=fast_cuda_exec,
+        requested_cuda_grad_precision=run_cfg.cuda_grad_precision,
+    )
+    score_payload: dict[str, Any] = {
+        "eval_score": cand_eval.eval_score,
+        "eval_terms": dict(cand_eval.eval_terms),
+        "eval_direction": cand_eval.eval_direction,
+        "eval_protocol_digest": cand_eval.eval_protocol_digest,
+        "msa_sampling": run_cfg.msa_sampling,
+        "msa_selection_digests": extract_msa_selection_digests(prepared),
+        "seq_digest": cand_eval.candidate.seq_digest,
+        "topology_digests": dict(cand_eval.topology_digests),
+        "atom_map_digests": dict(cand_eval.atom_map_digests),
+        "identity_digests": dict(cand_eval.identity_digests),
+        "cache_hit": cand_eval.cache_hit,
+        "execution": exec_summary,
+    }
+    if fast_cuda_exec is not None:
+        score_payload["fast_cuda_execution"] = fast_cuda_exec
 
     receipt = Receipt(
         version=SCHEMA_VERSION,
@@ -708,19 +815,7 @@ def score_candidate(
         run_id=None,
         request_status=RequestStatus.DONE,
         run_status=None,
-        payload=MappingProxyType({
-            "eval_score": cand_eval.eval_score,
-            "eval_terms": dict(cand_eval.eval_terms),
-            "eval_direction": cand_eval.eval_direction,
-            "eval_protocol_digest": cand_eval.eval_protocol_digest,
-            "msa_sampling": run_cfg.msa_sampling,
-            "msa_selection_digests": extract_msa_selection_digests(prepared),
-            "seq_digest": cand_eval.candidate.seq_digest,
-            "topology_digests": dict(cand_eval.topology_digests),
-            "atom_map_digests": dict(cand_eval.atom_map_digests),
-            "identity_digests": dict(cand_eval.identity_digests),
-            "cache_hit": cand_eval.cache_hit,
-        }),
+        payload=MappingProxyType(score_payload),
         error=None,
     )
     return ScoreCandidateResult(
@@ -754,11 +849,10 @@ def run_in_memory(
     parent_history: Sequence[CandidateEval] = (),
     run_id: str | None = None,
 ) -> InMemoryRunResult:
-    """Run closed-interval ``0..N`` hallucination optimization in memory (M3 entrypoint).
+    """Run closed-interval ``0..N`` hallucination optimization in memory.
 
-    Reuses ``core.engine.run_loop`` and ``results.ResultTracker`` directly so M4
-    persistent ``run``/``resume`` only swaps ``hooks`` and storage without changing
-    any optimization or ranking logic.
+    Memory and disk runs share core.engine.run_loop and results.ResultTracker.
+    Only the hooks and storage differ.
 
     Loss direction semantics: ``opt_loss_fn`` MUST declare
     ``metadata.direction == "minimize"`` (rejected with ``CONTRACT`` before any
@@ -772,6 +866,7 @@ def run_in_memory(
     contiguous verified ``parent_history`` covering ``commit_seq = 0..k`` (an
     unchecked snapshot ``final_eval``/``best_eval`` is never accepted alone).
     """
+    configure_deterministic_xla_flags()
     from hallucination_lab.core.backward import BackwardEngine
     from hallucination_lab.core.engine import (
         InMemoryHooks,
@@ -810,12 +905,43 @@ def run_in_memory(
                 ),
             )
         )
-    from hallucination_lab.core.loss import validate_adapter_msa_sampling  # noqa: PLC0415
+    from hallucination_lab.core.loss import (  # noqa: PLC0415
+        validate_adapter_compute_backend,
+        validate_adapter_cuda_grad_precision,
+        validate_adapter_execution_mode,
+        validate_adapter_implementation,
+        validate_adapter_msa_sampling,
+    )
 
     validate_adapter_precision_policy(
         adapter,
         run_cfg.precision_policy,
         phase="api.run",
+    )
+    validate_adapter_compute_backend(
+        adapter,
+        expected_compute_backend=run_cfg.compute_backend,
+        phase="api.resume" if initial_loop_state is not None else "api.run",
+        mismatch_code=ErrorCode.INTEGRITY if initial_loop_state is not None else ErrorCode.CONTRACT,
+    )
+    validate_adapter_execution_mode(
+        adapter,
+        expected_execution_mode=run_cfg.execution_mode,
+        phase="api.resume" if initial_loop_state is not None else "api.run",
+        mismatch_code=ErrorCode.INTEGRITY if initial_loop_state is not None else ErrorCode.CONTRACT,
+    )
+    validate_adapter_implementation(
+        adapter,
+        expected_implementation=run_cfg.implementation,
+        phase="api.resume" if initial_loop_state is not None else "api.run",
+        mismatch_code=ErrorCode.INTEGRITY if initial_loop_state is not None else ErrorCode.CONTRACT,
+    )
+    validate_adapter_cuda_grad_precision(
+        adapter,
+        expected_implementation=run_cfg.implementation,
+        expected_cuda_grad_precision=run_cfg.cuda_grad_precision,
+        phase="api.resume" if initial_loop_state is not None else "api.run",
+        mismatch_code=ErrorCode.INTEGRITY if initial_loop_state is not None else ErrorCode.CONTRACT,
     )
     validate_adapter_msa_sampling(
         prepared,
@@ -836,7 +962,9 @@ def run_in_memory(
     if feature_strategy is None:
         from hallucination_lab.core.features import FeatureStrategy, StepAtomMapCache
 
-        active_features: FeatureStrategyProtocol = FeatureStrategy()
+        active_features: FeatureStrategyProtocol = FeatureStrategy(
+            accelerate_ref_conformers=(getattr(adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS)
+        )
         active_atom_cache = StepAtomMapCache() if atom_map_cache is None else atom_map_cache
     else:
         active_features = feature_strategy
@@ -846,6 +974,14 @@ def run_in_memory(
     active_hooks = InMemoryHooks() if hooks is None else hooks
     active_eval_cache = HardEvalDedupCache() if hard_eval_cache is None else hard_eval_cache
     effective_run_id = run_id or _new_request_id("run")
+
+    from hallucination_lab.runtime import (  # noqa: PLC0415
+        build_execution_summary,
+        snapshot_fast_cuda_execution,
+        summarize_fast_cuda_execution,
+    )
+
+    fast_cuda_start = snapshot_fast_cuda_execution(adapter)
 
     engine_result = run_loop(
         prepared=prepared,
@@ -863,7 +999,17 @@ def run_in_memory(
         root_seed=run_cfg.root_seed,
         eval_seed=run_cfg.eval_seed,
         hooks=active_hooks,
-        vjp_mode=run_cfg.vjp_mode,
+        vjp_mode=resolve_execution_plan(
+            precision_tier=run_cfg.precision_policy.tier,
+            execution_mode=run_cfg.execution_mode,
+            implementation=run_cfg.implementation,
+            explicit_compute_backend=run_cfg.compute_backend,
+            explicit_precision_tier=bool(getattr(run_cfg, "_explicit_precision_policy", False)),
+            explicit_implementation=bool(getattr(run_cfg, "_explicit_implementation", False)),
+            cuda_grad_precision=run_cfg.cuda_grad_precision,
+            num_states=len(prepared.state_statics),
+            vjp_mode=run_cfg.vjp_mode,
+        )["effective_vjp_mode"],
         atom_map_cache=active_atom_cache,
         hard_eval_cache=active_eval_cache,
         initial_loop_state=initial_loop_state,
@@ -918,6 +1064,35 @@ def run_in_memory(
     assert final_res.commit_seq == engine_result.final_eval.commit_seq
     assert best_res.commit_seq == engine_result.best_eval.commit_seq
 
+    fast_cuda_exec = summarize_fast_cuda_execution(adapter, fast_cuda_start)
+    exec_summary = build_execution_summary(
+        precision_tier=run_cfg.precision_policy.tier,
+        requested_implementation=str(run_cfg.implementation),
+        execution_mode=run_cfg.execution_mode,
+        adapter=adapter,
+        fast_cuda_execution=fast_cuda_exec,
+        requested_cuda_grad_precision=run_cfg.cuda_grad_precision,
+    )
+    run_payload: dict[str, Any] = {
+        "run_id": effective_run_id,
+        "run_status": engine_result.run_status.value,
+        "final_commit_seq": final_res.commit_seq,
+        "best_commit_seq": best_res.commit_seq,
+        "final_eval_score": final_res.candidate_eval.eval_score,
+        "best_eval_score": best_res.candidate_eval.eval_score,
+        "eval_protocol_digest": active_protocol.eval_protocol_digest,
+        "config_digest": resolved_cfg.config_digest,
+        "msa_sampling": run_cfg.msa_sampling,
+        "msa_selection_digests": extract_msa_selection_digests(prepared),
+        "num_commits": len(engine_result.commit_history),
+        "num_opt_steps": len(engine_result.opt_history),
+        "stop_reason": engine_result.stop_reason,
+        "elapsed_seconds": engine_result.elapsed_seconds,
+        "execution": exec_summary,
+    }
+    if fast_cuda_exec is not None:
+        run_payload["fast_cuda_execution"] = fast_cuda_exec
+
     receipt = Receipt(
         version=SCHEMA_VERSION,
         operation="run" if initial_loop_state is None else "resume",
@@ -925,22 +1100,7 @@ def run_in_memory(
         run_id=effective_run_id,
         request_status=RequestStatus.DONE,
         run_status=engine_result.run_status,
-        payload=MappingProxyType({
-            "run_id": effective_run_id,
-            "run_status": engine_result.run_status.value,
-            "final_commit_seq": final_res.commit_seq,
-            "best_commit_seq": best_res.commit_seq,
-            "final_eval_score": final_res.candidate_eval.eval_score,
-            "best_eval_score": best_res.candidate_eval.eval_score,
-            "eval_protocol_digest": active_protocol.eval_protocol_digest,
-            "config_digest": resolved_cfg.config_digest,
-            "msa_sampling": run_cfg.msa_sampling,
-            "msa_selection_digests": extract_msa_selection_digests(prepared),
-            "num_commits": len(engine_result.commit_history),
-            "num_opt_steps": len(engine_result.opt_history),
-            "stop_reason": engine_result.stop_reason,
-            "elapsed_seconds": engine_result.elapsed_seconds,
-        }),
+        payload=MappingProxyType(run_payload),
         error=None,
     )
     return InMemoryRunResult(
@@ -960,20 +1120,39 @@ def run_in_memory(
 
 
 # ===========================================================================
-# M4 Public Unified Request/Receipt API (check/score/run/status/checkpoint/
-# resume/stop/export/execute)
+# Public request validation
 # ===========================================================================
 
-_M4_TARGET_OPS = frozenset({"run", "score", "resume", "status", "checkpoint", "stop", "export"})
+_CHECK_TARGETS = frozenset({"run", "score", "resume", "status", "checkpoint", "stop", "export", "batch"})
 
 _ALLOWED_INPUT_KEYS: Mapping[str, frozenset[str]] = MappingProxyType({
-    "run": frozenset({"output_dir", "config_path", "base_dir", "loss_impl", "eval_loss_impl", "optimizer_impl"}),
-    "score": frozenset({"config_path", "candidate", "candidate_path", "base_dir", "loss_impl", "eval_loss_impl"}),
+    "run": frozenset({"output_dir", "config_path", "base_dir", "precision_tier", "implementation", "execution_mode", "cuda_grad_precision", "loss_impl", "eval_loss_impl", "optimizer_impl"}),
+    "score": frozenset({"config_path", "candidate", "candidate_path", "base_dir", "precision_tier", "implementation", "execution_mode", "cuda_grad_precision", "loss_impl", "eval_loss_impl"}),
     "resume": frozenset({"output_dir", "snapshot_ref", "run_dir", "snapshot_id", "loss_impl", "eval_loss_impl", "optimizer_impl"}),
     "status": frozenset({"run_dir"}),
     "checkpoint": frozenset({"run_dir"}),
     "stop": frozenset({"run_dir"}),
     "export": frozenset({"run_dir", "output_dir", "format"}),
+    "batch": frozenset({
+        "output_dir",
+        "batch_config_path",
+        "config_path",
+        "base_dir",
+        "seeds",
+        "resume_mode",
+        "continue_on_error",
+        "retry_failed",
+        "precision_tier",
+        "implementation",
+        "execution_mode",
+        "cuda_grad_precision",
+        "loss_impl",
+        "eval_loss_impl",
+        "optimizer_impl",
+        "loss_bindings",
+        "eval_loss_bindings",
+        "optimizer_bindings",
+    }),
 })
 
 _BUILTIN_OPTIMIZER_LOCATORS: Mapping[str, str] = MappingProxyType({
@@ -1113,7 +1292,7 @@ def _check_extension_declarations_usage(
             f"extensions must be ExtensionBindings or None, got {type(extensions).__name__}.",
         ))
 
-    if target_op in ("run", "resume"):
+    if target_op in ("run", "resume", "batch"):
         role_pairs: tuple[tuple[str, str], ...] = (
             ("eval_loss", "eval_loss_impl"),
             ("opt_loss", "loss_impl"),
@@ -1168,13 +1347,88 @@ def _make_usage_diag(field: str, message: str, *, phase: str = "usage") -> Diagn
     )
 
 
+def _merge_request_tier_and_mode_overrides(
+    inputs: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Merge validated ``inputs.precision_tier`` / ``inputs.implementation`` / ``inputs.execution_mode`` / ``inputs.cuda_grad_precision`` into overrides."""
+    pt = inputs.get("precision_tier")
+    impl = inputs.get("implementation")
+    em = inputs.get("execution_mode")
+    cgp = inputs.get("cuda_grad_precision")
+    if pt is None and impl is None and em is None and cgp is None:
+        return dict(overrides) if len(overrides) > 0 else None
+    merged: dict[str, Any] = _thaw_api(overrides) if len(overrides) > 0 else {}
+    if pt is not None:
+        p_sec = dict(merged.get("precision", {})) if isinstance(merged.get("precision"), Mapping) else {}
+        p_sec["tier"] = pt
+        merged["precision"] = p_sec
+    if impl is not None or em is not None or cgp is not None:
+        m_sec = dict(merged.get("model", {})) if isinstance(merged.get("model"), Mapping) else {}
+        if impl is not None:
+            m_sec["implementation"] = impl
+        if em is not None:
+            m_sec["execution_mode"] = em
+        if cgp is not None:
+            m_sec["cuda_grad_precision"] = cgp
+        merged["model"] = m_sec
+    return merged
+
+
+def _resolve_run_request(
+    request: Request,
+    inputs: Mapping[str, Any],
+    config: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+    adapter: AF3AdapterProtocol | None,
+    *,
+    phase: str,
+) -> ResolvedConfig:
+    """Use identical config precedence and read checks for check --operation run and run."""
+    eff_overrides = _merge_request_tier_and_mode_overrides(inputs, overrides)
+    resolved = resolve_config(
+        config_path=inputs.get("config_path"),
+        config=config if inputs.get("config_path") is None else None,
+        overrides=eff_overrides,
+        base_dir=inputs.get("base_dir"),
+        operation="run",
+        request_version=request.version,
+        _pre_merged_read_hook=_make_pre_merged_read_hook(check_weights_path=adapter is None),
+        _extra_merged_check_hook=_make_extra_merged_check_hook(require_default_af3=adapter is None),
+    )
+    # Report missing inputs before precision errors, without loading weights.
+    if adapter is None:
+        _load_or_validate_adapter(
+            resolved_config=resolved,
+            adapter=None,
+            load_weights=False,
+            phase=phase,
+            precheck_problem_reads=True,
+        )
+    return resolved
+
+
+def _notify_prepared_shape(
+    callback: Callable[[int, int], None] | None,
+    prepared: PreparedProblem,
+    resolved: ResolvedConfig,
+) -> None:
+    """A batch can release unused scratch space once the real token buckets are known."""
+    if callback is None:
+        return
+    from hallucination_lab._batch import extract_schedule_max_recycles
+
+    max_tokens = max((int(state.token_bucket) for state in prepared.state_statics.values()), default=0)
+    callback(max_tokens, extract_schedule_max_recycles(resolved.effective))
+
+
 def _validate_request_version(request: Request) -> None:
-    """Validate Request.version == SCHEMA_VERSION via shared config helper (M1 §5 Stage 3)."""
+    """Validate Request.version == SCHEMA_VERSION via shared config helper."""
     validate_request_version(request.version, field="version", phase="config.version")
 
 
 def _precheck_declared_top_level_reads(target_op: str, inputs: Mapping[str, Any]) -> None:
-    """Validate all declared top-level source input paths in lexicographic field-path order (M1 §5 Stage 2 READ)."""
+    """Validate all declared top-level source input paths in lexicographic field-path order."""
     checks: list[tuple[str, Any, bool, bool, str]] = []
     if target_op == "run":
         if inputs.get("config_path") is not None:
@@ -1192,6 +1446,11 @@ def _precheck_declared_top_level_reads(target_op: str, inputs: Mapping[str, Any]
             checks.append(("inputs.snapshot_ref", inputs["snapshot_ref"], False, True, "read.snapshot"))
         elif inputs.get("run_dir") is not None:
             checks.append(("inputs.run_dir", inputs["run_dir"], True, False, "read.run_dir"))
+    elif target_op == "batch":
+        if inputs.get("batch_config_path") is not None:
+            checks.append(("inputs.batch_config_path", inputs["batch_config_path"], False, False, "read.batch_config"))
+        if inputs.get("config_path") is not None:
+            checks.append(("inputs.config_path", inputs["config_path"], False, False, "read.config"))
 
     for field_path, raw_path, expect_dir, allow_dir_or_file, phase in sorted(checks, key=lambda item: item[0]):
         check_path_readable(
@@ -1215,7 +1474,7 @@ def _collect_operation_input_usage_errors(
     overrides_is_mapping: bool = True,
     check_extensions_type: bool = True,
 ) -> list[tuple[str, Diagnostic]]:
-    """Collect all Stage 1 USAGE errors as ``(sort_key, Diagnostic)`` without raising (M1 §3, §5)."""
+    """Collect all Stage 1 USAGE errors as ``(sort_key, Diagnostic)`` without raising."""
     # Unknown string keys sort by internal ``inputs.<k>`` while exposing safe display field ``inputs``.
     keyed_errs: list[tuple[str, Diagnostic]] = []
     errs: list[tuple[str, str]] = []
@@ -1239,19 +1498,91 @@ def _collect_operation_input_usage_errors(
             _make_usage_diag("inputs", f"Unsupported input field for operation {target_op!r}."),
         ))
 
-    allows_cfg = target_op in ("run", "score")
+    allows_cfg = target_op in ("run", "score", "batch")
     if not allows_cfg:
         if config_is_mapping and len(config) > 0:
             errs.append(("config", f"Field 'config' is not applicable to operation {target_op!r} and must be omitted."))
         if overrides_is_mapping and len(overrides) > 0:
             errs.append(("overrides", f"Field 'overrides' is not applicable to operation {target_op!r} and must be omitted."))
 
+    if allows_cfg:
+        raw_pt = inputs.get("precision_tier")
+        if raw_pt is not None:
+            if not isinstance(raw_pt, str) or raw_pt not in VALID_PRECISION_TIERS:
+                errs.append((
+                    "inputs.precision_tier",
+                    f"inputs.precision_tier must be one of {sorted(VALID_PRECISION_TIERS)}.",
+                ))
+            elif overrides_is_mapping and "precision" in overrides:
+                ov_p = overrides.get("precision")
+                if not isinstance(ov_p, Mapping) or "tier" in ov_p:
+                    errs.append((
+                        "inputs.precision_tier",
+                        "Conflicting precision tier specification: provide either inputs.precision_tier (--precision) or overrides precision.tier, not both.",
+                    ))
+        raw_impl = inputs.get("implementation")
+        if raw_impl is not None:
+            if not isinstance(raw_impl, str) or raw_impl not in VALID_IMPLEMENTATIONS:
+                errs.append((
+                    "inputs.implementation",
+                    f"inputs.implementation must be one of {sorted(VALID_IMPLEMENTATIONS)}.",
+                ))
+            else:
+                if overrides_is_mapping and "model" in overrides:
+                    ov_m = overrides.get("model")
+                    if not isinstance(ov_m, Mapping) or "implementation" in ov_m:
+                        errs.append((
+                            "inputs.implementation",
+                            "Conflicting implementation specification: provide either inputs.implementation (--implementation) or overrides model.implementation, not both.",
+                        ))
+                if isinstance(raw_pt, str) and raw_pt in VALID_PRECISION_TIERS:
+                    if tier_for_implementation(raw_impl) != raw_pt:
+                        errs.append((
+                            "inputs.implementation",
+                            f"Conflicting inputs.precision_tier={raw_pt!r} and inputs.implementation={raw_impl!r}.",
+                        ))
+                elif overrides_is_mapping and isinstance(overrides.get("precision"), Mapping):
+                    ov_tier = overrides["precision"].get("tier")
+                    if isinstance(ov_tier, str) and ov_tier in VALID_PRECISION_TIERS and tier_for_implementation(raw_impl) != ov_tier:
+                        errs.append((
+                            "inputs.implementation",
+                            f"Conflicting overrides precision.tier={ov_tier!r} and inputs.implementation={raw_impl!r}.",
+                        ))
+        raw_em = inputs.get("execution_mode")
+        if raw_em is not None:
+            if not isinstance(raw_em, str) or raw_em not in VALID_EXECUTION_MODES:
+                errs.append((
+                    "inputs.execution_mode",
+                    f"inputs.execution_mode must be one of {sorted(VALID_EXECUTION_MODES)}.",
+                ))
+            elif overrides_is_mapping and "model" in overrides:
+                ov_m = overrides.get("model")
+                if not isinstance(ov_m, Mapping) or "execution_mode" in ov_m:
+                    errs.append((
+                        "inputs.execution_mode",
+                        "Conflicting execution mode specification: provide either inputs.execution_mode (--execution-mode) or overrides model.execution_mode, not both.",
+                    ))
+        raw_cgp = inputs.get("cuda_grad_precision")
+        if raw_cgp is not None:
+            if not isinstance(raw_cgp, str) or raw_cgp not in VALID_CUDA_GRAD_PRECISIONS:
+                errs.append((
+                    "inputs.cuda_grad_precision",
+                    f"inputs.cuda_grad_precision must be one of {sorted(VALID_CUDA_GRAD_PRECISIONS)}.",
+                ))
+            elif overrides_is_mapping and "model" in overrides:
+                ov_m = overrides.get("model")
+                if not isinstance(ov_m, Mapping) or "cuda_grad_precision" in ov_m:
+                    errs.append((
+                        "inputs.cuda_grad_precision",
+                        "Conflicting CUDA grad precision specification: provide either inputs.cuda_grad_precision (--cuda-grad-precision) or overrides model.cuda_grad_precision, not both.",
+                    ))
+
     if target_op in ("status", "checkpoint", "stop"):
         _check_path_arg_usage(inputs.get("run_dir"), "inputs.run_dir", errs)
     elif target_op == "export":
         _check_path_arg_usage(inputs.get("output_dir"), "inputs.output_dir", errs, allow_none=is_check)
         _check_path_arg_usage(inputs.get("run_dir"), "inputs.run_dir", errs)
-        # Note: invalid format value is deliberately rejected in CONFIG stage (after READ) per M1 §5.
+        # Note: invalid format value is deliberately rejected in CONFIG stage (after READ).
     elif target_op == "run":
         if "base_dir" in inputs and inputs["base_dir"] is not None:
             _check_path_arg_usage(inputs["base_dir"], "inputs.base_dir", errs)
@@ -1317,6 +1648,59 @@ def _collect_operation_input_usage_errors(
                         "inputs.snapshot_id",
                         "inputs.snapshot_id contains characters not representable as a filesystem path.",
                     ))
+    elif target_op == "batch":
+        if "base_dir" in inputs and inputs["base_dir"] is not None:
+            _check_path_arg_usage(inputs["base_dir"], "inputs.base_dir", errs)
+        if "batch_config_path" in inputs and inputs["batch_config_path"] is not None:
+            _check_path_arg_usage(inputs["batch_config_path"], "inputs.batch_config_path", errs)
+        if "config_path" in inputs and inputs["config_path"] is not None:
+            _check_path_arg_usage(inputs["config_path"], "inputs.config_path", errs)
+        _check_path_arg_usage(inputs.get("output_dir"), "inputs.output_dir", errs, allow_none=is_check)
+        has_bpath = inputs.get("batch_config_path") is not None
+        has_cpath = inputs.get("config_path") is not None
+        has_seeds = inputs.get("seeds") is not None
+        has_cmap = config_is_mapping and len(config) > 0
+        raw_rm = inputs.get("resume_mode")
+        if raw_rm is not None:
+            if not isinstance(raw_rm, str) or raw_rm not in ("fresh", "auto", "skip_completed"):
+                errs.append(("inputs.resume_mode", "inputs.resume_mode must be one of ['auto', 'fresh', 'skip_completed']."))
+        for bflag in ("continue_on_error", "retry_failed"):
+            bv = inputs.get(bflag)
+            if bv is not None and not isinstance(bv, bool):
+                if not (isinstance(bv, str) and bv.strip().lower() in ("true", "false", "1", "0", "yes", "no")):
+                    errs.append((f"inputs.{bflag}", f"inputs.{bflag} must be a boolean ('true' or 'false')."))
+        if has_bpath and has_cpath:
+            errs.append(("inputs.batch_config_path", "Provide either inputs.batch_config_path or inputs.config_path, not both."))
+        if has_bpath and has_cmap:
+            errs.append(("config", "Provide either inputs.batch_config_path or Request.config, not both."))
+        if has_cpath and has_cmap:
+            errs.append(("config", "Provide at most one base configuration source (config_path or config, not both)."))
+        if has_bpath and has_seeds:
+            errs.append(("inputs.seeds", "inputs.seeds cannot be combined with inputs.batch_config_path."))
+        if has_cpath and not has_seeds:
+            errs.append(("inputs.seeds", "Using inputs.config_path with operation 'batch' requires inputs.seeds."))
+        if has_seeds:
+            from hallucination_lab._batch import parse_seeds_arg  # noqa: PLC0415
+
+            try:
+                parse_seeds_arg(inputs["seeds"], field="inputs.seeds")
+            except HallucinationLabError as exc:
+                errs.append((exc.diagnostic.field or "inputs.seeds", exc.diagnostic.message))
+        for bm_key in ("loss_bindings", "eval_loss_bindings", "optimizer_bindings"):
+            if inputs.get(bm_key) is not None:
+                from hallucination_lab._batch import _normalize_cli_binding_map  # noqa: PLC0415
+
+                try:
+                    _normalize_cli_binding_map(inputs[bm_key], f"inputs.{bm_key}")
+                except HallucinationLabError as exc:
+                    errs.append((exc.diagnostic.field or f"inputs.{bm_key}", exc.diagnostic.message))
+        is_resume_only = raw_rm in ("auto", "skip_completed") and not (has_bpath or has_cpath or has_cmap or has_seeds)
+        if not is_resume_only and not has_bpath and not (has_cmap and ("tasks" in config or has_seeds)) and not (has_cpath and has_seeds):
+            errs.append((
+                "inputs",
+                "Operation 'batch' requires inputs.batch_config_path, Request.config with 'tasks', "
+                "(inputs.config_path / Request.config) + inputs.seeds, or existing batch output_dir with resume_mode='auto'|'skip_completed'.",
+            ))
 
     _check_extension_declarations_usage(
         target_op,
@@ -1340,8 +1724,7 @@ def collect_request_usage_errors(
 ) -> list[tuple[str, Diagnostic]]:
     """Return all Stage 1 USAGE errors as sorted ``(sort_key, safe_diagnostic)`` without raising.
 
-    Single source of truth shared across all 8 public operations, ``execute()``, and ``cli.py``
-    (M1 §5). Collects every independently inspectable envelope and input error in one pass without
+    Shared by execute and the CLI. Collects independent input errors without
     early-returning on unrelated container errors, never fabricates dependent errors for
     uninspectable containers (non-Request, non-Mapping inputs, invalid/mismatched operation,
     invalid check target_operation), never inspects/echoes keys or values inside ``request.config``
@@ -1395,14 +1778,14 @@ def collect_request_usage_errors(
         if inputs_is_mapping:
             if op == "check":
                 target_op = request.inputs.get("target_operation")
-                if not isinstance(target_op, str) or target_op not in _M4_TARGET_OPS:
+                if not isinstance(target_op, str) or target_op not in _CHECK_TARGETS:
                     if any(not isinstance(k, str) for k in request.inputs.keys()):
                         errs.append(("inputs", _make_usage_diag("inputs", "Request.inputs keys must be strings.")))
                     errs.append((
                         "inputs.target_operation",
                         _make_usage_diag(
                             "inputs.target_operation",
-                            f"check requires inputs.target_operation in {sorted(_M4_TARGET_OPS)}.",
+                            f"check requires inputs.target_operation in {sorted(_CHECK_TARGETS)}.",
                         ),
                     ))
                 else:
@@ -1433,7 +1816,7 @@ def collect_request_usage_errors(
                         check_extensions_type=False,
                     )
                 )
-        elif op not in ("run", "score", "check"):
+        elif op not in ("run", "score", "check", "batch"):
             if config_is_mapping and len(request.config) > 0:
                 errs.append((
                     "config",
@@ -1464,7 +1847,7 @@ def _validate_request_stage1(
     expected_operation: str | None = None,
     extensions: ExtensionBindings | None = None,
 ) -> tuple[str, Mapping[str, Any], Mapping[str, Any], Mapping[str, Any]]:
-    """Enforce unified Stage 1 USAGE validation (M1 §5) via ``collect_request_usage_errors``."""
+    """Enforce unified Stage 1 USAGE validation via ``collect_request_usage_errors``."""
     errs = collect_request_usage_errors(
         request,
         extensions=extensions,
@@ -1542,7 +1925,7 @@ def _wrap_receipt_error(
 
 
 # ---------------------------------------------------------------------------
-# Explicit Local Extension Resolution & Strict Verification (M1 §6)
+# Explicit Local Extension Resolution & Strict Verification
 # ---------------------------------------------------------------------------
 
 def _merge_extension_provider(
@@ -1683,7 +2066,7 @@ def _specs_match_independent_origin(
 
 
 def _is_module_cross_process_locatable(module_name: str, mod: Any) -> bool:
-    """Return True iff ``module_name`` resolves independently along local lookup paths (M1 §6)."""
+    """Return True iff ``module_name`` resolves independently along local lookup paths."""
     if not isinstance(module_name, str) or not module_name:
         return False
     if module_name == "__main__" or module_name.startswith("__main__."):
@@ -2106,7 +2489,7 @@ def _resolve_extensions(
     bool,
     tuple[str, ...],
 ]:
-    """Resolve and strictly verify opt_loss, eval_loss, and optimizer (M1 §5–§6)."""
+    """Resolve and strictly verify opt_loss, eval_loss, and optimizer."""
     # 0. Collect Stage 1 USAGE provider/syntax/conflict errors across all roles in lexical order (direct callers).
     usage_errs: list[tuple[str, Diagnostic]] = []
     valid_bindings: ExtensionBindings | None = bindings if isinstance(bindings, ExtensionBindings) else None
@@ -2761,7 +3144,7 @@ def _precheck_problem_external_reads(
     *,
     blocked_paths: tuple[str, ...] = (),
 ) -> None:
-    """Precheck determinable problem-level external file paths in lexicographic field-path order (M1 §5 READ)."""
+    """Precheck determinable problem-level external file paths in lexicographic field-path order."""
     for field_path, raw_p in _collect_problem_external_read_paths(effective_cfg):
         if blocked_paths and _path_is_blocked_by_structure_error(field_path, blocked_paths):
             continue
@@ -2769,7 +3152,7 @@ def _precheck_problem_external_reads(
 
 
 def _make_pre_merged_read_hook(*, check_weights_path: bool) -> Callable[..., None]:
-    """Build a pure-stdlib READ hook run after path parsing/merge and before unrelated CONFIG checks (M1 §5)."""
+    """Build a pure-stdlib READ hook run after path parsing/merge and before unrelated CONFIG checks."""
 
     def _hook(
         effective_cfg: Mapping[str, Any],
@@ -2861,7 +3244,7 @@ def _build_problem_input_spec(
         prob_cfg = _thaw_api(effective_cfg["problem"])
         run_cfg = effective_cfg["run"]
 
-        # Precheck all declared problem-level external file paths in lexicographic field-path order (M1 §5 READ)
+        # Precheck all declared problem-level external file paths in lexicographic field-path order (READ)
         _precheck_problem_external_reads(effective_cfg)
 
         # Resolve any external files NOW (strict READ classification before CONTRACT/DESTINATION)
@@ -3664,6 +4047,28 @@ def _validate_default_af3_precision_policy(
         raise _config_err(field, message, phase=phase)
 
 
+def _resolve_model_impl_and_cgp(
+    resolved_config: ResolvedConfig,
+    *,
+    from_saved_snapshot: bool = False,
+) -> tuple[str, str | None]:
+    """Resolve (implementation, cuda_grad_precision) preserving legacy saved snapshot semantics."""
+    model_cfg = resolved_config.effective["model"]
+    fallback_impl = (
+        legacy_default_implementation_for_tier(resolved_config.precision_policy.tier)
+        if from_saved_snapshot
+        else default_implementation_for_tier(resolved_config.precision_policy.tier)
+    )
+    impl = str(model_cfg.get("implementation") or fallback_impl)
+    if impl not in CUDA_IMPLEMENTATIONS:
+        return impl, None
+    raw_cgp = model_cfg.get("cuda_grad_precision")
+    if raw_cgp is None and from_saved_snapshot:
+        # Older snapshots omitted or nulled cuda_grad_precision to mean BF16.
+        return impl, LEGACY_DEFAULT_CUDA_GRAD_PRECISION
+    return impl, (None if raw_cgp is None else str(raw_cgp))
+
+
 def _load_or_validate_adapter(
     *,
     resolved_config: ResolvedConfig,
@@ -3672,13 +4077,23 @@ def _load_or_validate_adapter(
     phase: str = "precision",
     check_msa_sampling_match: bool = True,
     precheck_problem_reads: bool = False,
+    from_saved_snapshot: bool = False,
 ) -> AF3AdapterProtocol | None:
     """Validate injected adapter PrecisionPolicy/MSA strategy (CONTRACT) or default AF3 READ (weights/problem) -> CONFIG (weights/precision) & load."""
     model_cfg = resolved_config.effective["model"]
     cfg_msa_sampling = str(model_cfg.get("msa_sampling", "af3"))
     cfg_num_msa = int(model_cfg["num_msa"])
+    cfg_compute_backend = str(model_cfg.get("compute_backend", "native"))
+    cfg_execution_mode = str(model_cfg.get("execution_mode", "auto"))
+    cfg_implementation, cfg_cuda_grad_precision = _resolve_model_impl_and_cgp(
+        resolved_config, from_saved_snapshot=from_saved_snapshot
+    )
     if adapter is not None:
         from hallucination_lab.core.loss import (  # noqa: PLC0415
+            validate_adapter_compute_backend,
+            validate_adapter_cuda_grad_precision,
+            validate_adapter_execution_mode,
+            validate_adapter_implementation,
             validate_adapter_msa_config,
             validate_adapter_precision_policy,
         )
@@ -3695,9 +4110,34 @@ def _load_or_validate_adapter(
             phase=phase,
             check_match=check_msa_sampling_match,
         )
+        validate_adapter_compute_backend(
+            adapter,
+            expected_compute_backend=cfg_compute_backend,  # type: ignore[arg-type]
+            phase=phase,
+            check_match=check_msa_sampling_match,
+        )
+        validate_adapter_execution_mode(
+            adapter,
+            expected_execution_mode=cfg_execution_mode,  # type: ignore[arg-type]
+            phase=phase,
+            check_match=check_msa_sampling_match,
+        )
+        validate_adapter_implementation(
+            adapter,
+            expected_implementation=cfg_implementation,  # type: ignore[arg-type]
+            phase=phase,
+            check_match=check_msa_sampling_match,
+        )
+        validate_adapter_cuda_grad_precision(
+            adapter,
+            expected_implementation=cfg_implementation,  # type: ignore[arg-type]
+            expected_cuda_grad_precision=cfg_cuda_grad_precision,
+            phase=phase,
+            check_match=check_msa_sampling_match,
+        )
         return adapter
     wpath = model_cfg.get("weights_path")
-    # Strict M1 §5 ordering: READ (model.weights_path < problem.*) before CONFIG (model.weights_path None < precision.*)
+    # Error order: READ (model.weights_path < problem.*) before CONFIG (model.weights_path None < precision.*)
     if wpath is not None:
         check_path_readable(wpath, field="model.weights_path", allow_dir_or_file=True, phase="read.weights")
     if precheck_problem_reads:
@@ -3714,8 +4154,20 @@ def _load_or_validate_adapter(
     )
     if not load_weights:
         return None
+    configure_deterministic_xla_flags()
     from hallucination_lab.core.af3_adapter import AF3Adapter  # noqa: PLC0415
 
+    fast_cuda_disable_reason: str | None = None
+    if cfg_implementation in CUDA_IMPLEMENTATIONS and cfg_compute_backend == "pr2_m2":
+
+        fast_cuda_disable_reason = find_fast_cuda_config_incompatibility(resolved_config.effective)
+
+    cfg_explicit_tier = (
+        resolved_config.sources.get("precision.tier", "default") in ("config", "override")
+    )
+    cfg_explicit_impl = (
+        resolved_config.sources.get("model.implementation", "default") in ("config", "override")
+    )
     return AF3Adapter.from_weights(
         wpath,
         resolved_config.precision_policy,
@@ -3724,6 +4176,13 @@ def _load_or_validate_adapter(
         msa_sampling=cfg_msa_sampling,  # type: ignore[arg-type]
         remat_pairformer=bool(model_cfg["remat_pairformer"]),
         remat_recycle=bool(model_cfg["remat_recycle"]),
+        compute_backend=cfg_compute_backend,  # type: ignore[arg-type]
+        execution_mode=cfg_execution_mode,  # type: ignore[arg-type]
+        implementation=cfg_implementation,  # type: ignore[arg-type]
+        cuda_grad_precision=cfg_cuda_grad_precision,
+        fast_cuda_disable_reason=fast_cuda_disable_reason,
+        _explicit_precision_tier=cfg_explicit_tier,
+        _explicit_implementation=cfg_explicit_impl,
     )
 
 
@@ -3743,7 +4202,7 @@ def _decode_and_parse_candidate_file(
             "Candidate file is not valid UTF-8.",
             phase="config.decode",
         ) from exc
-    # Ensure config_path UTF-8 decode errors also precede candidate_path syntax errors (M1 §5 decode > syntax)
+    # Ensure config_path UTF-8 decode errors also precede candidate_path syntax errors
     if config_path is not None:
         cfg_bytes = read_bytes_strict(Path(os.fspath(config_path)), field="inputs.config_path", phase="read.config")
         try:
@@ -3908,6 +4367,7 @@ def _precision_x64_context(policy: PrecisionPolicy) -> Iterator[None]:
     if not _policy_requires_x64(policy):
         yield
         return
+    configure_deterministic_xla_flags()
     import jax  # noqa: PLC0415
 
     with jax.enable_x64(True):
@@ -3982,7 +4442,7 @@ def _validate_score_inputs_and_contracts(
 ]:
     """Shared read-only validation pipeline for both ``check(score)`` and ``score()``.
 
-    Executes zero forward passes and enforces identical M1 §5 error ordering:
+    Executes zero forward passes and enforces identical error ordering:
     READ (candidate_path/config_path) -> CONFIG (decode -> syntax -> version -> container/path structure) ->
     READ (determinable default weights & problem external files) -> CONFIG (base -> overrides -> merged & candidate structure) ->
     CONTRACT (problem -> candidate bind -> extensions) -> EvalProtocol.
@@ -3998,11 +4458,12 @@ def _validate_score_inputs_and_contracts(
         )
 
     parsed_candidate_box: list[ValidatedCandidateInput | None] = [None]
+    eff_overrides = _merge_request_tier_and_mode_overrides(inputs, overrides)
     try:
         resolved = resolve_config(
             config_path=inputs.get("config_path"),
             config=config if inputs.get("config_path") is None else None,
-            overrides=overrides if len(overrides) > 0 else None,
+            overrides=eff_overrides,
             base_dir=inputs.get("base_dir"),
             operation="score",
             request_version=request_version,
@@ -4235,13 +4696,15 @@ def _check_export_readonly(
 
 
 # ---------------------------------------------------------------------------
-# Eight Top-Level Operations + Unified execute()
+# Public operations and request dispatch
 # ---------------------------------------------------------------------------
 
 def check(
     request: Request,
     *,
     extensions: ExtensionBindings | None = None,
+    task_extensions: Mapping[str, ExtensionBindings] | None = None,
+    named_extensions: Mapping[str, ExtensionBindings] | None = None,
     adapter: AF3AdapterProtocol | None = None,
 ) -> Receipt:
     """Strictly read-only preflight check for any target operation (creates zero files/dirs)."""
@@ -4254,8 +4717,34 @@ def check(
         )
         target_op = inputs["target_operation"]
         _precheck_declared_top_level_reads(target_op, inputs)
-        if target_op not in ("run", "score"):
+        if target_op not in ("run", "score", "batch"):
             _validate_request_version(request)
+
+        if target_op == "batch":
+            from hallucination_lab._batch import check_batch_request  # noqa: PLC0415
+
+            b_preview = check_batch_request(
+                inputs=inputs,
+                config=config,
+                overrides=overrides,
+                request_version=request.version,
+                extensions=extensions,
+                task_extensions=task_extensions,
+                named_extensions=named_extensions,
+            )
+            return Receipt(
+                version=SCHEMA_VERSION,
+                operation="check",
+                request_id=req_id,
+                run_id=None,
+                request_status=RequestStatus.DONE,
+                run_status=None,
+                payload=freeze_json_value({
+                    "target_operation": "batch",
+                    "batch_preview": b_preview,
+                }),
+                error=None,
+            )
 
         if target_op in ("run", "score"):
             sched_summary: dict[str, Any] | None = None
@@ -4278,25 +4767,7 @@ def check(
                 if inputs.get("config_path") is not None:
                     check_path_readable(inputs["config_path"], field="inputs.config_path", phase="read.config")
 
-                resolved = resolve_config(
-                    config_path=inputs.get("config_path"),
-                    config=config if inputs.get("config_path") is None else None,
-                    overrides=overrides if len(overrides) > 0 else None,
-                    base_dir=inputs.get("base_dir"),
-                    operation="run",
-                    request_version=request.version,
-                    _pre_merged_read_hook=_make_pre_merged_read_hook(check_weights_path=adapter is None),
-                    _extra_merged_check_hook=_make_extra_merged_check_hook(require_default_af3=adapter is None),
-                )
-                # Check weights & problem external READ paths before default AF3 precision CONFIG without loading weights/JAX
-                if adapter is None:
-                    _load_or_validate_adapter(
-                        resolved_config=resolved,
-                        adapter=None,
-                        load_weights=False,
-                        phase="api.check",
-                        precheck_problem_reads=True,
-                    )
+                resolved = _resolve_run_request(request, inputs, config, overrides, adapter, phase="api.check")
 
                 with _precision_x64_context(resolved.precision_policy):
                     # Build & validate problem (also reads external MSA/template/user_ccd/reference files at READ)
@@ -4360,6 +4831,7 @@ def check(
                     "msa_sampling": str(resolved.effective["model"].get("msa_sampling", "af3")),
                     "msa_selection_digests": extract_msa_selection_digests(prepared),
                 },
+                "execution_preview": build_execution_backend_preview(resolved.effective),
                 "eval_protocol_digest": eval_protocol.eval_protocol_digest,
                 "schedule_summary": sched_summary,
                 "extensions": {k: v.to_mapping() for k, v in sorted(ext_ids.items())},
@@ -4414,6 +4886,7 @@ def check(
                     "msa_sampling": str(resolved.effective["model"].get("msa_sampling", "af3")),
                     "msa_selection_digests": extract_msa_selection_digests(prepared),
                 },
+                "execution_preview": build_execution_backend_preview(resolved.effective),
                 "eval_protocol_digest": eval_protocol.eval_protocol_digest,
                 "schedule_summary": {
                     "total_steps": int(schedule.total_steps),
@@ -4603,6 +5076,9 @@ def score(
         )
         _precheck_declared_top_level_reads("score", inputs)
 
+        # Configure deterministic XLA flags strictly before _validate_score_inputs_and_contracts
+        # imports core.inputs / user extension modules that may trigger first `import jax`.
+        configure_deterministic_xla_flags()
         resolved, prepared, candidate, eval_loss_fn, ext_ids, eval_protocol = (
             _validate_score_inputs_and_contracts(
                 inputs=inputs,
@@ -4613,7 +5089,6 @@ def score(
                 request_version=request.version,
             )
         )
-
         from hallucination_lab.core.multistate import MultistateBinder  # noqa: PLC0415
         from hallucination_lab.core.engine import evaluate_hard_candidate  # noqa: PLC0415
         from hallucination_lab.core.features import FeatureStrategy  # noqa: PLC0415
@@ -4623,27 +5098,53 @@ def score(
                 resolved_config=resolved, adapter=adapter, load_weights=True, phase="api.score"
             )
             assert active_adapter is not None
+            try:
+                from hallucination_lab.runtime import (  # noqa: PLC0415
+                    build_execution_summary,
+                    snapshot_fast_cuda_execution,
+                    summarize_fast_cuda_execution,
+                )
 
-            run_cfg = resolved.effective["run"]
-            root_seed = int(run_cfg["root_seed"])
-            eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
-            retain_distos = bool(run_cfg.get("retain_distograms", True))
-            return_aux = bool(run_cfg.get("return_aux_embeddings", False))
+                fast_cuda_start = snapshot_fast_cuda_execution(active_adapter)
 
-            cand_eval = evaluate_hard_candidate(
-                prepared=prepared,
-                candidate=candidate,
-                eval_protocol=eval_protocol,
-                eval_loss_fn=eval_loss_fn,
-                binder=MultistateBinder(),
-                feature_strategy=FeatureStrategy(),
-                adapter=active_adapter,
-                commit_seq=0,
-                source_step=0,
-                eval_seed=eval_seed,
-                return_aux_embeddings=return_aux,
-                retain_distograms=retain_distos,
-            )
+                run_cfg = resolved.effective["run"]
+                root_seed = int(run_cfg["root_seed"])
+                eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
+                retain_distos = bool(run_cfg.get("retain_distograms", True))
+                return_aux = bool(run_cfg.get("return_aux_embeddings", False))
+
+                cand_eval = evaluate_hard_candidate(
+                    prepared=prepared,
+                    candidate=candidate,
+                    eval_protocol=eval_protocol,
+                    eval_loss_fn=eval_loss_fn,
+                    binder=MultistateBinder(),
+                    feature_strategy=FeatureStrategy(
+                        accelerate_ref_conformers=(getattr(active_adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS)
+                    ),
+                    adapter=active_adapter,
+                    commit_seq=0,
+                    source_step=0,
+                    eval_seed=eval_seed,
+                    return_aux_embeddings=return_aux,
+                    retain_distograms=retain_distos,
+                )
+                fast_cuda_exec = summarize_fast_cuda_execution(active_adapter, fast_cuda_start)
+                model_eff_score = resolved.effective["model"]
+                score_req_impl = str(
+                    model_eff_score.get("implementation")
+                    or default_implementation_for_tier(resolved.precision_policy.tier)
+                )
+                score_exec_summary = build_execution_summary(
+                    precision_tier=resolved.precision_policy.tier,
+                    requested_implementation=score_req_impl,
+                    execution_mode=str(model_eff_score.get("execution_mode", "auto")),
+                    adapter=active_adapter,
+                    fast_cuda_execution=fast_cuda_exec,
+                    requested_cuda_grad_precision=model_eff_score.get("cuda_grad_precision"),
+                )
+            finally:
+                _safe_close_owned_adapter(active_adapter, caller_supplied=adapter is not None)
 
         disto_summary: dict[str, Any] = {}
         for sid, d_obj in sorted(cand_eval.distogram_refs.items()):
@@ -4690,6 +5191,9 @@ def score(
             "cache_hit": bool(cand_eval.cache_hit),
             "elapsed_seconds": float(time.perf_counter() - t0),
         }
+        payload["execution"] = score_exec_summary
+        if fast_cuda_exec is not None:
+            payload["fast_cuda_execution"] = fast_cuda_exec
         return Receipt(
             version=SCHEMA_VERSION,
             operation="score",
@@ -4710,6 +5214,7 @@ def run(
     extensions: ExtensionBindings | None = None,
     adapter: AF3AdapterProtocol | None = None,
     on_run_started: Callable[[str, Path], None] | None = None,
+    _on_prepared_shape: Callable[[int, int], None] | None = None,
 ) -> Receipt:
     """Execute a persistent optimization run inside an exclusive new output directory."""
     req_id = _new_request_id("req")
@@ -4722,27 +5227,11 @@ def run(
         _precheck_declared_top_level_reads("run", inputs)
         output_dir = Path(os.fspath(inputs["output_dir"]))
 
-        # READ + CONFIG (decode -> syntax -> version -> base -> overrides -> merged)
-        resolved = resolve_config(
-            config_path=inputs.get("config_path"),
-            config=config if inputs.get("config_path") is None else None,
-            overrides=overrides if len(overrides) > 0 else None,
-            base_dir=inputs.get("base_dir"),
-            operation="run",
-            request_version=request.version,
-            _pre_merged_read_hook=_make_pre_merged_read_hook(check_weights_path=adapter is None),
-            _extra_merged_check_hook=_make_extra_merged_check_hook(require_default_af3=adapter is None),
-        )
-        # Validate weights & problem external READ paths before default AF3 precision CONFIG / CONTRACT / DESTINATION / JAX
-        if adapter is None:
-            _load_or_validate_adapter(
-                resolved_config=resolved,
-                adapter=None,
-                load_weights=False,
-                phase="api.run",
-                precheck_problem_reads=True,
-            )
+        resolved = _resolve_run_request(request, inputs, config, overrides, adapter, phase="api.run")
 
+        # Configure deterministic XLA flags strictly before x64 context, core.inputs, or
+        # user extension modules trigger the first `import jax` in this process.
+        configure_deterministic_xla_flags()
         with _precision_x64_context(resolved.precision_policy):
             # Build & validate problem, schedule, extensions, EvalProtocol (READ inputs -> CONTRACT)
             from hallucination_lab.core.inputs import prepare_problem  # noqa: PLC0415
@@ -4776,32 +5265,36 @@ def run(
             )
             _validate_schedule_rep_constraints(schedule, prepared)
 
-            # DESTINATION precheck before heavy AF3 weights load (M1 §5: DESTINATION beats EXECUTION)
+            # Reject an occupied directory before loading model weights.
             precheck_new_destination_readonly(output_dir, field="inputs.output_dir")
 
             active_adapter = _load_or_validate_adapter(
                 resolved_config=resolved, adapter=adapter, load_weights=True, phase="api.run"
             )
             assert active_adapter is not None
+            try:
+                _notify_prepared_shape(_on_prepared_shape, prepared, resolved)
 
-            final_status, payload = execute_run(
-                output_dir=output_dir,
-                resolved_config=resolved,
-                problem_spec_doc=prob_doc,
-                schedule_spec_doc=sched_doc,
-                prepared=prepared,
-                schedule=schedule,
-                eval_protocol=eval_protocol,
-                opt_loss_fn=opt_loss_fn,
-                eval_loss_fn=eval_loss_fn,
-                optimizer=optimizer,
-                adapter=active_adapter,
-                extensions_identities=ext_ids,
-                resumable=resumable,
-                non_resumable_reasons=non_resumable_reasons,
-                input_blobs=input_blobs,
-                on_run_started=on_run_started,
-            )
+                final_status, payload = execute_run(
+                    output_dir=output_dir,
+                    resolved_config=resolved,
+                    problem_spec_doc=prob_doc,
+                    schedule_spec_doc=sched_doc,
+                    prepared=prepared,
+                    schedule=schedule,
+                    eval_protocol=eval_protocol,
+                    opt_loss_fn=opt_loss_fn,
+                    eval_loss_fn=eval_loss_fn,
+                    optimizer=optimizer,
+                    adapter=active_adapter,
+                    extensions_identities=ext_ids,
+                    resumable=resumable,
+                    non_resumable_reasons=non_resumable_reasons,
+                    input_blobs=input_blobs,
+                    on_run_started=on_run_started,
+                )
+            finally:
+                _safe_close_owned_adapter(active_adapter, caller_supplied=adapter is not None)
         return Receipt(
             version=SCHEMA_VERSION,
             operation="run",
@@ -4820,6 +5313,17 @@ def run(
             exc=exc,
             run_status=run_status_hint,
         ) from exc
+
+
+def _safe_close_owned_adapter(adapter_obj: Any, *, caller_supplied: bool) -> None:
+    if caller_supplied or adapter_obj is None:
+        return
+    close_fn = getattr(adapter_obj, "close", None)
+    if callable(close_fn):
+        try:
+            close_fn()
+        except Exception:
+            pass
 
 
 def _infer_error_run_status(exc: BaseException) -> RunStatus | None:
@@ -4976,7 +5480,11 @@ def _prepare_resume_components(
     validate_builtin_optimizer_precision(resolved.effective, phase="config.merged")
     if adapter is None:
         _load_or_validate_adapter(
-            resolved_config=resolved, adapter=None, load_weights=False, phase="api.resume"
+            resolved_config=resolved,
+            adapter=None,
+            load_weights=False,
+            phase="api.resume",
+            from_saved_snapshot=True,
         )
 
     # Verify saved extensions are cross-process locatable (CONTRACT) before importing caller extensions
@@ -5063,7 +5571,11 @@ def _prepare_resume_components(
         if active_adapter is None:
             if load_weights:
                 active_adapter = _load_or_validate_adapter(
-                    resolved_config=resolved, adapter=None, load_weights=True, phase="api.resume"
+                    resolved_config=resolved,
+                    adapter=None,
+                    load_weights=True,
+                    phase="api.resume",
+                    from_saved_snapshot=True,
                 )
         else:
             active_adapter = _load_or_validate_adapter(
@@ -5072,6 +5584,7 @@ def _prepare_resume_components(
                 load_weights=False,
                 phase="api.resume",
                 check_msa_sampling_match=False,
+                from_saved_snapshot=True,
             )
 
         run_cfg = resolved.effective["run"]
@@ -5088,8 +5601,42 @@ def _prepare_resume_components(
             if not isinstance(s_wd, str) or not s_wd.strip():
                 raise _integrity_err("snapshot.compatibility.model.weights_digest", "Snapshot is missing non-empty weights_digest.")
 
+            probe_exec_mode = str(resolved.effective["model"].get("execution_mode", "auto"))
+            probe_cb = str(resolved.effective["model"].get("compute_backend", "native"))
+            probe_impl, probe_cgp = _resolve_model_impl_and_cgp(
+                resolved, from_saved_snapshot=True
+            )
+            probe_fast_cuda_info: dict[str, Any] | None = None
+            if probe_impl in CUDA_IMPLEMENTATIONS and probe_cb == "pr2_m2":
+                from hallucination_lab.core.sbp_cuda_fast import (  # noqa: PLC0415
+                    build_fast_cuda_policy_info,
+                    cuda_profile_for_implementation,
+                    resolve_fast_cuda_policy_info,
+                )
+
+                probe_profile = cuda_profile_for_implementation(
+                    probe_impl,
+                    grad_precision=probe_cgp,
+                    deterministic=True,
+                )
+                probe_incompat = find_fast_cuda_config_incompatibility(resolved.effective)
+                if probe_incompat is not None:
+                    probe_fast_cuda_info = build_fast_cuda_policy_info(
+                        None, fallback_reason=probe_incompat
+                    )
+                else:
+                    probe_fast_cuda_info = resolve_fast_cuda_policy_info(
+                        resolved.effective["model"].get("weights_path"),
+                        model_name=resolved.effective["model"].get("model_name"),
+                        deterministic=True,
+                        profile=probe_profile,
+                    )
             derived_ekp: dict[str, Any] = build_af3_effective_kernel_policy_from_precision(
-                resolved.precision_policy
+                resolved.precision_policy,
+                compute_backend=probe_cb,  # type: ignore[arg-type]
+                execution_mode=probe_exec_mode,  # type: ignore[arg-type]
+                implementation=probe_impl,  # type: ignore[arg-type]
+                fast_cuda_info=probe_fast_cuda_info,
             )
 
             class _SavedModelProbe:
@@ -5097,6 +5644,11 @@ def _prepare_resume_components(
                 weights_digest = s_wd.strip()
                 msa_sampling = str(resolved.effective["model"].get("msa_sampling", "af3"))
                 num_msa = int(resolved.effective["model"].get("num_msa", 1024))
+                precision_tier = resolved.precision_policy.tier
+                implementation = probe_impl
+                execution_mode = probe_exec_mode
+                compute_backend = str(resolved.effective["model"].get("compute_backend", "native"))
+                cuda_grad_precision = probe_cgp
                 effective_kernel_policy = derived_ekp
 
             probe_adapter: Any = _SavedModelProbe()
@@ -5135,6 +5687,7 @@ def resume(
     extensions: ExtensionBindings | None = None,
     adapter: AF3AdapterProtocol | None = None,
     on_run_started: Callable[[str, Path], None] | None = None,
+    _on_prepared_shape: Callable[[int, int], None] | None = None,
 ) -> Receipt:
     """Resume from a verified confirmed Snapshot into an exclusive new output directory."""
     req_id = _new_request_id("req")
@@ -5148,7 +5701,10 @@ def resume(
         _validate_request_version(request)
         output_dir = Path(os.fspath(inputs["output_dir"]))
 
-        # READ -> CONFIG -> CONTRACT -> INTEGRITY ALL BEFORE DESTINATION (M1 §5 anti-example #3!)
+        # Configure deterministic XLA flags strictly before _prepare_resume_components
+        # imports core.inputs / user extension modules that may trigger first `import jax`.
+        configure_deterministic_xla_flags()
+        # Validate the saved run and its parent history before claiming the child directory.
         (
             bundle,
             resolved,
@@ -5171,50 +5727,59 @@ def resume(
             # If caller supplied a real AF3 weights path without injected adapter, load weights and
             # verify model/weights digest BEFORE checking output_dir so weights mismatch beats DESTINATION!
             active_adapter = adapter
-            if active_adapter is None:
-                active_adapter = _load_or_validate_adapter(
-                    resolved_config=resolved, adapter=None, load_weights=True, phase="api.resume"
+            try:
+                if active_adapter is None:
+                    active_adapter = _load_or_validate_adapter(
+                        resolved_config=resolved,
+                        adapter=None,
+                        load_weights=True,
+                        phase="api.resume",
+                        from_saved_snapshot=True,
+                    )
+                    assert active_adapter is not None
+                    run_cfg = resolved.effective["run"]
+                    root_seed = int(run_cfg["root_seed"])
+                    eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
+                    resume_ctx = prepare_and_verify_resume_state(
+                        snapshot_bundle=bundle,
+                        resolved_config=resolved,
+                        prepared=prepared,
+                        schedule=schedule,
+                        eval_protocol=eval_protocol,
+                        optimizer=optimizer,
+                        adapter=active_adapter,
+                        extensions_identities=ext_ids,
+                        root_seed=root_seed,
+                        eval_seed=eval_seed,
+                    )
+
+                precheck_new_destination_readonly(
+                    output_dir,
+                    field="inputs.output_dir",
+                    forbidden_source_dirs=(bundle.parent_run_dir,),
                 )
-                assert active_adapter is not None
-                run_cfg = resolved.effective["run"]
-                root_seed = int(run_cfg["root_seed"])
-                eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
-                resume_ctx = prepare_and_verify_resume_state(
-                    snapshot_bundle=bundle,
+
+                _notify_prepared_shape(_on_prepared_shape, prepared, resolved)
+
+                final_status, payload = execute_resume(
+                    output_dir=output_dir,
+                    resume_ctx=resume_ctx,
                     resolved_config=resolved,
+                    problem_spec_doc=bundle.problem_spec_doc,
+                    schedule_spec_doc=bundle.schedule_spec_doc,
                     prepared=prepared,
                     schedule=schedule,
                     eval_protocol=eval_protocol,
+                    opt_loss_fn=opt_loss_fn,
+                    eval_loss_fn=eval_loss_fn,
                     optimizer=optimizer,
                     adapter=active_adapter,
                     extensions_identities=ext_ids,
-                    root_seed=root_seed,
-                    eval_seed=eval_seed,
+                    input_blobs=resume_ctx.parent_input_blobs,
+                    on_run_started=on_run_started,
                 )
-
-            precheck_new_destination_readonly(
-                output_dir,
-                field="inputs.output_dir",
-                forbidden_source_dirs=(bundle.parent_run_dir,),
-            )
-
-            final_status, payload = execute_resume(
-                output_dir=output_dir,
-                resume_ctx=resume_ctx,
-                resolved_config=resolved,
-                problem_spec_doc=bundle.problem_spec_doc,
-                schedule_spec_doc=bundle.schedule_spec_doc,
-                prepared=prepared,
-                schedule=schedule,
-                eval_protocol=eval_protocol,
-                opt_loss_fn=opt_loss_fn,
-                eval_loss_fn=eval_loss_fn,
-                optimizer=optimizer,
-                adapter=active_adapter,
-                extensions_identities=ext_ids,
-                input_blobs=resume_ctx.parent_input_blobs,
-                on_run_started=on_run_started,
-            )
+            finally:
+                _safe_close_owned_adapter(active_adapter, caller_supplied=adapter is not None)
         return Receipt(
             version=SCHEMA_VERSION,
             operation="resume",
@@ -5244,7 +5809,7 @@ def export(request: Request) -> Receipt:
         output_dir = Path(os.fspath(inputs["output_dir"]))
         raw_format = inputs.get("format", "json")
 
-        # Strict M1 §5 ordering: USAGE -> READ (run_dir) -> CONFIG (version, format) -> CONTRACT/INTEGRITY -> DESTINATION
+        # Error order: USAGE -> READ (run_dir) -> CONFIG (version, format) -> CONTRACT/INTEGRITY -> DESTINATION
         _precheck_declared_top_level_reads("export", inputs)
         _validate_request_version(request)
         fmt = validate_export_format(raw_format, field="format")
@@ -5277,14 +5842,73 @@ def export(request: Request) -> Receipt:
         raise _wrap_receipt_error(operation="export", request_id=req_id, exc=exc) from exc
 
 
+def batch(
+    request: Request,
+    *,
+    extensions: ExtensionBindings | None = None,
+    task_extensions: Mapping[str, ExtensionBindings] | None = None,
+    named_extensions: Mapping[str, ExtensionBindings] | None = None,
+    adapter: AF3AdapterProtocol | None = None,
+    on_task_event: Callable[[str, Mapping[str, Any]], None] | None = None,
+) -> Receipt:
+    """Execute a sequential single-GPU resident batch with per-task isolation, manifest, and resume."""
+    req_id = _new_request_id("req")
+    try:
+        _, inputs, config, overrides = _validate_request_stage1(
+            request,
+            expected_operation="batch",
+            extensions=extensions,
+        )
+        _precheck_declared_top_level_reads("batch", inputs)
+        from hallucination_lab._batch import execute_batch  # noqa: PLC0415
+
+        final_status, summary = execute_batch(
+            inputs=inputs,
+            config=config,
+            overrides=overrides,
+            request_version=request.version,
+            run_task_fn=run,
+            resume_task_fn=resume,
+            reconstruct_resolved_config_fn=_reconstruct_resolved_config_from_doc,
+            extensions=extensions,
+            task_extensions=task_extensions,
+            named_extensions=named_extensions,
+            adapter=adapter,
+            on_task_event=on_task_event,
+        )
+        return Receipt(
+            version=SCHEMA_VERSION,
+            operation="batch",
+            request_id=req_id,
+            run_id=str(summary["batch_id"]),
+            request_status=RequestStatus.DONE,
+            run_status=final_status,
+            payload=freeze_json_value(summary),
+            error=None,
+        )
+    except Exception as exc:
+        run_status_hint = _infer_error_run_status(exc)
+        if run_status_hint is None and isinstance(exc, HallucinationLabError) and exc.diagnostic.phase == "batch.interrupt":
+            run_status_hint = RunStatus.INTERRUPTED
+        raise _wrap_receipt_error(
+            operation="batch",
+            request_id=req_id,
+            exc=exc,
+            run_status=run_status_hint,
+        ) from exc
+
+
 def execute(
     request: Request,
     *,
     extensions: ExtensionBindings | None = None,
+    task_extensions: Mapping[str, ExtensionBindings] | None = None,
+    named_extensions: Mapping[str, ExtensionBindings] | None = None,
     adapter: AF3AdapterProtocol | None = None,
     on_run_started: Callable[[str, Path], None] | None = None,
+    on_task_event: Callable[[str, Mapping[str, Any]], None] | None = None,
 ) -> Receipt:
-    """Unified Request dispatcher across all 8 M4 operations."""
+    """Unified Request dispatcher across all public operations (check/score/run/status/checkpoint/resume/stop/export/batch)."""
     req_id = _new_request_id("req")
     try:
         op, _inputs, _config, _overrides = _validate_request_stage1(request, extensions=extensions)
@@ -5299,7 +5923,13 @@ def execute(
         raise _wrap_receipt_error(operation=op_name, request_id=req_id, exc=exc) from exc
 
     if op == "check":
-        return check(request, extensions=extensions, adapter=adapter)
+        return check(
+            request,
+            extensions=extensions,
+            task_extensions=task_extensions,
+            named_extensions=named_extensions,
+            adapter=adapter,
+        )
     if op == "score":
         return score(request, extensions=extensions, adapter=adapter)
     if op == "run":
@@ -5314,6 +5944,15 @@ def execute(
         return stop(request)
     if op == "export":
         return export(request)
+    if op == "batch":
+        return batch(
+            request,
+            extensions=extensions,
+            task_extensions=task_extensions,
+            named_extensions=named_extensions,
+            adapter=adapter,
+            on_task_event=on_task_event,
+        )
     raise _wrap_receipt_error(
         operation=op,
         request_id=req_id,

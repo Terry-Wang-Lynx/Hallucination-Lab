@@ -1,30 +1,16 @@
-"""Sequence representation (Logits / Soft / Hard, dual pssm/soft, strict custom_jvp STE).
+"""Build differentiable sequence channels from the current design variables.
 
-Implements ``RepresentationProtocol`` with explicit log-odds/soft/hard sequence
-relaxations and compatibility presets aligned with pinned public references
-(ColabDesign, SwitchCraft, BindCraft2).
+For a variable of length L, x has shape (L, 20). The bias b may be shared
+across sites or have the same shape as x. The untempered logits are
+U = alpha*x + b. With temperature T, pre_temp gives Z = U/T and post_temp
+gives Z = alpha*x/T + b. The two distributions are pssm = softmax(U) and
+probs = softmax(Z), with disallowed residues masked before normalization.
 
-Key mathematical & architectural invariants:
-1. Unique pre-trace discrete decision ``H_k`` via ``project_hard`` (computed ONCE
-   at logical state point ``k`` and shared across ``StepAtomMap``, ``ModelIdentityFeatures``,
-   ``Representation.apply``, and ``DiscreteCandidate`` — never recomputed or resampled).
-2. Explicit ``discrete_projection_mode``: ``logits_argmax`` vs ``probs_argmax``
-   (different low-temperature floating-point tie behaviors explicitly separated).
-3. Explicit ``bias_placement``: ``pre_temp`` (default; ColabDesign/SwitchCraft) vs
-   ``post_temp`` (BindCraft2), supporting global ``(20,)`` and per-var ``Mapping[VarId, (L_v, 20)]``.
-4. Retains BOTH untempered ``pssm = softmax(U_masked)`` and temperature-scaled
-   ``probs = softmax(Z_masked)`` alongside blended ``continuous_seq`` (``pseudo``).
-5. Strict exact-primal ``jax.custom_jvp`` STE (``ste_backend in {"softmax", "identity", "none"}``):
-   primal is exact ``0.0``/``1.0`` one-hot with ZERO floating-point residual; backward
-   propagates exact declared proxy Jacobian (``d(probs)/dX``, ``d(X_eff)/dX``, or ``0``).
-6. ``Representation.apply`` owns ``msa_query_grad`` and ``profile_grad`` stop-gradient
-   on the exported ``msa_query_seq`` / ``profile_seq`` channels and emits a conservative
-   ``DiffDeclaration`` covering the entire exported ``SeqRepresentation`` object
-   (model channels plus ``continuous_seq`` and ``hard_one_hot`` accessible directly
-   to user ``LossProtocol`` implementations).
-7. ``DesignBinding.residue_indices`` are zero-based CHAIN-LOCAL indices converted ONCE
-   via ``chain.residue_span[0]``; ``StateStaticInput.fixed_protein_aa`` is in
-   ``DesignSpace.aa_alphabet`` order with sentinel ``-1`` at editable slots.
+project_hard chooses a discrete sequence once per step. Argmax over logits
+can differ from argmax over rounded probabilities. For a hard channel, the
+forward value is exactly one-hot. The straight-through estimator uses the
+chosen softmax or identity derivative, or zero when disabled. apply also
+controls whether gradients flow through the MSA query and profile channels.
 """
 
 from __future__ import annotations
@@ -424,7 +410,7 @@ def _materialize_discrete_candidate(
 
 
 class SequenceRepresentation(RepresentationProtocol):
-    """Reference PR1 sequence representation (Logits / Soft / Hard + custom_jvp STE)."""
+    """Reference sequence representation (Logits / Soft / Hard + custom_jvp STE)."""
 
     def __init__(self, design_space: DesignSpace | None = None) -> None:
         self._design_space = design_space
@@ -669,7 +655,7 @@ class SequenceRepresentation(RepresentationProtocol):
                 bias=b,
             )
 
-            # 2. Dual probability distributions (r1 D3): untempered pssm & temp-scaled soft probs
+            # 2. Compute pssm before temperature scaling and soft probabilities after it.
             pssm = _masked_softmax(u, m)
             probs = _masked_softmax(z, m)
             pssm_map[vid] = pssm
@@ -747,6 +733,125 @@ class SequenceRepresentation(RepresentationProtocol):
             pssm=pssm_map,
             hard_one_hot=hard_oh_map,
             hard_aa_ids=hard_ids_map,
+            token_seq=token_seq_map,
+            msa_query_seq=msa_query_seq_map,
+            profile_seq=profile_seq_map,
+            diff_declaration=diff_decl,
+        )
+
+    def _apply_traced_numeric(
+        self,
+        validated_vars: Mapping[VarId, jax.Array],
+        hard_ids_map: Mapping[VarId, jax.Array],
+        *,
+        alpha_arr: jax.Array,
+        temp_arr: jax.Array,
+        ws_arr: jax.Array,
+        wh_arr: jax.Array,
+        ws_mode: int,
+        wh_mode: int,
+        bias_map: Mapping[VarId, jax.Array] | None,
+        mask_map: Mapping[VarId, jax.Array] | None,
+        rep_params: SeqRepresentationParams,
+    ) -> SeqRepresentation:
+        """Exact trace-safe equivalent of ``apply()`` accepting dynamic step scalars as JAX arrays."""
+        continuous_seq: dict[VarId, jax.Array] = {}
+        probs_map: dict[VarId, jax.Array] = {}
+        pssm_map: dict[VarId, jax.Array] = {}
+        hard_oh_map: dict[VarId, jax.Array] = {}
+        hard_ids_out: dict[VarId, jax.Array] = {}
+        token_seq_map: dict[VarId, jax.Array] = {}
+        msa_query_seq_map: dict[VarId, jax.Array] = {}
+        profile_seq_map: dict[VarId, jax.Array] = {}
+
+        for vid in sorted(validated_vars.keys()):
+            x = validated_vars[vid]
+            dtype = x.dtype
+            b = None if bias_map is None else bias_map[vid].astype(dtype)
+            m = None if mask_map is None else mask_map[vid]
+            hard_ids_arr = hard_ids_map[vid]
+            hard_ids_out[vid] = hard_ids_arr
+
+            u, z = _compute_scaled_logits(
+                x,
+                alpha=alpha_arr,  # type: ignore[arg-type]
+                temperature=temp_arr,  # type: ignore[arg-type]
+                bias_placement=rep_params.bias_placement,
+                bias=b,
+            )
+            pssm = _masked_softmax(u, m)
+            probs = _masked_softmax(z, m)
+            pssm_map[vid] = pssm
+            probs_map[vid] = probs
+
+            if m is not None and rep_params.logits_mask_zero:
+                x_eff = jnp.where(m, x, jnp.zeros((), dtype=dtype))
+            else:
+                x_eff = x
+
+            hard_stop = jax.lax.stop_gradient(
+                jax.nn.one_hot(hard_ids_arr, AF3_NUM_STANDARD_AA, dtype=dtype)
+            )
+            if rep_params.ste_backend == "softmax":
+                hard_oh = ste_one_hot(probs, hard_ids_arr)
+            elif rep_params.ste_backend == "identity":
+                hard_oh = ste_one_hot(x_eff, hard_ids_arr)
+            elif rep_params.ste_backend == "none":
+                hard_oh = hard_stop
+            else:
+                raise HallucinationLabError(
+                    Diagnostic(
+                        code=ErrorCode.CONFIG,
+                        phase="representation.apply",
+                        field="ste_backend",
+                        impact="Unsupported ste_backend.",
+                        message=f"ste_backend must be 'softmax', 'identity', or 'none', got {rep_params.ste_backend!r}.",
+                    )
+                )
+            hard_oh_map[vid] = hard_oh
+
+            if ws_mode == 0:
+                s_cont = x_eff
+            elif ws_mode == 1:
+                s_cont = probs
+            else:
+                ws_d = ws_arr.astype(dtype)
+                s_cont = (jnp.asarray(1.0, dtype=dtype) - ws_d) * x_eff + ws_d * probs
+
+            if wh_mode == 0:
+                pseudo = s_cont
+            elif wh_mode == 1:
+                pseudo = hard_oh
+            else:
+                wh_d = wh_arr.astype(dtype)
+                pseudo = (jnp.asarray(1.0, dtype=dtype) - wh_d) * s_cont + wh_d * hard_oh
+            continuous_seq[vid] = pseudo
+
+            sources = {
+                "pseudo": pseudo,
+                "soft": probs,
+                "pssm": pssm,
+                "hard_ste": hard_oh,
+                "hard_stop": hard_stop,
+            }
+            token_seq_map[vid] = sources[rep_params.token_seq_source]
+            msa_q_raw = sources[rep_params.msa_query_source]
+            msa_query_seq_map[vid] = (
+                msa_q_raw if rep_params.msa_query_grad else jax.lax.stop_gradient(msa_q_raw)
+            )
+            prof_raw = sources[rep_params.profile_source]
+            profile_seq_map[vid] = (
+                prof_raw if rep_params.profile_grad else jax.lax.stop_gradient(prof_raw)
+            )
+
+        diff_decl = _build_active_diff_declaration(rep_params)
+        return SeqRepresentation(
+            mode=rep_params.mode,
+            continuous_seq=continuous_seq,
+            probs=probs_map,
+            pssm=pssm_map,
+            hard_one_hot=hard_oh_map,
+            hard_aa_ids=hard_ids_out,
             token_seq=token_seq_map,
             msa_query_seq=msa_query_seq_map,
             profile_seq=profile_seq_map,

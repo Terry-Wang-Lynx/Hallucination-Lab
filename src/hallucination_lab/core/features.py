@@ -1,7 +1,9 @@
-"""Feature strategy (dynamic_argmax & fixed_x), ModelIdentityFeatures, and in-trace assembly.
+"""Assemble model inputs for one state at one step.
 
-Implements ``FeatureStrategyProtocol`` for Hallucination Lab (PR1 4.2, 4.3, 4.4;
-core contracts §1–§3 and feature-strategy semantics).
+FeatureStrategy prepares model identity and the atom map outside the
+gradient trace. Inside the trace it combines the bound sequence with
+static features and masks. The atom map can follow the discrete candidate
+or use the fixed placeholder selected by the feature mode.
 
 Upstream Attribution & License Notice:
     Atomic-feature extraction (``AtomCrossAtt``, ``PredictedStructureInfo``,
@@ -16,15 +18,17 @@ Upstream Attribution & License Notice:
     Licensed under the Apache License, Version 2.0
     (http://www.apache.org/licenses/LICENSE-2.0).
 
-    Upstream AlphaFold 3 source files remain strictly read-only and are NEVER
-    globally monkeypatched.
+    Upstream AlphaFold 3 source files remain unchanged.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, MutableMapping
 import dataclasses
+from collections import OrderedDict
 import datetime
+import hashlib
+import threading
 from typing import Any
 
 from alphafold3.constants import mmcif_names
@@ -493,8 +497,208 @@ def _identity_depends_on_editable_hard_seq(
 # FeatureStrategy Implementation
 # ---------------------------------------------------------------------------
 
+_REF_CONFORMER_LOCK = threading.Lock()
+_REF_MOL_CACHE: OrderedDict[tuple[str, str, str], tuple[Any, Any, Any]] = OrderedDict()
+_REF_MOL_CACHE_MAXSIZE = 512
+_REF_CONFORMER_CACHE: OrderedDict[tuple[Any, ...], tuple[tuple[tuple[str, int, int, np.ndarray, int], ...], np.ndarray]] = OrderedDict()
+_REF_CONFORMER_CACHE_MAXSIZE = 4096
+
+
+def _compute_ref_structure_bit_exact(
+    *,
+    all_token_atoms_layout: Any,
+    ccd: Any,
+    padding_shapes: Any,
+    chemical_components_data: Any,
+    random_state: np.random.RandomState,
+    ref_max_modified_date: Any,
+    conformer_max_iterations: int | None,
+    external_env_digest: str,
+    user_ccd_mmcif: str | None,
+) -> Any:
+    """Bit-exact equivalent of ``af3_features.RefStructure.compute_features``.
+
+    Preserves exact sequential ``random_state.randint(1, 1 << 31)`` draws and
+    ``af3_features.random_augmentation(pos, random_state)`` order while memoizing
+    deterministic RDKit ETKDG conformer generation keyed by
+    ``(external_env_digest, user_ccd_digest, res_name, conformer_random_seed,
+    conformer_max_iterations, ref_max_modified_date)``.
+    Never mutates external ``alphafold3`` module globals; non-CCD / SMILES /
+    failed-mol entries fall through verbatim to unmodified ``af3_features.get_reference``.
+    """
+    from alphafold3.data.tools import rdkit_utils  # noqa: PLC0415
+
+    user_ccd_digest = (
+        hashlib.sha256(user_ccd_mmcif.encode("utf-8")).hexdigest()
+        if user_ccd_mmcif
+        else ""
+    )
+    padded_shape = (padding_shapes.num_tokens, all_token_atoms_layout.shape[1])
+    result = {
+        "positions": np.zeros((*padded_shape, 3), "float32"),
+        "mask": np.zeros(padded_shape, "bool"),
+        "element": np.zeros(padded_shape, "int32"),
+        "charge": np.zeros(padded_shape, "float32"),
+        "atom_name_chars": np.zeros((*padded_shape, 4), "int32"),
+        "ref_space_uid": np.zeros((*padded_shape,), "int32"),
+    }
+
+    default_blank = af3_features._DEFAULT_BLANK_REF
+    conformations: dict[tuple[Any, Any], dict[str, Any]] = {}
+    ref_space_uids: dict[tuple[Any, Any], int] = {}
+
+    def _get_ref_fast(res_name: str) -> dict[str, Any]:
+        ccd_cif = ccd.get(res_name)
+        if not ccd_cif:
+            conf, _, _ = af3_features.get_reference(
+                res_name=res_name,
+                chemical_components_data=chemical_components_data,
+                ccd=ccd,
+                random_state=random_state,
+                ref_max_modified_date=ref_max_modified_date,
+                conformer_max_iterations=conformer_max_iterations,
+            )
+            return conf
+
+        mkey = (external_env_digest, user_ccd_digest, res_name)
+        with _REF_CONFORMER_LOCK:
+            mol_entry = _REF_MOL_CACHE.get(mkey)
+            if mol_entry is not None:
+                _REF_MOL_CACHE.move_to_end(mkey)
+        if mol_entry is None:
+            mol = None
+            try:
+                mol = rdkit_utils.mol_from_ccd_cif(ccd_cif, remove_hydrogens=False)
+            except rdkit_utils.MolFromMmcifError:
+                mol = None
+            mol_entry = (mol, None, None)
+            with _REF_CONFORMER_LOCK:
+                _REF_MOL_CACHE[mkey] = mol_entry
+                _REF_MOL_CACHE.move_to_end(mkey)
+                while len(_REF_MOL_CACHE) > _REF_MOL_CACHE_MAXSIZE:
+                    _REF_MOL_CACHE.popitem(last=False)
+        mol = mol_entry[0]
+        if mol is None:
+            conf, _, _ = af3_features.get_reference(
+                res_name=res_name,
+                chemical_components_data=chemical_components_data,
+                ccd=ccd,
+                random_state=random_state,
+                ref_max_modified_date=ref_max_modified_date,
+                conformer_max_iterations=conformer_max_iterations,
+            )
+            return conf
+
+        conformer_random_seed = int(random_state.randint(1, 1 << 31))
+        ckey = (
+            external_env_digest,
+            user_ccd_digest,
+            res_name,
+            conformer_random_seed,
+            conformer_max_iterations,
+            ref_max_modified_date,
+        )
+        with _REF_CONFORMER_LOCK:
+            cached = _REF_CONFORMER_CACHE.get(ckey)
+            if cached is not None:
+                _REF_CONFORMER_CACHE.move_to_end(ckey)
+        if cached is None:
+            conformer = rdkit_utils.get_random_conformer(
+                mol=mol,
+                random_seed=conformer_random_seed,
+                max_iterations=conformer_max_iterations,
+                logging_name=res_name,
+            )
+            if conformer is not None:
+                atom_names = []
+                elements = []
+                charges = []
+                pos_list = []
+                for idx_a, atom in enumerate(mol.GetAtoms()):
+                    atom_names.append(atom.GetProp("atom_name"))
+                    elements.append(atom.GetAtomicNum())
+                    charges.append(atom.GetFormalCharge())
+                    coords = conformer.GetAtomPosition(idx_a)
+                    pos_list.append([coords.x, coords.y, coords.z])
+                pos_raw = np.array(pos_list, dtype=np.float32)
+            else:
+                atom_names = list(ccd_cif["_chem_comp_atom.atom_id"])
+                charges = list(ccd_cif["_chem_comp_atom.charge"])
+                type_symbols = ccd_cif["_chem_comp_atom.type_symbol"]
+                elements = [
+                    af3_features.periodic_table.ATOMIC_NUMBER.get(et.capitalize(), 0)
+                    for et in type_symbols
+                ]
+                pos_raw = af3_features._get_reference_positions_from_ccd_cif(
+                    ccd_cif=ccd_cif,
+                    ref_max_modified_date=ref_max_modified_date,
+                    logging_name=res_name,
+                )
+            pos_raw.setflags(write=False)
+            meta_list = []
+            seen_first_idx: dict[str, int] = {}
+            for idx_a, aname in enumerate(atom_names):
+                if aname not in seen_first_idx:
+                    seen_first_idx[aname] = idx_a
+            for aname in atom_names:
+                first_idx = seen_first_idx[aname]
+                ch = 0 if charges[first_idx] == "?" else int(charges[first_idx])
+                chars = af3_features._pad_to(
+                    np.array([ord(c) - 32 for c in aname], dtype=int), (4,)
+                )
+                chars.setflags(write=False)
+                meta_list.append((aname, elements[first_idx], ch, chars, first_idx))
+            cached = (tuple(meta_list), pos_raw)  # type: ignore[assignment]
+            with _REF_CONFORMER_LOCK:
+                _REF_CONFORMER_CACHE[ckey] = cached
+                _REF_CONFORMER_CACHE.move_to_end(ckey)
+                while len(_REF_CONFORMER_CACHE) > _REF_CONFORMER_CACHE_MAXSIZE:
+                    _REF_CONFORMER_CACHE.popitem(last=False)
+
+        meta_tuple, pos_raw = cached
+        pos = af3_features.random_augmentation(pos_raw, random_state)
+        feats: dict[str, Any] = {}
+        for aname, elem, ch, chars, first_idx in meta_tuple:
+            feats[aname] = {
+                "positions": pos[first_idx],
+                "mask": 1,
+                "element": elem,
+                "charge": ch,
+                "atom_name_chars": chars,
+            }
+        return feats
+
+    for idx in np.ndindex(all_token_atoms_layout.shape):
+        chain_id = all_token_atoms_layout.chain_id[idx]
+        res_id = all_token_atoms_layout.res_id[idx]
+        res_name = all_token_atoms_layout.res_name[idx]
+        atom_name = all_token_atoms_layout.atom_name[idx]
+        cr_key = (chain_id, res_id)
+        if not atom_name:
+            ref = default_blank
+        else:
+            if cr_key not in conformations:
+                conformations[cr_key] = _get_ref_fast(res_name)
+            conformation = conformations[cr_key]
+            ref = conformation.get(atom_name, default_blank)
+        result["positions"][idx] = ref["positions"]
+        result["mask"][idx] = ref["mask"]
+        result["element"][idx] = ref["element"]
+        result["charge"][idx] = ref["charge"]
+        result["atom_name_chars"][idx] = ref["atom_name_chars"]
+        if cr_key not in ref_space_uids:
+            ref_space_uids[cr_key] = len(ref_space_uids)
+        result["ref_space_uid"][idx] = ref_space_uids[cr_key]
+
+    return af3_features.RefStructure(**result)
+
+
 class FeatureStrategy:
-    """PR1 FeatureStrategy supporting ``dynamic_argmax`` and ``fixed_x`` on equal footing."""
+    """Prepare features with ``dynamic_argmax`` and ``fixed_x`` on equal footing."""
+
+    def __init__(self, *, accelerate_ref_conformers: bool = False) -> None:
+        self.accelerate_ref_conformers = bool(accelerate_ref_conformers)
+
 
     def build_model_identity(
         self,
@@ -568,6 +772,8 @@ class FeatureStrategy:
         hard_decision: HardDecision,
         mode: AtomicFeatureMode,
         cache: Any | None = None,
+        *,
+        accelerate_ref_conformers: bool | None = None,
     ) -> StepAtomMap:
         """Build or retrieve Tier 1a ``StepAtomMap`` pre-trace (host concrete arrays).
 
@@ -769,16 +975,34 @@ class FeatureStrategy:
         )
         # Sequential AF3 RandomState seeded from state feature_seed (matches WholePdbPipeline).
         ref_rng = np.random.RandomState(seed=int(static_s.feature_seed))
-        batch_ref_structure, _ = af3_features.RefStructure.compute_features(
-            all_token_atoms_layout=all_token_atoms_layout,
-            ccd=scoped_ccd,
-            padding_shapes=padding_shapes,
-            chemical_components_data=chem_comp_data,
-            random_state=ref_rng,
-            ref_max_modified_date=ref_max_modified_date,
-            conformer_max_iterations=conformer_max_iters,
-            ligand_ligand_bonds=ligand_ligand_bonds,
+        use_fast_ref = (
+            self.accelerate_ref_conformers
+            if accelerate_ref_conformers is None
+            else bool(accelerate_ref_conformers)
         )
+        if use_fast_ref:
+            batch_ref_structure = _compute_ref_structure_bit_exact(
+                all_token_atoms_layout=all_token_atoms_layout,
+                ccd=scoped_ccd,
+                padding_shapes=padding_shapes,
+                chemical_components_data=chem_comp_data,
+                random_state=ref_rng,
+                ref_max_modified_date=ref_max_modified_date,
+                conformer_max_iterations=conformer_max_iters,
+                external_env_digest=static_s.external_env_digest,
+                user_ccd_mmcif=static_s.user_ccd_mmcif,
+            )
+        else:
+            batch_ref_structure, _ = af3_features.RefStructure.compute_features(
+                all_token_atoms_layout=all_token_atoms_layout,
+                ccd=scoped_ccd,
+                padding_shapes=padding_shapes,
+                chemical_components_data=chem_comp_data,
+                random_state=ref_rng,
+                ref_max_modified_date=ref_max_modified_date,
+                conformer_max_iterations=conformer_max_iters,
+                ligand_ligand_bonds=ligand_ligand_bonds,
+            )
 
         atom_to_token = freeze_readonly_array(atom_to_token, dtype=np.int32)
         token_atom_spans = freeze_readonly_array(token_atom_spans, dtype=np.int32)

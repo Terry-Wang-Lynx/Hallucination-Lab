@@ -1,16 +1,11 @@
-"""Job lifecycle runtime bridging M3 ``core.engine`` with persistent ``JobStore``.
+"""Connect the optimization loop to a persistent run directory.
 
-Strict architectural boundaries (M1 §1–§5):
-- Top-level imports: stdlib, ``contracts``, ``results``, ``storage`` ONLY.
-- Lazy imports inside execution functions: ``jax``, ``core.*`` (importing this
-  module NEVER imports JAX, NumPy, or AF3 and NEVER initializes GPU).
-- Reuses M3 ``core.engine.run_loop`` through ``LoopHooksProtocol`` without
-  altering M3 numerical semantics.
-- Guarantees atomic revision publishing, owner-only commits/snapshots/terminal
-  transitions, linearizable control handling (``checkpoint`` before ``stop``,
-  normal completion wins over late control, zero-commit early stop), honest
-  signal/failure handling (never fakes ``COMPLETED`` or ``DONE``), and complete
-  read-only verification of resumed snapshots BEFORE claiming ``output_dir``.
+execute_run starts a new job. prepare_and_verify_resume_state validates
+a parent before execute_resume copies its confirmed history into a child.
+Both call core.engine.run_loop with RuntimeLoopHooks. The hooks publish
+each commit, handle checkpoint and stop requests at safe boundaries and
+publish final and best results. A failure or signal takes a separate path
+through _finalize_execution_exception to preserve the last confirmed state.
 """
 
 from __future__ import annotations
@@ -36,6 +31,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Final, Literal, Mapping, NoReturn, Sequence
 
 from hallucination_lab.contracts import (
+    ACCELERATED_COMPUTE_BACKENDS,
     AF3AdapterProtocol,
     CandidateEval,
     DesignSpace,
@@ -59,9 +55,20 @@ from hallucination_lab.contracts import (
     SCHEMA_VERSION,
     ScheduleProtocol,
     ScheduleState,
+    CUDA_IMPLEMENTATIONS,
+    LEGACY_DEFAULT_CUDA_GRAD_PRECISION,
     TERMINAL_RUN_STATUSES,
+    VALID_CUDA_GRAD_PRECISIONS,
+    VALID_IMPLEMENTATIONS,
     canonical_typed_json_equal,
+    default_cuda_grad_precision_for_implementation,
+    default_implementation_for_tier,
+    legacy_default_implementation_for_tier,
+    configure_deterministic_xla_flags,
     extract_msa_selection_digests,
+    inspect_xla_determinism_state,
+    resolve_adapter_cuda_grad_precision,
+    resolve_execution_plan,
     summarize_prepared_msa_selection,
     diagnostic_to_dict,
     freeze_json_value,
@@ -93,8 +100,8 @@ from hallucination_lab.storage import (
 
 
 # ---------------------------------------------------------------------------
-# Holistic Public Diagnostic Sanitizer (M1 §5)
-# Pure stdlib + contracts only; ZERO config or api imports (M1 §1 DAG).
+# Holistic Public Diagnostic Sanitizer
+# Pure stdlib + contracts only; ZERO config or api imports.
 # ---------------------------------------------------------------------------
 
 # Only audited static-summary modules are trusted to pass free text; storage and reports
@@ -108,6 +115,7 @@ _TRUSTED_M4_DIAGNOSTIC_MODULES: Final[frozenset[str]] = frozenset({
 })
 
 _EXACT_KNOWN_PHASES: Final[frozenset[str]] = frozenset({
+    "api.batch",
     "api.candidate",
     "api.check",
     "api.checkpoint",
@@ -127,6 +135,17 @@ _EXACT_KNOWN_PHASES: Final[frozenset[str]] = frozenset({
     "api.usage",
     "backward",
     "backward.forward",
+    "batch.config",
+    "batch.config.expanded_task_id",
+    "batch.config.non_executable",
+    "batch.conflict",
+    "batch.contract",
+    "batch.destination",
+    "batch.execute",
+    "batch.integrity",
+    "batch.interrupt",
+    "batch.read",
+    "batch.usage",
     "backward.input",
     "backward.precision",
     "check.checkpoint",
@@ -170,6 +189,7 @@ _EXACT_KNOWN_PHASES: Final[frozenset[str]] = frozenset({
     "engine.step",
     "export.integrity",
     "extension.error",
+    "extensions.bind",
     "extensions.import",
     "extensions.instantiate",
     "extensions.resolve",
@@ -219,6 +239,7 @@ _EXACT_KNOWN_PHASES: Final[frozenset[str]] = frozenset({
     "read.run_dir",
     "read.snapshot",
     "read.weights",
+    "resident.config",
     "reports.config",
     "reports.contract",
     "reports.destination",
@@ -323,6 +344,10 @@ def _build_exact_safe_fields() -> frozenset[str]:
         "inputs.snapshot_id",
         "inputs.format",
         "inputs.target_operation",
+        "inputs.precision_tier",
+        "inputs.implementation",
+        "inputs.execution_mode",
+        "inputs.cuda_grad_precision",
         "config_path",
         "candidate_path",
         "base_dir",
@@ -487,8 +512,18 @@ def _build_exact_safe_fields() -> frozenset[str]:
         "model.num_msa",
         "model.msa_sampling",
         "model.msa_selection_digests",
+        "model.precision_tier",
+        "model.implementation",
+        "model.execution_mode",
+        "model.compute_backend",
+        "model.cuda_grad_precision",
+        "model.effective_kernel_policy",
         "adapter.msa_sampling",
         "adapter.num_msa",
+        "adapter.compute_backend",
+        "adapter.execution_mode",
+        "adapter.implementation",
+        "adapter.cuda_grad_precision",
         "precision",
         "precision_policy",
         "schedule",
@@ -535,6 +570,12 @@ def _build_exact_safe_fields() -> frozenset[str]:
             "model.num_msa",
             "model.msa_sampling",
             "model.msa_selection_digests",
+            "model.precision_tier",
+            "model.implementation",
+            "model.execution_mode",
+            "model.compute_backend",
+            "model.cuda_grad_precision",
+            "model.effective_kernel_policy",
             "environment",
             "extensions",
         ):
@@ -551,6 +592,7 @@ def _build_exact_safe_fields() -> frozenset[str]:
 _EXACT_SAFE_FIELDS: Final[frozenset[str]] = _build_exact_safe_fields()
 
 _FIXED_ARTIFACT_OR_INDEXED_RE: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"^tasks\[[0-9]{1,8}\]\.task_id$"),
     re.compile(r"^revisions/manifest_r[0-9]{6}\.json$"),
     re.compile(r"^history/commits/commit_[0-9]{6}\.json$"),
     re.compile(r"^history/opt_steps/step_[0-9]{6}\.json$"),
@@ -608,8 +650,11 @@ _SNAP_ID_RE: Final[re.Pattern[str]] = re.compile(r"^snap_[0-9]{6}$")
 
 
 def is_trusted_m4_exception(exc: BaseException) -> bool:
-    """Return True iff ``exc`` and any un-sanitized HallucinationLabError in its cause chain
-    originated strictly inside an audited M4 module (no provenance laundering)."""
+    """Check the origin of every unsanitized library error in the cause chain.
+
+    An extension may wrap its own exception in a library error. Check the
+    frame that raised it before including any message in a public receipt.
+    """
     seen: set[int] = set()
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
@@ -751,6 +796,16 @@ def _static_diagnostic_summary(
         sig = related_ids.get("signal")
         msg = f"Job interrupted by {sig}." if sig in _ALLOWED_SIGNALS else "Job was abnormally interrupted by a signal."
         return ("Job was abnormally interrupted before reaching a clean terminal state.", msg)
+    if phase == "batch.config.expanded_task_id":
+        return (
+            "The expanded task_id is too long to resume safely.",
+            "Shorten task_id so that it fits within 128 characters including the seed suffix (_s<seed>).",
+        )
+    if phase == "batch.interrupt":
+        return (
+            "Batch execution was interrupted by a signal before completing all tasks.",
+            "Batch interrupted by signal; state saved for resume.",
+        )
     if phase in ("forward", "backward.forward", "engine.forward", "engine.eval.forward"):
         return (
             "Model forward pass failed execution checks.",
@@ -1287,7 +1342,7 @@ def _get_package_version() -> str:
     try:
         return importlib_metadata.version("hallucination-lab")
     except importlib_metadata.PackageNotFoundError:
-        return "0.1.0.dev0"
+        return "0.2.0.dev0"
 
 
 def _is_non_empty_str(val: Any) -> bool:
@@ -1382,6 +1437,35 @@ def _collect_adapter_identity(adapter: AF3AdapterProtocol) -> dict[str, Any]:
         "weights_digest": str(raw_weights).strip() if _is_non_empty_str(raw_weights) else "",
         "identifier_hex": str(ident_hex).strip() if _is_non_empty_str(ident_hex) else None,
     }
+    raw_tier = getattr(adapter, "precision_tier", None)
+    if raw_tier is None:
+        raw_pol = getattr(adapter, "precision_policy", None)
+        raw_tier = getattr(raw_pol, "tier", None)
+    if isinstance(raw_tier, str) and raw_tier != "native":
+        out["precision_tier"] = raw_tier
+    raw_impl = getattr(adapter, "implementation", None)
+    if isinstance(raw_impl, str) and raw_impl != "native":
+        out["implementation"] = raw_impl
+    raw_em = getattr(adapter, "execution_mode", None)
+    if isinstance(raw_em, str) and raw_em != "auto":
+        out["execution_mode"] = raw_em
+    raw_cb = getattr(adapter, "compute_backend", None)
+    if isinstance(raw_cb, str) and raw_cb != "native":
+        out["compute_backend"] = raw_cb
+    try:
+        resolved_cgp = resolve_adapter_cuda_grad_precision(adapter)
+    except ValueError as exc:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="runtime.identity",
+                field="model.cuda_grad_precision",
+                impact="Adapter exposed invalid or inconsistent cuda_grad_precision metadata.",
+                message="Adapter model.cuda_grad_precision must be one of ['bf16', 'fp32', 'tf32'] or null.",
+            )
+        ) from exc
+    if isinstance(resolved_cgp, str):
+        out["cuda_grad_precision"] = resolved_cgp
     raw_ekp = getattr(adapter, "effective_kernel_policy", None)
     if raw_ekp is not None:
         try:
@@ -1413,8 +1497,9 @@ def collect_runtime_provenance(
     root_seed: int,
     eval_seed: int,
     include_jax_devices: bool = True,
+    from_saved_snapshot: bool = False,
 ) -> dict[str, Any]:
-    """Collect honest provenance and explicit evidence gaps (M1 §4)."""
+    """Collect honest provenance and explicit evidence gaps."""
     evidence_gaps: dict[str, str] = {}
     git_commit, git_gap = _detect_git_commit()
     if git_gap is not None:
@@ -1425,6 +1510,7 @@ def collect_runtime_provenance(
         "platform": None,
         "device_count": None,
         "device_kinds": [],
+        "xla_determinism": inspect_xla_determinism_state(),
     }
     peak_gpu_bytes: int | None = None
 
@@ -1461,6 +1547,24 @@ def collect_runtime_provenance(
     if not adapter_id["weights_digest"]:
         evidence_gaps["weights_digest"] = "Adapter did not expose a non-empty weights_digest."
 
+    raw_impl = model_cfg.get("implementation")
+    if raw_impl is not None:
+        eff_req_impl = str(raw_impl)
+    elif from_saved_snapshot:
+        eff_req_impl = legacy_default_implementation_for_tier(resolved_config.precision_policy.tier)
+    else:
+        eff_req_impl = default_implementation_for_tier(resolved_config.precision_policy.tier)
+    if eff_req_impl in CUDA_IMPLEMENTATIONS:
+        raw_cgp = model_cfg.get("cuda_grad_precision")
+        if raw_cgp is not None:
+            eff_req_cgp: str | None = str(raw_cgp)
+        elif from_saved_snapshot:
+            eff_req_cgp = LEGACY_DEFAULT_CUDA_GRAD_PRECISION
+        else:
+            eff_req_cgp = default_cuda_grad_precision_for_implementation(eff_req_impl)
+    else:
+        eff_req_cgp = None
+
     code_digest = compute_package_source_digest()
     env_identity = collect_required_environment_identity() if include_jax_devices else None
     return {
@@ -1477,6 +1581,46 @@ def collect_runtime_provenance(
             "model_name": model_cfg.get("model_name"),
             "num_msa": int(model_cfg.get("num_msa", 1024)),
             "msa_sampling": str(model_cfg.get("msa_sampling", "af3")),
+            "precision_tier": resolved_config.precision_policy.tier,
+            "requested_tier": resolved_config.precision_policy.tier,
+            "actual_tier": resolved_config.precision_policy.tier,
+            "implementation": eff_req_impl,
+            "requested_implementation": eff_req_impl,
+            "actual_implementation": str(
+                (adapter_id.get("effective_kernel_policy") or {}).get("execution", {}).get(
+                    "actual_implementation",
+                    eff_req_impl,
+                )
+            ),
+            "execution_mode": str(model_cfg.get("execution_mode", "auto")),
+            "requested_execution_mode": str(model_cfg.get("execution_mode", "auto")),
+            "actual_execution_mode": str(model_cfg.get("execution_mode", "auto")),
+            "requested_backend": str(
+                (adapter_id.get("effective_kernel_policy") or {}).get("execution", {}).get(
+                    "requested_backend",
+                    "sbp_cuda_r10"
+                    if eff_req_impl in CUDA_IMPLEMENTATIONS
+                    else "jax_xla_tokamax_triton_cublas",
+                )
+            ),
+            "actual_backend": str(
+                (adapter_id.get("effective_kernel_policy") or {}).get("execution", {}).get(
+                    "actual_backend",
+                    "jax_xla_tokamax_triton_cublas",
+                )
+            ),
+            "fallback_occurred": bool(
+                (adapter_id.get("effective_kernel_policy") or {}).get("execution", {}).get(
+                    "fallback_occurred", False
+                )
+            ),
+            "fallback_reason": (adapter_id.get("effective_kernel_policy") or {}).get("execution", {}).get(
+                "fallback_reason", None
+            ),
+            "requested_cuda_grad_precision": eff_req_cgp,
+            # Actual execution precision starts as None until observed CUDA calls run
+            # (synced by _finalize_provenance_metrics; configured precision lives in effective_kernel_policy).
+            "actual_cuda_grad_precision": None,
             "msa_selection": summarize_prepared_msa_selection(
                 prepared,
                 num_msa=int(model_cfg.get("num_msa", 1024)),
@@ -1510,7 +1654,271 @@ def collect_runtime_provenance(
     }
 
 
-def _finalize_provenance_metrics(provenance: dict[str, Any], *, elapsed_seconds: float) -> dict[str, Any]:
+def snapshot_fast_cuda_execution(adapter: Any) -> dict[str, Any] | None:
+    """Capture pre-run Fast CUDA call counters so reused adapters emit exact per-run deltas."""
+    fn = getattr(adapter, "fast_cuda_execution_stats", None)
+    if not callable(fn):
+        return None
+    raw = fn()
+    if not isinstance(raw, Mapping):
+        return None
+    out_snap: dict[str, Any] = {
+        "fast_cuda_configured": bool(raw.get("fast_cuda_configured", False)),
+        "requested_implementation": str(
+            raw.get("requested_implementation")
+            or getattr(adapter, "implementation", "native")
+        ),
+        "init_fallback_reason": raw.get("init_fallback_reason"),
+        "cuda_calls": int(raw.get("cuda_calls", 0)),
+        "runtime_jax_fallback_calls": int(raw.get("runtime_jax_fallback_calls", 0)),
+        "runtime_fallback_counts": {
+            str(k): int(v) for k, v in (raw.get("runtime_fallback_counts") or {}).items()
+        },
+    }
+    if "cuda_backward_calls" in raw:
+        out_snap["cuda_backward_calls"] = int(raw["cuda_backward_calls"])
+    if "cuda_template_backward_ran_calls" in raw:
+        out_snap["cuda_template_backward_ran_calls"] = int(raw["cuda_template_backward_ran_calls"])
+    for k in (
+        "requested_cuda_grad_precision",
+        "cuda_prefix_precision",
+        "cuda_grad_precision",
+        "cuda_allow_graph",
+        "cuda_template_gradient",
+    ):
+        if k in raw:
+            out_snap[k] = raw[k]
+    return out_snap
+
+
+def summarize_fast_cuda_execution(
+    adapter: Any,
+    start_snapshot: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Summarize actual per-run CUDA vs JAX fallback execution without mutating model identity."""
+    end = snapshot_fast_cuda_execution(adapter)
+    if end is None:
+        return None
+    s_cuda = int(start_snapshot.get("cuda_calls", 0)) if isinstance(start_snapshot, Mapping) else 0
+    s_fb = int(start_snapshot.get("runtime_jax_fallback_calls", 0)) if isinstance(start_snapshot, Mapping) else 0
+    s_counts = (
+        dict(start_snapshot.get("runtime_fallback_counts") or {})
+        if isinstance(start_snapshot, Mapping)
+        else {}
+    )
+    cuda_calls = max(0, int(end["cuda_calls"]) - s_cuda)
+    fb_calls = max(0, int(end["runtime_jax_fallback_calls"]) - s_fb)
+    delta_counts: dict[str, int] = {}
+    for reason, cnt in sorted(end["runtime_fallback_counts"].items()):
+        d = int(cnt) - int(s_counts.get(reason, 0))
+        if d > 0:
+            delta_counts[reason] = d
+    configured = bool(end["fast_cuda_configured"])
+    req_impl = str(end.get("requested_implementation") or "native")
+    init_fb = end.get("init_fallback_reason")
+    if not configured and cuda_calls == 0 and fb_calls == 0 and req_impl not in CUDA_IMPLEMENTATIONS:
+        return None
+    if not configured:
+        eff_backend = "jax_fallback"
+    elif cuda_calls > 0 and fb_calls == 0:
+        eff_backend = "sbp_cuda_r10"
+    elif cuda_calls == 0 and fb_calls > 0:
+        eff_backend = "jax_fallback"
+    elif cuda_calls > 0 and fb_calls > 0:
+        eff_backend = "mixed_cuda_and_jax_fallback"
+    else:
+        eff_backend = "configured_cuda_no_calls"
+    fallback_occurred = bool((not configured) or fb_calls > 0)
+    if req_impl == "balanced_cuda":
+        actual_impl = "balanced_jax" if fallback_occurred else "balanced_cuda"
+    elif req_impl == "fast":
+        actual_impl = "fast_jax_fallback" if fallback_occurred else "fast"
+    else:
+        actual_impl = req_impl
+    all_reasons = list(delta_counts.keys())
+    if init_fb is not None and str(init_fb) not in all_reasons:
+        all_reasons.insert(0, str(init_fb))
+    summary: dict[str, Any] = {
+        "fast_cuda_configured": configured,
+        "requested_implementation": req_impl,
+        "actual_implementation": actual_impl,
+        "fallback_occurred": fallback_occurred,
+        "init_fallback_reason": None if init_fb is None else str(init_fb),
+        "effective_runtime_backend": eff_backend,
+        "cuda_calls": cuda_calls,
+        "runtime_jax_fallback_calls": fb_calls,
+        "runtime_fallback_reasons": all_reasons,
+        "runtime_fallback_counts": delta_counts,
+    }
+    if "cuda_backward_calls" in end:
+        s_bwd = int(start_snapshot.get("cuda_backward_calls", 0)) if isinstance(start_snapshot, Mapping) else 0
+        summary["cuda_backward_calls"] = max(0, int(end["cuda_backward_calls"]) - s_bwd)
+    if "cuda_template_backward_ran_calls" in end:
+        s_tbwd = int(start_snapshot.get("cuda_template_backward_ran_calls", 0)) if isinstance(start_snapshot, Mapping) else 0
+        summary["cuda_template_backward_ran_calls"] = max(0, int(end["cuda_template_backward_ran_calls"]) - s_tbwd)
+    raw_req_cgp = end.get("requested_cuda_grad_precision")
+    if raw_req_cgp is None and req_impl in CUDA_IMPLEMENTATIONS:
+        try:
+            raw_req_cgp = resolve_adapter_cuda_grad_precision(
+                adapter,
+                implementation=req_impl,  # type: ignore[arg-type]
+            )
+        except ValueError:
+            raw_req_cgp = None
+    if raw_req_cgp is None and req_impl in CUDA_IMPLEMENTATIONS:
+        raw_req_cgp = (
+            str(end["cuda_grad_precision"]).lower()
+            if end.get("cuda_grad_precision") is not None
+            else default_cuda_grad_precision_for_implementation(req_impl)
+        )
+    req_cgp_norm = None if raw_req_cgp is None else str(raw_req_cgp).lower()
+    raw_end_cgp = end.get("cuda_grad_precision")
+    end_cgp_norm = None if raw_end_cgp is None else str(raw_end_cgp).lower()
+    if (
+        eff_backend in ("jax_fallback", "configured_cuda_no_calls")
+        or not configured
+        or cuda_calls == 0
+    ):
+        actual_cgp: str | None = None
+    elif eff_backend == "mixed_cuda_and_jax_fallback":
+        base_cgp = end_cgp_norm or req_cgp_norm or default_cuda_grad_precision_for_implementation(req_impl)
+        actual_cgp = f"mixed_{base_cgp}_and_jax_fallback"
+    else:
+        actual_cgp = end_cgp_norm or req_cgp_norm
+    summary["requested_cuda_grad_precision"] = req_cgp_norm
+    summary["actual_cuda_grad_precision"] = actual_cgp
+    for k in ("cuda_prefix_precision", "cuda_grad_precision", "cuda_allow_graph", "cuda_template_gradient"):
+        if k in end:
+            # Never claim an actual CUDA grad precision when zero CUDA calls executed.
+            if k == "cuda_grad_precision" and (
+                eff_backend in ("jax_fallback", "configured_cuda_no_calls") or cuda_calls == 0
+            ):
+                continue
+            summary[k] = end[k]
+    return summary
+
+
+def build_execution_summary(
+    *,
+    precision_tier: str,
+    requested_implementation: str,
+    execution_mode: str,
+    adapter: Any,
+    fast_cuda_execution: Mapping[str, Any] | None = None,
+    requested_cuda_grad_precision: str | None = None,
+) -> dict[str, Any]:
+    """Build unified requested/actual tier, implementation, mode, backend, and fallback summary."""
+    ekp_exec: Mapping[str, Any] = {}
+    ekp_cb: Mapping[str, Any] = {}
+    raw_ekp = getattr(adapter, "effective_kernel_policy", None)
+    if callable(raw_ekp):
+        raw_ekp = raw_ekp()
+    if isinstance(raw_ekp, Mapping):
+        if isinstance(raw_ekp.get("execution"), Mapping):
+            ekp_exec = raw_ekp["execution"]
+        if isinstance(raw_ekp.get("compute_backend"), Mapping):
+            ekp_cb = raw_ekp["compute_backend"]
+
+    req_tier = str(precision_tier)
+    req_impl = str(requested_implementation)
+    req_mode = str(execution_mode)
+    req_backend = str(
+        ekp_exec.get(
+            "requested_backend",
+            "sbp_cuda_r10" if req_impl in CUDA_IMPLEMENTATIONS else "jax_xla_tokamax_triton_cublas",
+        )
+    )
+    act_impl = str(ekp_exec.get("actual_implementation", req_impl))
+    act_backend = str(ekp_exec.get("actual_backend", "jax_xla_tokamax_triton_cublas"))
+    fb_occurred = bool(ekp_exec.get("fallback_occurred", False))
+    fb_reason = ekp_exec.get("fallback_reason", None)
+    fb_reason_str = None if fb_reason is None else str(fb_reason)
+
+    if fast_cuda_execution is not None:
+        act_impl = str(fast_cuda_execution.get("actual_implementation", act_impl))
+        fb_occurred = bool(fast_cuda_execution.get("fallback_occurred", fb_occurred))
+        eff_rt_backend = str(fast_cuda_execution.get("effective_runtime_backend", act_backend))
+        if fb_occurred:
+            act_backend = eff_rt_backend
+            reasons = fast_cuda_execution.get("runtime_fallback_reasons")
+            if isinstance(reasons, (list, tuple)) and len(reasons) > 0:
+                fb_reason_str = str(reasons[0])
+            elif fast_cuda_execution.get("init_fallback_reason") is not None:
+                fb_reason_str = str(fast_cuda_execution["init_fallback_reason"])
+        else:
+            if eff_rt_backend == "sbp_cuda_r10":
+                act_backend = "sbp_cuda_r10"
+            elif eff_rt_backend == "configured_cuda_no_calls" and bool(
+                fast_cuda_execution.get("fast_cuda_configured", False)
+            ):
+                act_backend = "sbp_cuda_r10"
+            fb_reason_str = None
+
+    req_cgp: str | None = None
+    act_cgp: str | None = None
+    if req_impl in CUDA_IMPLEMENTATIONS:
+        raw_req_cgp = requested_cuda_grad_precision
+        if raw_req_cgp is None and fast_cuda_execution is not None:
+            raw_req_cgp = fast_cuda_execution.get("requested_cuda_grad_precision")
+        if raw_req_cgp is None:
+            try:
+                raw_req_cgp = resolve_adapter_cuda_grad_precision(
+                    adapter,
+                    implementation=req_impl,  # type: ignore[arg-type]
+                )
+            except ValueError:
+                raw_req_cgp = None
+        if raw_req_cgp is None and ekp_cb.get("cuda_grad_precision") is not None:
+            raw_req_cgp = str(ekp_cb["cuda_grad_precision"]).lower()
+        req_cgp = (
+            default_cuda_grad_precision_for_implementation(req_impl)
+            if raw_req_cgp is None
+            else str(raw_req_cgp).lower()
+        )
+        if fast_cuda_execution is not None and "actual_cuda_grad_precision" in fast_cuda_execution:
+            raw_act_cgp = fast_cuda_execution["actual_cuda_grad_precision"]
+            act_cgp = None if raw_act_cgp is None else str(raw_act_cgp).lower()
+        elif fast_cuda_execution is not None:
+            eff_rt_backend = str(fast_cuda_execution.get("effective_runtime_backend", act_backend))
+            obs_cuda_calls = int(fast_cuda_execution.get("cuda_calls", 0))
+            if (
+                eff_rt_backend in ("jax_fallback", "configured_cuda_no_calls")
+                or not bool(fast_cuda_execution.get("fast_cuda_configured", False))
+                or obs_cuda_calls == 0
+            ):
+                act_cgp = None
+            elif eff_rt_backend == "mixed_cuda_and_jax_fallback":
+                raw_base = fast_cuda_execution.get("cuda_grad_precision") or ekp_cb.get("cuda_grad_precision") or req_cgp
+                act_cgp = f"mixed_{str(raw_base).lower()}_and_jax_fallback"
+            else:
+                raw_base = fast_cuda_execution.get("cuda_grad_precision") or ekp_cb.get("cuda_grad_precision") or req_cgp
+                act_cgp = str(raw_base).lower()
+        else:
+            # Without runtime call counters, zero CUDA calls are proven; keep actual precision None.
+            act_cgp = None
+
+    return {
+        "requested_tier": req_tier,
+        "actual_tier": req_tier,
+        "requested_implementation": req_impl,
+        "actual_implementation": act_impl,
+        "requested_execution_mode": req_mode,
+        "actual_execution_mode": req_mode,
+        "requested_backend": req_backend,
+        "actual_backend": act_backend,
+        "requested_cuda_grad_precision": req_cgp,
+        "actual_cuda_grad_precision": act_cgp,
+        "fallback_occurred": fb_occurred,
+        "fallback_reason": fb_reason_str,
+    }
+
+
+def _finalize_provenance_metrics(
+    provenance: dict[str, Any],
+    *,
+    elapsed_seconds: float,
+    fast_cuda_execution: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     out = _thaw_json(provenance)
     rm = dict(out.get("resource_metrics", {}))
     rm["wall_seconds"] = float(elapsed_seconds)
@@ -1534,6 +1942,37 @@ def _finalize_provenance_metrics(provenance: dict[str, Any], *, elapsed_seconds:
     except Exception:
         pass
     out["resource_metrics"] = rm
+    if fast_cuda_execution is not None:
+        fce = _thaw_json(fast_cuda_execution)
+        out["fast_cuda_execution"] = fce
+        # Sync top-level provenance.model actual execution fields from real runtime counts
+        # while keeping static model.effective_kernel_policy untouched for resume identity.
+        model_meta = out.get("model")
+        if isinstance(model_meta, dict):
+            model_meta["actual_implementation"] = str(
+                fce.get("actual_implementation", model_meta.get("actual_implementation", ""))
+            )
+            fb_occ = bool(fce.get("fallback_occurred", False))
+            model_meta["fallback_occurred"] = fb_occ
+            eff_rt_backend = str(fce.get("effective_runtime_backend", ""))
+            if fb_occ:
+                if eff_rt_backend:
+                    model_meta["actual_backend"] = eff_rt_backend
+                reasons = fce.get("runtime_fallback_reasons")
+                if isinstance(reasons, list) and reasons:
+                    model_meta["fallback_reason"] = str(reasons[0])
+                elif fce.get("init_fallback_reason") is not None:
+                    model_meta["fallback_reason"] = str(fce["init_fallback_reason"])
+            else:
+                if eff_rt_backend in ("sbp_cuda_r10", "configured_cuda_no_calls") and bool(
+                    fce.get("fast_cuda_configured", False)
+                ):
+                    model_meta["actual_backend"] = "sbp_cuda_r10"
+                model_meta["fallback_reason"] = None
+            if "requested_cuda_grad_precision" in fce:
+                model_meta["requested_cuda_grad_precision"] = fce["requested_cuda_grad_precision"]
+            if "actual_cuda_grad_precision" in fce:
+                model_meta["actual_cuda_grad_precision"] = fce["actual_cuda_grad_precision"]
     return out
 
 
@@ -1549,7 +1988,7 @@ def build_snapshot_compatibility(
     root_seed: int,
     eval_seed: int,
 ) -> dict[str, Any]:
-    """Build strict compatibility metadata stored in every confirmed Snapshot (M1 §4)."""
+    """Build strict compatibility metadata stored in every confirmed Snapshot."""
     model_cfg = resolved_config.effective.get("model", {})
     adapter_id = _collect_adapter_identity(adapter)
     pkg_ver = _get_package_version().strip()
@@ -1616,6 +2055,12 @@ def build_snapshot_compatibility(
                 else "af3"
             ),
             "msa_selection_digests": extract_msa_selection_digests(prepared),
+            **(
+                {"implementation": str(model_cfg["implementation"])}
+                if isinstance(model_cfg.get("implementation"), str)
+                and model_cfg.get("implementation") != "native"
+                else {}
+            ),
             **adapter_id,
         },
         "extensions": {
@@ -1859,7 +2304,7 @@ def _filter_run_control_requests(
 
 
 # ---------------------------------------------------------------------------
-# Runtime Loop Hooks (bridges M3 core.engine.run_loop to JobStore & ResultTracker)
+# Commit, checkpoint and terminal publication
 # ---------------------------------------------------------------------------
 
 class RuntimeLoopHooks:
@@ -1906,9 +2351,150 @@ class RuntimeLoopHooks:
         self._active_checkpoint_req_ids: list[str] = []
         self._checkpointed_commits_in_session: set[int] = set()
         self._num_opt_steps: int = len(tracker.opt_history)
-        # N1: Cache the actual schedule_state S_t that executes update step t
+        # Retain the schedule that produced the update. The next commit already carries S_{t+1}.
         # (S_0 captured on commit_seq=0 for new runs; S_k seeded from snapshot for resumed runs).
         self._last_schedule_state: ScheduleState | None = initial_schedule_state
+
+    def publish_results(
+        self,
+        *,
+        final_status: RunStatus,
+        final_loop_state: LoopState,
+        stop_reason: str | None,
+        adapter: AF3AdapterProtocol,
+        fast_cuda_start: Mapping[str, Any] | None,
+    ) -> tuple[RunStatus, dict[str, Any]]:
+        """Publish final and best from confirmed commits of a new or resumed run.
+
+        A stop before the first commit is handled separately by execute_run.
+        Settle pending requests under the same lock as the terminal revision.
+        Only update their live mirror after the revision is durable.
+        """
+        store = self.store
+        run_id = store.run_id
+        tracker = self.tracker
+        commit_distogram_refs = self.commit_distogram_refs
+        parent_ref = self.parent_ref
+        final_res, best_res, res_diag = tracker.build_results(
+            final_status,
+            run_id=run_id,
+            has_pending_evals=False,
+            expected_last_commit_seq=final_loop_state.commit_seq,
+        )
+        final_dict = (
+            result_to_dict(final_res, distogram_file_refs=commit_distogram_refs[final_res.commit_seq])
+            if final_res is not None
+            else None
+        )
+        best_dict = (
+            result_to_dict(best_res, distogram_file_refs=commit_distogram_refs[best_res.commit_seq])
+            if best_res is not None
+            else None
+        )
+        is_stopped = final_status == RunStatus.STOPPED
+        exportable = bool(
+            res_diag is None
+            and final_dict is not None
+            and best_dict is not None
+            and final_dict.get("available") is True
+            and best_dict.get("available") is True
+        )
+        if res_diag is not None:
+            status_note = res_diag.message
+        elif parent_ref is not None:
+            status_note = (
+                "Resumed run stopped early with complete confirmed final and best results."
+                if is_stopped
+                else "Resumed run completed full scheduled trajectory with verified final and best results."
+            )
+        else:
+            status_note = (
+                "Stopped early with complete confirmed final and best results."
+                if is_stopped
+                else "Completed full scheduled trajectory with verified final and best results."
+            )
+        elapsed = time.perf_counter() - self.t0_wall
+        fast_cuda_exec = summarize_fast_cuda_execution(adapter, fast_cuda_start)
+        final_prov = _finalize_provenance_metrics(
+            self.provenance, elapsed_seconds=elapsed, fast_cuda_execution=fast_cuda_exec
+        )
+
+        store.append_event(
+            f"terminal_{final_status.value.lower()}",
+            {
+                "commit_seq": final_loop_state.commit_seq,
+                "stopped_early": is_stopped,
+                "stop_reason": stop_reason,
+                "exportable": exportable,
+            },
+        )
+        with store.control_lock():
+            reqs = _filter_run_control_requests(
+                store.read_control_requests_unlocked(),
+                run_id=run_id,
+            )
+            now = utc_now_iso()
+            next_rev = store.revision + 1
+            for r in reqs:
+                if r.get("status") != RequestStatus.ACCEPTED.value:
+                    continue
+                r["resolved_at_utc"] = now
+                r["updated_at_utc"] = now
+                r["manifest_revision"] = next_rev
+                if final_status == RunStatus.COMPLETED:
+                    r["status"] = RequestStatus.REJECTED.value
+                    r["reason"] = "run_completed_before_control"
+                elif r.get("kind") == "stop":
+                    r["status"] = RequestStatus.DONE.value
+                    r["commit_seq"] = final_loop_state.commit_seq
+                else:
+                    r["status"] = RequestStatus.REJECTED.value
+                    r["reason"] = "run_stopped_before_checkpoint"
+            rev, msha = store.publish_revision(
+                run_status=final_status,
+                config_digest=self.config_digest,
+                input_digest=self.input_digest,
+                eval_protocol_digest=self.eval_protocol.eval_protocol_digest,
+                provenance=final_prov,
+                resumable=self.resumable,
+                non_resumable_reasons=self.non_resumable_reasons,
+                parent_ref=parent_ref,
+                latest_commit_seq=final_loop_state.commit_seq,
+                num_commits=len(tracker.history),
+                num_opt_steps=self._num_opt_steps,
+                final_result=final_dict,
+                best_result=best_dict,
+                results_status_note=status_note,
+                stopped_early=is_stopped,
+                stop_reason=stop_reason,
+                exportable=exportable,
+                elapsed_seconds=elapsed,
+                diagnostic=res_diag,
+                control_requests=reqs,
+                planned_total_steps=self.planned_total_steps,
+            )
+            store.write_control_requests_unlocked(reqs)
+
+        return final_status, _build_run_payload(
+            store=store,
+            revision=rev,
+            manifest_sha256=msha,
+            run_status=final_status,
+            stopped_early=is_stopped,
+            stop_reason=stop_reason,
+            parent_ref=parent_ref,
+            config_digest=self.config_digest,
+            problem_digest=self.input_digest,
+            eval_protocol_digest=self.eval_protocol.eval_protocol_digest,
+            num_commits=len(tracker.history),
+            num_opt_steps=self._num_opt_steps,
+            final_result=final_dict,
+            best_result=best_dict,
+            results_status_note=status_note,
+            exportable=exportable,
+            elapsed_seconds=elapsed,
+            fast_cuda_execution=fast_cuda_exec,
+        )
 
     def _publish_running(
         self,
@@ -2006,7 +2592,7 @@ class RuntimeLoopHooks:
             }
             self.store.write_opt_step(opt_step_idx, opt_payload)
 
-        # 3. Publish authoritative RUNNING revision BEFORE mutating in-memory tracker/counters (B5).
+        # 3. Publish authoritative RUNNING revision before updating the in-memory tracker and counters.
         next_num_commits = len(self.tracker.history) + 1
         next_num_opt_steps = self._num_opt_steps + (1 if opt_loss is not None and opt_step_idx is not None else 0)
         with self.store.control_lock():
@@ -2047,7 +2633,7 @@ class RuntimeLoopHooks:
         self._last_schedule_state = loop_state.schedule_state
 
     def poll_control(self, loop_state: LoopState) -> str:
-        """Poll linearized control queue: completion > checkpoint > stop (M1 §3)."""
+        """Poll linearized control queue: completion > checkpoint > stop."""
         with self.store.control_lock():
             reqs = _filter_run_control_requests(
                 self.store.read_control_requests_unlocked(),
@@ -2509,6 +3095,92 @@ def _verify_compatibility_dict(
                     message="Snapshot model.msa_selection_digests missing or mismatched; cannot resume.",
                 )
             )
+    # Enforce precision_tier & execution_mode compatibility explicitly on resume even when
+    # custom/test adapters omit optional effective_kernel_policy metadata.
+    saved_tier = saved_model.get("precision_tier", "native")
+    active_tier = active_model.get("precision_tier", "native")
+    if (
+        not isinstance(saved_tier, str)
+        or not isinstance(active_tier, str)
+        or saved_tier != active_tier
+    ):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="runtime.resume.compatibility",
+                field=f"{field_prefix}.model.precision_tier",
+                impact="Snapshot precision_tier disagrees with active resume configuration/adapter.",
+                message=(
+                    f"Snapshot model.precision_tier ({saved_tier!r}) disagrees with "
+                    f"active ({active_tier!r}); refusing silent precision tier switch on resume."
+                ),
+            )
+        )
+    saved_impl = saved_model.get(
+        "implementation",
+        legacy_default_implementation_for_tier(saved_tier) if saved_tier in ("native", "balanced", "fast") else "native",
+    )
+    active_impl = active_model.get(
+        "implementation",
+        legacy_default_implementation_for_tier(active_tier) if active_tier in ("native", "balanced", "fast") else "native",
+    )
+    if (
+        not isinstance(saved_impl, str)
+        or not isinstance(active_impl, str)
+        or saved_impl != active_impl
+    ):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="runtime.resume.compatibility",
+                field=f"{field_prefix}.model.implementation",
+                impact="Snapshot implementation disagrees with active resume configuration/adapter.",
+                message=(
+                    f"Snapshot model.implementation ({saved_impl!r}) disagrees with "
+                    f"active ({active_impl!r}); refusing silent implementation switch on resume."
+                ),
+            )
+        )
+    saved_exec_mode = saved_model.get("execution_mode", "auto")
+    active_exec_mode = active_model.get("execution_mode", "auto")
+    if (
+        not isinstance(saved_exec_mode, str)
+        or not isinstance(active_exec_mode, str)
+        or saved_exec_mode != active_exec_mode
+    ):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="runtime.resume.compatibility",
+                field=f"{field_prefix}.model.execution_mode",
+                impact="Snapshot execution_mode disagrees with active resume configuration/adapter.",
+                message=(
+                    f"Snapshot model.execution_mode ({saved_exec_mode!r}) disagrees with "
+                    f"active ({active_exec_mode!r}); refusing silent execution mode switch on resume."
+                ),
+            )
+        )
+    # Enforce compute_backend compatibility explicitly on resume even when custom/test
+    # adapters omit optional effective_kernel_policy metadata (default "native").
+    saved_compute_backend = saved_model.get("compute_backend", "native")
+    active_compute_backend = active_model.get("compute_backend", "native")
+    if (
+        not isinstance(saved_compute_backend, str)
+        or not isinstance(active_compute_backend, str)
+        or saved_compute_backend != active_compute_backend
+    ):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="runtime.resume.compatibility",
+                field=f"{field_prefix}.model.compute_backend",
+                impact="Snapshot compute_backend disagrees with active resume configuration/adapter.",
+                message=(
+                    f"Snapshot model.compute_backend ({saved_compute_backend!r}) disagrees with "
+                    f"active ({active_compute_backend!r}); refusing silent backend switch on resume."
+                ),
+            )
+        )
     saved_ekp = saved_model.get("effective_kernel_policy")
     active_ekp = active_model.get("effective_kernel_policy")
     if saved_ekp is not None:
@@ -2532,6 +3204,68 @@ def _verify_compatibility_dict(
                     message="Snapshot model.effective_kernel_policy mismatch; cannot resume under different kernel policy.",
                 )
             )
+    def _parse_compat_cuda_grad_precision(
+        model_meta: Mapping[str, Any],
+        *,
+        is_cuda_impl: bool,
+    ) -> str | None:
+        if "cuda_grad_precision" not in model_meta or model_meta["cuda_grad_precision"] is None:
+            if not is_cuda_impl:
+                return None
+            # Older snapshots omitted or nulled model.cuda_grad_precision to mean BF16.
+            # Never misinterpret omitted/null legacy CUDA snapshots under the new TF32 default.
+            ekp = model_meta.get("effective_kernel_policy")
+            if isinstance(ekp, Mapping):
+                ekp_cb = ekp.get("compute_backend")
+                if isinstance(ekp_cb, Mapping) and ekp_cb.get("cuda_grad_precision") is not None:
+                    ekp_cgp = str(ekp_cb["cuda_grad_precision"]).strip().lower()
+                    if ekp_cgp in VALID_CUDA_GRAD_PRECISIONS and ekp_cgp != LEGACY_DEFAULT_CUDA_GRAD_PRECISION:
+                        raise HallucinationLabError(
+                            Diagnostic(
+                                code=ErrorCode.INTEGRITY,
+                                phase="runtime.resume.compatibility",
+                                field=f"{field_prefix}.model.cuda_grad_precision",
+                                impact="Compatibility metadata omitted model.cuda_grad_precision while effective_kernel_policy declared non-legacy precision.",
+                                message="Inconsistent omitted model.cuda_grad_precision vs effective_kernel_policy; refusing ambiguous resume.",
+                            )
+                        )
+            return LEGACY_DEFAULT_CUDA_GRAD_PRECISION
+        raw_val = model_meta["cuda_grad_precision"]
+        if type(raw_val) is not str or raw_val not in VALID_CUDA_GRAD_PRECISIONS:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.INTEGRITY,
+                    phase="runtime.resume.compatibility",
+                    field=f"{field_prefix}.model.cuda_grad_precision",
+                    impact="Compatibility metadata contains an invalid model.cuda_grad_precision value.",
+                    message="Malformed model.cuda_grad_precision; expected one of ['bf16', 'fp32', 'tf32'] or null.",
+                )
+            )
+        if not is_cuda_impl:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.INTEGRITY,
+                    phase="runtime.resume.compatibility",
+                    field=f"{field_prefix}.model.cuda_grad_precision",
+                    impact="Non-CUDA compatibility metadata cannot specify model.cuda_grad_precision.",
+                    message="Snapshot model.cuda_grad_precision is only valid for CUDA implementations.",
+                )
+            )
+        return raw_val
+
+    is_cuda_impl = saved_impl in CUDA_IMPLEMENTATIONS
+    saved_cgp = _parse_compat_cuda_grad_precision(saved_model, is_cuda_impl=is_cuda_impl)
+    active_cgp = _parse_compat_cuda_grad_precision(active_model, is_cuda_impl=is_cuda_impl)
+    if saved_cgp != active_cgp:
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.INTEGRITY,
+                phase="runtime.resume.compatibility",
+                field=f"{field_prefix}.model.cuda_grad_precision",
+                impact="Snapshot cuda_grad_precision disagrees with active resume configuration/adapter.",
+                message="Snapshot model.cuda_grad_precision disagrees with active configuration; refusing silent CUDA precision switch on resume.",
+            )
+        )
 
     saved_exts = saved.get("extensions") if isinstance(saved.get("extensions"), Mapping) else {}
     active_exts = active.get("extensions") if isinstance(active.get("extensions"), Mapping) else {}
@@ -2630,7 +3364,7 @@ def prepare_and_verify_resume_state(
 ) -> VerifiedResumeContext:
     """Reconstruct and strictly verify ``V_k, O_k, S_k, K_k, H_k`` read-only before claiming output_dir.
 
-    Guarantees M1 §5 error ordering: ``CONTRACT -> INTEGRITY -> DESTINATION``.
+    Guarantees error ordering: ``CONTRACT -> INTEGRITY -> DESTINATION``.
     """
     from hallucination_lab.core.engine import _validate_resumed_state  # noqa: PLC0415
     from hallucination_lab.core.schedule import (  # noqa: PLC0415
@@ -2791,6 +3525,8 @@ def prepare_and_verify_resume_state(
         aa_bias=aa_bias_val,
         allowed_aa_mask=allowed_aa_mask_val,
     )
+    from hallucination_lab.core.engine import _adapter_execution_identity_digest  # noqa: PLC0415
+
     initial_loop_state = LoopState(
         step_index=k,
         commit_seq=c,
@@ -2804,9 +3540,10 @@ def prepare_and_verify_resume_state(
         schedule_spec_digest=schedule_spec_digest,
         problem_digest=prepared.problem_digest,
         msa_sampling=str(resolved_config.effective.get("model", {}).get("msa_sampling", "af3")),  # type: ignore[arg-type]
+        adapter_identity_digest=_adapter_execution_identity_digest(adapter),
     )
 
-    # 4. Run full M3 engine resume invariants read-only BEFORE claiming output_dir!
+    # Verify the loop state before creating any child files.
     state_ids = tuple(sorted(prepared.state_statics.keys()))
     _validate_resumed_state(
         initial_loop_state=initial_loop_state,
@@ -2848,7 +3585,7 @@ def prepare_and_verify_resume_state(
         file_hashes=snap_file_hashes_raw if isinstance(snap_file_hashes_raw, Mapping) else None,
     )
 
-    # 7. Load & SHA-verify original parent problem blobs (incl. init_vars_blob_rel) BEFORE output_dir claim (A6)
+    # Recheck hashes of parent inputs before creating the child directory.
     raw_file_hashes = snapshot_bundle.snapshot_doc.get("file_hashes")
     if not isinstance(raw_file_hashes, Mapping):
         raise HallucinationLabError(
@@ -2981,8 +3718,9 @@ def _build_run_payload(
     results_status_note: str | None,
     exportable: bool,
     elapsed_seconds: float,
+    fast_cuda_execution: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    out = {
         "run_id": store.run_id,
         "run_dir": str(store.run_dir),
         "revision": revision,
@@ -3003,6 +3741,9 @@ def _build_run_payload(
         "snapshots": [dict(s) for s in store.snapshots],
         "elapsed_seconds": float(elapsed_seconds),
     }
+    if fast_cuda_execution is not None:
+        out["fast_cuda_execution"] = _thaw_json(fast_cuda_execution)
+    return out
 
 
 def _read_committed_control_requests_fallback(store: JobStore) -> list[dict[str, Any]]:
@@ -3138,10 +3879,13 @@ def _publish_abnormal_terminal(
     num_opt_steps: int,
     t0_wall: float,
     planned_total_steps: int | None = None,
+    fast_cuda_execution: Mapping[str, Any] | None = None,
 ) -> tuple[int, str]:
     """Publish terminal INTERRUPTED or FAILED after reconciling staged indices to last confirmed revision."""
     elapsed = time.perf_counter() - t0_wall
-    final_prov = _finalize_provenance_metrics(provenance, elapsed_seconds=elapsed)
+    final_prov = _finalize_provenance_metrics(
+        provenance, elapsed_seconds=elapsed, fast_cuda_execution=fast_cuda_execution
+    )
     note = (
         "Run abnormally interrupted; preserved snapshots remain inspectable but no final results published."
         if run_status == RunStatus.INTERRUPTED
@@ -3205,6 +3949,7 @@ def _finalize_execution_exception(
     num_opt_steps: int,
     t0_wall: float,
     planned_total_steps: int | None = None,
+    fast_cuda_execution: Mapping[str, Any] | None = None,
 ) -> NoReturn:
     """Handle run/resume exceptions strictly from verified on-disk committed state (A2 & A3)."""
     committed_before, probe_diag_before = store.inspect_authoritative_committed_state()
@@ -3239,6 +3984,7 @@ def _finalize_execution_exception(
                 num_opt_steps=num_opt_steps,
                 t0_wall=t0_wall,
                 planned_total_steps=planned_total_steps,
+                fast_cuda_execution=fast_cuda_execution,
             )
         except (_SignalInterrupted, KeyboardInterrupt, Exception) as sec_exc:
             publish_exc = sec_exc
@@ -3364,6 +4110,7 @@ def execute_run(
     on_run_started: Callable[[str, Path], None] | None = None,
 ) -> tuple[RunStatus, dict[str, Any]]:
     """Execute a persistent optimization run inside an exclusive new directory."""
+    configure_deterministic_xla_flags()
     from hallucination_lab.core.backward import BackwardEngine  # noqa: PLC0415
     from hallucination_lab.core.multistate import MultistateBinder  # noqa: PLC0415
     from hallucination_lab.core.engine import run_loop  # noqa: PLC0415
@@ -3373,13 +4120,32 @@ def execute_run(
 
     t0_wall = time.perf_counter()
     run_cfg = resolved_config.effective["run"]
+    model_cfg_eff = resolved_config.effective.get("model", {})
     root_seed = int(run_cfg["root_seed"])
     eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
-    vjp_mode = str(run_cfg["vjp_mode"])
+    eff_impl = model_cfg_eff.get("implementation")
+    if eff_impl is None:
+        eff_impl = default_implementation_for_tier(resolved_config.precision_policy.tier)
+    eff_cb = model_cfg_eff.get("compute_backend")
+    eff_cgp = model_cfg_eff.get("cuda_grad_precision") if str(eff_impl) in CUDA_IMPLEMENTATIONS else None
+    vjp_mode = str(
+        resolve_execution_plan(
+            precision_tier=resolved_config.precision_policy.tier,
+            execution_mode=str(model_cfg_eff.get("execution_mode", "auto")),  # type: ignore[arg-type]
+            implementation=str(eff_impl),  # type: ignore[arg-type]
+            explicit_compute_backend=(None if eff_cb is None else str(eff_cb)),  # type: ignore[arg-type]
+            explicit_precision_tier=(resolved_config.sources.get("precision.tier") in ("config", "override")),
+            explicit_implementation=(resolved_config.sources.get("model.implementation") in ("config", "override")),
+            cuda_grad_precision=eff_cgp,
+            num_states=len(prepared.state_statics),
+            vjp_mode=str(run_cfg["vjp_mode"]),  # type: ignore[arg-type]
+        )["effective_vjp_mode"]
+    )
     return_aux_embeddings = bool(run_cfg["return_aux_embeddings"])
     retain_distograms = bool(run_cfg["retain_distograms"])
 
     schedule_spec_digest = get_schedule_spec_digest(schedule, phase="runtime.init") or ""
+    fast_cuda_start = snapshot_fast_cuda_execution(adapter)
     provenance = collect_runtime_provenance(
         resolved_config=resolved_config,
         prepared=prepared,
@@ -3498,7 +4264,10 @@ def execute_run(
                             r["manifest_revision"] = next_rev
                             r["reason"] = "no_confirmed_commit_before_stop"
                 elapsed = time.perf_counter() - t0_wall
-                final_prov = _finalize_provenance_metrics(provenance, elapsed_seconds=elapsed)
+                fast_cuda_exec_zero = summarize_fast_cuda_execution(adapter, fast_cuda_start)
+                final_prov = _finalize_provenance_metrics(
+                    provenance, elapsed_seconds=elapsed, fast_cuda_execution=fast_cuda_exec_zero
+                )
                 note = "No completed results available before early stop."
                 store.append_event("terminal_stopped_zero_commits", {"stop_reason": "stop_requested_before_first_commit"})
                 rev, msha = store.publish_revision(
@@ -3550,7 +4319,9 @@ def execute_run(
             schedule=schedule,
             representation=SequenceRepresentation(),
             binder=MultistateBinder(),
-            feature_strategy=FeatureStrategy(),
+            feature_strategy=FeatureStrategy(
+                accelerate_ref_conformers=(getattr(adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS)
+            ),
             adapter=adapter,
             opt_loss_fn=opt_loss_fn,
             eval_loss_fn=eval_loss_fn,
@@ -3566,123 +4337,19 @@ def execute_run(
             retain_distograms=retain_distograms,
         )
 
-        final_res, best_res, res_diag = tracker.build_results(
-            engine_res.run_status,
-            run_id=run_id,
-            has_pending_evals=False,
-            expected_last_commit_seq=engine_res.final_loop_state.commit_seq,
-        )
-        final_dict = (
-            result_to_dict(final_res, distogram_file_refs=commit_distogram_refs[final_res.commit_seq])
-            if final_res is not None
+        final_status = engine_res.run_status
+        final_loop_state = engine_res.final_loop_state
+        stop_reason = (
+            (hooks.stop_reason_from_control or engine_res.stop_reason)
+            if final_status == RunStatus.STOPPED
             else None
         )
-        best_dict = (
-            result_to_dict(best_res, distogram_file_refs=commit_distogram_refs[best_res.commit_seq])
-            if best_res is not None
-            else None
-        )
-        is_stopped = engine_res.run_status == RunStatus.STOPPED
-        stop_reason = (hooks.stop_reason_from_control or engine_res.stop_reason) if is_stopped else None
-        exportable = bool(
-            res_diag is None
-            and final_dict is not None
-            and best_dict is not None
-            and final_dict.get("available") is True
-            and best_dict.get("available") is True
-        )
-        status_note = (
-            res_diag.message
-            if res_diag is not None
-            else (
-                "Stopped early with complete confirmed final and best results."
-                if is_stopped
-                else "Completed full scheduled trajectory with verified final and best results."
-            )
-        )
-        elapsed = time.perf_counter() - t0_wall
-        final_prov = _finalize_provenance_metrics(provenance, elapsed_seconds=elapsed)
-
-        store.append_event(
-            f"terminal_{engine_res.run_status.value.lower()}",
-            {
-                "commit_seq": engine_res.final_loop_state.commit_seq,
-                "stopped_early": is_stopped,
-                "stop_reason": stop_reason,
-                "exportable": exportable,
-            },
-        )
-        with store.control_lock():
-            reqs = _filter_run_control_requests(
-                store.read_control_requests_unlocked(),
-                run_id=run_id,
-            )
-            now = utc_now_iso()
-            next_rev = store.revision + 1
-            for r in reqs:
-                if r.get("status") != RequestStatus.ACCEPTED.value:
-                    continue
-                if engine_res.run_status == RunStatus.COMPLETED:
-                    r["status"] = RequestStatus.REJECTED.value
-                    r["resolved_at_utc"] = now
-                    r["updated_at_utc"] = now
-                    r["manifest_revision"] = next_rev
-                    r["reason"] = "run_completed_before_control"
-                elif r.get("kind") == "stop":
-                    r["status"] = RequestStatus.DONE.value
-                    r["resolved_at_utc"] = now
-                    r["updated_at_utc"] = now
-                    r["manifest_revision"] = next_rev
-                    r["commit_seq"] = engine_res.final_loop_state.commit_seq
-                else:
-                    r["status"] = RequestStatus.REJECTED.value
-                    r["resolved_at_utc"] = now
-                    r["updated_at_utc"] = now
-                    r["manifest_revision"] = next_rev
-                    r["reason"] = "run_stopped_before_checkpoint"
-            rev, msha = store.publish_revision(
-                run_status=engine_res.run_status,
-                config_digest=resolved_config.config_digest,
-                input_digest=prepared.problem_digest,
-                eval_protocol_digest=eval_protocol.eval_protocol_digest,
-                provenance=final_prov,
-                resumable=resumable,
-                non_resumable_reasons=non_resumable_reasons,
-                parent_ref=None,
-                latest_commit_seq=engine_res.final_loop_state.commit_seq,
-                num_commits=len(tracker.history),
-                num_opt_steps=hooks._num_opt_steps,
-                final_result=final_dict,
-                best_result=best_dict,
-                results_status_note=status_note,
-                stopped_early=is_stopped,
-                stop_reason=stop_reason,
-                exportable=exportable,
-                elapsed_seconds=elapsed,
-                diagnostic=res_diag,
-                control_requests=reqs,
-                planned_total_steps=int(schedule.total_steps),
-            )
-            store.write_control_requests_unlocked(reqs)
-
-        return engine_res.run_status, _build_run_payload(
-            store=store,
-            revision=rev,
-            manifest_sha256=msha,
-            run_status=engine_res.run_status,
-            stopped_early=is_stopped,
+        return hooks.publish_results(
+            final_status=final_status,
+            final_loop_state=final_loop_state,
             stop_reason=stop_reason,
-            parent_ref=None,
-            config_digest=resolved_config.config_digest,
-            problem_digest=prepared.problem_digest,
-            eval_protocol_digest=eval_protocol.eval_protocol_digest,
-            num_commits=len(tracker.history),
-            num_opt_steps=hooks._num_opt_steps,
-            final_result=final_dict,
-            best_result=best_dict,
-            results_status_note=status_note,
-            exportable=exportable,
-            elapsed_seconds=elapsed,
+            adapter=adapter,
+            fast_cuda_start=fast_cuda_start,
         )
 
     except (_SignalInterrupted, KeyboardInterrupt) as exc:
@@ -3713,6 +4380,7 @@ def execute_run(
             num_opt_steps=hooks._num_opt_steps,
             t0_wall=t0_wall,
             planned_total_steps=int(schedule.total_steps),
+            fast_cuda_execution=summarize_fast_cuda_execution(adapter, fast_cuda_start),
         )
 
     except HallucinationLabError as exc:
@@ -3750,6 +4418,7 @@ def execute_run(
             num_opt_steps=hooks._num_opt_steps,
             t0_wall=t0_wall,
             planned_total_steps=int(schedule.total_steps),
+            fast_cuda_execution=summarize_fast_cuda_execution(adapter, fast_cuda_start),
         )
 
     except Exception as exc:
@@ -3779,6 +4448,7 @@ def execute_run(
             num_opt_steps=hooks._num_opt_steps,
             t0_wall=t0_wall,
             planned_total_steps=int(schedule.total_steps),
+            fast_cuda_execution=summarize_fast_cuda_execution(adapter, fast_cuda_start),
         )
 
     finally:
@@ -3805,6 +4475,7 @@ def execute_resume(
     on_run_started: Callable[[str, Path], None] | None = None,
 ) -> tuple[RunStatus, dict[str, Any]]:
     """Execute a verified cross-process resumed job into an exclusive new directory (parent strictly read-only)."""
+    configure_deterministic_xla_flags()
     from hallucination_lab.core.backward import BackwardEngine  # noqa: PLC0415
     from hallucination_lab.core.multistate import MultistateBinder  # noqa: PLC0415
     from hallucination_lab.core.engine import run_loop  # noqa: PLC0415
@@ -3813,12 +4484,49 @@ def execute_resume(
 
     t0_wall = time.perf_counter()
     run_cfg = resolved_config.effective["run"]
+    model_cfg_eff = resolved_config.effective.get("model", {})
     root_seed = int(run_cfg["root_seed"])
     eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
-    vjp_mode = str(run_cfg["vjp_mode"])
+    raw_resume_impl = model_cfg_eff.get("implementation")
+    if raw_resume_impl is not None:
+        resume_impl = str(raw_resume_impl)
+    else:
+        ad_impl = getattr(adapter, "implementation", None)
+        if isinstance(ad_impl, str) and ad_impl in VALID_IMPLEMENTATIONS:
+            resume_impl = ad_impl
+        else:
+            resume_impl = legacy_default_implementation_for_tier(resolved_config.precision_policy.tier)
+    resume_cb = model_cfg_eff.get("compute_backend")
+    if resume_impl in CUDA_IMPLEMENTATIONS:
+        raw_resume_cgp = model_cfg_eff.get("cuda_grad_precision")
+        if raw_resume_cgp is None:
+            ad_cgp = getattr(adapter, "cuda_grad_precision", None)
+            resume_cgp = (
+                ad_cgp
+                if isinstance(ad_cgp, str) and ad_cgp in VALID_CUDA_GRAD_PRECISIONS
+                else LEGACY_DEFAULT_CUDA_GRAD_PRECISION
+            )
+        else:
+            resume_cgp = str(raw_resume_cgp)
+    else:
+        resume_cgp = None
+    vjp_mode = str(
+        resolve_execution_plan(
+            precision_tier=resolved_config.precision_policy.tier,
+            execution_mode=str(model_cfg_eff.get("execution_mode", "auto")),  # type: ignore[arg-type]
+            implementation=resume_impl,  # type: ignore[arg-type]
+            explicit_compute_backend=(None if resume_cb is None else str(resume_cb)),  # type: ignore[arg-type]
+            explicit_precision_tier=(resolved_config.sources.get("precision.tier") in ("config", "override")),
+            explicit_implementation=(resolved_config.sources.get("model.implementation") in ("config", "override")),
+            cuda_grad_precision=resume_cgp,
+            num_states=len(prepared.state_statics),
+            vjp_mode=str(run_cfg["vjp_mode"]),  # type: ignore[arg-type]
+        )["effective_vjp_mode"]
+    )
     return_aux_embeddings = bool(run_cfg["return_aux_embeddings"])
     retain_distograms = bool(run_cfg["retain_distograms"])
 
+    fast_cuda_start = snapshot_fast_cuda_execution(adapter)
     provenance = collect_runtime_provenance(
         resolved_config=resolved_config,
         prepared=prepared,
@@ -3829,6 +4537,7 @@ def execute_resume(
         root_seed=root_seed,
         eval_seed=eval_seed,
         include_jax_devices=True,
+        from_saved_snapshot=True,
     )
     parent_ref = dict(resume_ctx.parent_ref)
     parent_run_dir = resume_ctx.snapshot_bundle.parent_run_dir
@@ -3889,7 +4598,7 @@ def execute_resume(
             commit_distogram_refs[ev.commit_seq] = copied_drefs
             tracker.record_commit(ev)
 
-        # Re-read and strictly verify all required parent opt_steps [0..k-1] immediately before copying (B3b)
+        # Re-read and strictly verify all required parent opt_steps [0..k-1] immediately before copying
         resume_snap_hashes = resume_ctx.snapshot_bundle.snapshot_doc.get("file_hashes")
         verified_opt_steps = _load_verified_parent_opt_steps(
             parent_run_dir,
@@ -3953,7 +4662,9 @@ def execute_resume(
                 schedule=schedule,
                 representation=SequenceRepresentation(),
                 binder=MultistateBinder(),
-                feature_strategy=FeatureStrategy(),
+                feature_strategy=FeatureStrategy(
+                    accelerate_ref_conformers=(getattr(adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS)
+                ),
                 adapter=adapter,
                 opt_loss_fn=opt_loss_fn,
                 eval_loss_fn=eval_loss_fn,
@@ -3978,122 +4689,12 @@ def execute_resume(
                 else None
             )
 
-        final_res, best_res, res_diag = tracker.build_results(
-            final_status,
-            run_id=run_id,
-            has_pending_evals=False,
-            expected_last_commit_seq=final_loop_state.commit_seq,
-        )
-        final_dict = (
-            result_to_dict(final_res, distogram_file_refs=commit_distogram_refs[final_res.commit_seq])
-            if final_res is not None
-            else None
-        )
-        best_dict = (
-            result_to_dict(best_res, distogram_file_refs=commit_distogram_refs[best_res.commit_seq])
-            if best_res is not None
-            else None
-        )
-        is_stopped = final_status == RunStatus.STOPPED
-        exportable = bool(
-            res_diag is None
-            and final_dict is not None
-            and best_dict is not None
-            and final_dict.get("available") is True
-            and best_dict.get("available") is True
-        )
-        status_note = (
-            res_diag.message
-            if res_diag is not None
-            else (
-                "Resumed run stopped early with complete confirmed final and best results."
-                if is_stopped
-                else "Resumed run completed full scheduled trajectory with verified final and best results."
-            )
-        )
-        elapsed = time.perf_counter() - t0_wall
-        final_prov = _finalize_provenance_metrics(provenance, elapsed_seconds=elapsed)
-
-        store.append_event(
-            f"terminal_{final_status.value.lower()}",
-            {
-                "commit_seq": final_loop_state.commit_seq,
-                "stopped_early": is_stopped,
-                "stop_reason": stop_reason,
-                "exportable": exportable,
-            },
-        )
-        with store.control_lock():
-            reqs = _filter_run_control_requests(
-                store.read_control_requests_unlocked(),
-                run_id=run_id,
-            )
-            now = utc_now_iso()
-            next_rev = store.revision + 1
-            for r in reqs:
-                if r.get("status") != RequestStatus.ACCEPTED.value:
-                    continue
-                if final_status == RunStatus.COMPLETED:
-                    r["status"] = RequestStatus.REJECTED.value
-                    r["resolved_at_utc"] = now
-                    r["updated_at_utc"] = now
-                    r["manifest_revision"] = next_rev
-                    r["reason"] = "run_completed_before_control"
-                elif r.get("kind") == "stop":
-                    r["status"] = RequestStatus.DONE.value
-                    r["resolved_at_utc"] = now
-                    r["updated_at_utc"] = now
-                    r["manifest_revision"] = next_rev
-                    r["commit_seq"] = final_loop_state.commit_seq
-                else:
-                    r["status"] = RequestStatus.REJECTED.value
-                    r["resolved_at_utc"] = now
-                    r["updated_at_utc"] = now
-                    r["manifest_revision"] = next_rev
-                    r["reason"] = "run_stopped_before_checkpoint"
-            rev, msha = store.publish_revision(
-                run_status=final_status,
-                config_digest=resolved_config.config_digest,
-                input_digest=prepared.problem_digest,
-                eval_protocol_digest=eval_protocol.eval_protocol_digest,
-                provenance=final_prov,
-                resumable=True,
-                non_resumable_reasons=(),
-                parent_ref=parent_ref,
-                latest_commit_seq=final_loop_state.commit_seq,
-                num_commits=len(tracker.history),
-                num_opt_steps=hooks._num_opt_steps,
-                final_result=final_dict,
-                best_result=best_dict,
-                results_status_note=status_note,
-                stopped_early=is_stopped,
-                stop_reason=stop_reason,
-                exportable=exportable,
-                elapsed_seconds=elapsed,
-                diagnostic=res_diag,
-                control_requests=reqs,
-                planned_total_steps=int(schedule.total_steps),
-            )
-            store.write_control_requests_unlocked(reqs)
-
-        return final_status, _build_run_payload(
-            store=store,
-            revision=rev,
-            manifest_sha256=msha,
-            run_status=final_status,
-            stopped_early=is_stopped,
+        return hooks.publish_results(
+            final_status=final_status,
+            final_loop_state=final_loop_state,
             stop_reason=stop_reason,
-            parent_ref=parent_ref,
-            config_digest=resolved_config.config_digest,
-            problem_digest=prepared.problem_digest,
-            eval_protocol_digest=eval_protocol.eval_protocol_digest,
-            num_commits=len(tracker.history),
-            num_opt_steps=hooks._num_opt_steps,
-            final_result=final_dict,
-            best_result=best_dict,
-            results_status_note=status_note,
-            exportable=exportable,
-            elapsed_seconds=elapsed,
+            adapter=adapter,
+            fast_cuda_start=fast_cuda_start,
         )
 
     except (_SignalInterrupted, KeyboardInterrupt) as exc:
@@ -4124,6 +4725,7 @@ def execute_resume(
             num_opt_steps=hooks._num_opt_steps,
             t0_wall=t0_wall,
             planned_total_steps=int(schedule.total_steps),
+            fast_cuda_execution=summarize_fast_cuda_execution(adapter, fast_cuda_start),
         )
 
     except HallucinationLabError as exc:
@@ -4161,6 +4763,7 @@ def execute_resume(
             num_opt_steps=hooks._num_opt_steps,
             t0_wall=t0_wall,
             planned_total_steps=int(schedule.total_steps),
+            fast_cuda_execution=summarize_fast_cuda_execution(adapter, fast_cuda_start),
         )
 
     except Exception as exc:
@@ -4190,6 +4793,7 @@ def execute_resume(
             num_opt_steps=hooks._num_opt_steps,
             t0_wall=t0_wall,
             planned_total_steps=int(schedule.total_steps),
+            fast_cuda_execution=summarize_fast_cuda_execution(adapter, fast_cuda_start),
         )
 
     finally:

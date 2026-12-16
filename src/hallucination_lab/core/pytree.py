@@ -1,19 +1,9 @@
-"""Unified pure-numeric JAX PyTree packing/unpacking & pre-trace validation.
+"""Pack numeric arrays into the nested containers JAX calls PyTrees.
 
-Shared pure-numeric PyTree interface for the AF3 adapter and backward passes.
-
-Architectural invariants:
-1. ``contracts.py`` stays pure Python stdlib (zero JAX import).
-2. Every JAX-registered numeric PyTree container in this module has
-   ``meta_fields = ()``: ONLY numeric array leaves enter ``jax.jit`` / ``jax.vjp``
-   / ``jax.jvp`` traces.
-3. Dynamic per-step provenance digests (``atom_map_digest``, ``identity_digest``,
-   ``seq_digest``, ``decision_digest``, ``topology_digest``, ``model_digest``,
-   ``weights_digest``, ``diff_declaration``) live strictly in host-side ``*Meta``
-   records and are NEVER placed in JAX static fields or Tier 1b compile keys.
-4. ``ForwardOutputNumeric`` captures ALL differentiable leaves visible to Loss
-   (``distogram.{logits,probs,contact_probs}`` plus every inexact array leaf in
-   ``aux_outputs``) so Two-Pass VJP never drops auxiliary cotangents (r1a #3).
+The AF3 adapter and backward pass trace numeric leaves only. Keep identity
+digests in host-side metadata so changing a sequence does not force a new
+compilation. ForwardOutputNumeric includes logits, probabilities, contact
+probabilities and all differentiable auxiliary outputs visible to a loss.
 """
 
 from __future__ import annotations
@@ -370,6 +360,7 @@ class StepFeaturesAux:
     template_atom_mask: Any
     tokens_to_polymer_ligand_bonds: GatherInfoNumeric
     tokens_to_ligand_ligand_bonds: GatherInfoNumeric
+    bond_contact_matrix: Any = None
 
 
 jax.tree_util.register_dataclass(
@@ -498,7 +489,7 @@ def unpack_step_features(
     )
 
 
-# --- StateForwardOutput: Complete differentiable Y_s (r1a #3) + NonDiff + Meta ---
+# --- StateForwardOutput: Complete differentiable Y_s + NonDiff + Meta ---
 
 @dataclasses.dataclass(frozen=True)
 class AuxOutputSkeleton:
@@ -554,7 +545,7 @@ def merge_aux_outputs(
 
 @dataclasses.dataclass(frozen=True)
 class ForwardOutputNumeric:
-    """Complete differentiable output PyTree ``Y_s`` visible to Loss (r1a #3).
+    """Complete differentiable output PyTree ``Y_s`` visible to Loss.
 
     Includes ``logits``, ``probs``, ``contact_probs``, AND every differentiable
     array leaf inside ``aux_outputs`` so Two-Pass VJP never drops cotangents.

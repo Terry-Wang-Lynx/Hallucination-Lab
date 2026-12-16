@@ -44,7 +44,7 @@ from hallucination_lab.contracts import (
 # ---------------------------------------------------------------------------
 
 _EXAMPLE_CONFIG_PATH = (
-    Path(__file__).resolve().parents[2] / "examples" / "m4_example_config.toml"
+    Path(__file__).resolve().parents[2] / "examples" / "custom_extensions.toml"
 )
 _BARE_KEY_SCAN_RE = re.compile(r"[A-Za-z0-9_-]+")
 _INT_INDEX_SCAN_RE = re.compile(r"(?:0|[1-9][0-9]*)")

@@ -1,15 +1,10 @@
-"""Shared public and core data contracts for Hallucination Lab (PR1 v1).
+"""Data shared by the public API, computation and storage.
 
-Strict architectural invariants (M1 §1 & M1-core-contracts §1):
-- Depends ONLY on the Python standard library (zero JAX/NumPy/AF3 imports).
-- All records are immutable (frozen dataclasses with MappingProxyType freezes
-  for digest-bearing mappings) or structural Protocols.
-- Defines four-axis dual-lifecycle indexing, separated ``ModelIdentityFeatures``,
-  explicit storage/compute ``PrecisionPolicy``, unique timeline ``k=0..N``
-  records, conservative ``DiffDeclaration`` aggregation, pure-hard
-  ``EvalProtocol`` enforcement (r1a #2), shared ``rep_key`` across
-  ``Representation``/``Backward``, ``aa_bias`` global/per-var shape contracts,
-  and M1 §4–§5 records.
+The module uses only the standard library, so even checking a saved run works
+without loading a numerical backend. Look for Request and Receipt at the API
+boundary, PreparedProblem and LoopState in the engine, and CandidateEval and
+Result in the exported history. Component protocols describe extension points.
+Validation lives beside the records so readers and writers apply the same rules.
 """
 
 from __future__ import annotations
@@ -17,10 +12,12 @@ from __future__ import annotations
 import dataclasses
 import datetime
 from enum import Enum
+from functools import partial
 import hashlib
 import json
 import math
 import os
+import sys
 from pathlib import Path
 import re
 from types import MappingProxyType
@@ -119,7 +116,7 @@ def thaw_json_value(value: Any) -> Any:
 def validate_path_value(
     value: Any,
 ) -> tuple[str | None, Literal["type", "empty", "nul", "encoding"] | None]:
-    """Validate OS path-value legality without arbitrary character blacklists (M1 §4–§5).
+    """Validate OS path-value legality without arbitrary character blacklists.
 
     Preserves ``str``, ``os.PathLike`` (yielding ``str``), Unicode, spaces, and OS-legal
     ``surrogateescape`` bytes; rejects non-path types, empty/whitespace-only strings,
@@ -331,24 +328,34 @@ def canonical_typed_json_equal(left: Any, right: Any) -> bool:
     return _eq(left, right)
 
 
-def _is_plain_str_v9(value: Any) -> bool:
+# Persisted schema scalars must be plain JSON values. General numeric
+# checks below also accept scalar subclasses, but never count True as 1.
+def _is_plain_str(value: Any) -> bool:
     return isinstance(value, str) and not isinstance(value, Enum)
 
 
-def _is_nonempty_plain_str_v9(value: Any) -> bool:
-    return isinstance(value, str) and not isinstance(value, Enum) and bool(value.strip())
+def _is_nonempty_plain_str(value: Any) -> bool:
+    return _is_plain_str(value) and bool(value.strip())
 
 
-def _is_strict_int_v9(value: Any) -> bool:
+def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and not isinstance(value, Enum)
 
 
-def _is_strict_finite_real_v9(value: Any) -> bool:
+def _is_strict_finite_real(value: Any) -> bool:
     return (
         not isinstance(value, (bool, Enum))
         and isinstance(value, (int, float))
         and math.isfinite(float(value))
     )
+
+
+def _is_nonbool_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_finite_real_strict(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
 
 
 def _validate_hard_aa_ids_sequence(
@@ -369,7 +376,7 @@ def _validate_hard_aa_ids_sequence(
     """
     if allow_array_like and hasattr(raw_seq, "dtype") and hasattr(raw_seq, "ndim"):
         ndim = getattr(raw_seq, "ndim", None)
-        if not _is_strict_int_v9(ndim) or ndim != 1:
+        if not _is_strict_int(ndim) or ndim != 1:
             raise ValueError(
                 f"HardDecision.var_hard_aa_ids[{var_id!r}] array must be 1D, got ndim={ndim!r}."
             )
@@ -397,13 +404,13 @@ def _validate_hard_aa_ids_sequence(
         )
     out: list[int] = []
     for elem in raw_seq:
-        if _is_strict_int_v9(elem):
+        if _is_strict_int(elem):
             out.append(elem)
         elif allow_array_like and hasattr(elem, "dtype") and hasattr(elem, "ndim"):
             e_ndim = getattr(elem, "ndim", None)
             e_dtype = getattr(elem, "dtype", None)
             e_kind = getattr(e_dtype, "kind", None)
-            if not _is_strict_int_v9(e_ndim) or e_ndim != 0 or e_kind not in ("i", "u"):
+            if not _is_strict_int(e_ndim) or e_ndim != 0 or e_kind not in ("i", "u"):
                 raise ValueError(
                     f"HardDecision.var_hard_aa_ids[{var_id!r}] elements must be strict integers (not bool/float), got {e_dtype!r}."
                 )
@@ -413,7 +420,7 @@ def _validate_hard_aa_ids_sequence(
                     f"HardDecision.var_hard_aa_ids[{var_id!r}] scalar lacks item()."
                 )
             scalar_val = item_fn()
-            if not _is_strict_int_v9(scalar_val):
+            if not _is_strict_int(scalar_val):
                 raise ValueError(
                     f"HardDecision.var_hard_aa_ids[{var_id!r}] scalar did not yield strict int."
                 )
@@ -498,11 +505,11 @@ def _verify_or_set_digest(obj: Any, field_name: str, expected: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Enums, Literals, Errors, and Diagnostics (M1 §5)
+# Enums, Literals, Errors, and Diagnostics
 # ---------------------------------------------------------------------------
 
 class ErrorCode(str, Enum):
-    """Canonical error categories matching M1 §5 precedence order."""
+    """Canonical error categories matching precedence order."""
 
     USAGE = "USAGE"
     READ = "READ"
@@ -527,7 +534,7 @@ ERROR_EXIT_CODES: Final[dict[ErrorCode, int]] = {
 
 
 class RunStatus(str, Enum):
-    """Canonical job lifecycle states (M1 §5)."""
+    """Canonical job lifecycle states."""
 
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
@@ -537,7 +544,7 @@ class RunStatus(str, Enum):
 
 
 class RequestStatus(str, Enum):
-    """Canonical operation request states (M1 §4)."""
+    """Canonical operation request states."""
 
     ACCEPTED = "ACCEPTED"
     DONE = "DONE"
@@ -563,6 +570,730 @@ MatmulPrecision: TypeAlias = Literal["default", "highest"]
 FlashAttentionImpl: TypeAlias = Literal["triton", "xla"]
 MsaSamplingMode: TypeAlias = Literal["af3", "fixed"]
 VALID_MSA_SAMPLING_MODES: Final[frozenset[str]] = frozenset({"af3", "fixed"})
+ComputeBackend: TypeAlias = Literal["native", "pr2_m1", "pr2_m2"]
+VALID_COMPUTE_BACKENDS: Final[frozenset[str]] = frozenset({"native", "pr2_m1", "pr2_m2"})
+ACCELERATED_COMPUTE_BACKENDS: Final[frozenset[str]] = frozenset({"pr2_m1", "pr2_m2"})
+PrecisionTier: TypeAlias = Literal["native", "balanced", "fast"]
+VALID_PRECISION_TIERS: Final[frozenset[str]] = frozenset({"native", "balanced", "fast"})
+Implementation: TypeAlias = Literal["native", "balanced_jax", "balanced_cuda", "fast"]
+VALID_IMPLEMENTATIONS: Final[frozenset[str]] = frozenset({
+    "native", "balanced_jax", "balanced_cuda", "fast"
+})
+CUDA_IMPLEMENTATIONS: Final[frozenset[str]] = frozenset({"balanced_cuda", "fast"})
+# Omitting both tier and implementation selects balanced_cuda + TF32 + Auto
+# (FP16/BF16 non-diff recycle prefix, TF32 diff last-recycle fwd/bwd, FP32 vars/loss/optimizer).
+DEFAULT_PRECISION_TIER: Final[PrecisionTier] = "balanced"
+DEFAULT_IMPLEMENTATION: Final[Implementation] = "balanced_cuda"
+# Explicit precision switch for the differentiable / last-recycle SBP CUDA trunk pass
+# (libsbp_af3_grad_r10.so). Controls BOTH forward and backward precision of that CUDA
+# pass (not backward-only). Valid only for CUDA implementations ('balanced_cuda', 'fast');
+# None selects 'tf32' on balanced_cuda and 'bf16' on advanced fast.
+CudaGradPrecision: TypeAlias = Literal["bf16", "tf32", "fp32"]
+VALID_CUDA_GRAD_PRECISIONS: Final[frozenset[str]] = frozenset({"bf16", "tf32", "fp32"})
+DEFAULT_CUDA_GRAD_PRECISION: Final[CudaGradPrecision] = "tf32"
+LEGACY_DEFAULT_CUDA_GRAD_PRECISION: Final[CudaGradPrecision] = "bf16"
+ExecutionMode: TypeAlias = Literal["auto", "speed", "memory"]
+VALID_EXECUTION_MODES: Final[frozenset[str]] = frozenset({"auto", "speed", "memory"})
+
+
+def default_cuda_grad_precision_for_implementation(
+    implementation: Implementation | str | None,
+) -> CudaGradPrecision | None:
+    """Return the canonical default CUDA differentiable-pass precision for an implementation."""
+    if implementation == "balanced_cuda":
+        return "tf32"
+    if implementation == "fast":
+        return "bf16"
+    return None
+
+
+def normalize_cuda_grad_precision(
+    raw: Any,
+    *,
+    implementation: Implementation | None = None,
+    strict_lower: bool = False,
+) -> CudaGradPrecision | None:
+    """Validate and normalize explicit CUDA differentiable/last-recycle precision.
+
+    Controls BOTH forward and backward precision of the SBP CUDA differentiable pass.
+    Returns ``None`` when ``raw is None``; rejects non-``None`` values on non-CUDA
+    implementations (``native``, ``balanced_jax``) when ``implementation`` is given.
+    """
+    if raw is None:
+        return None
+    val = getattr(raw, "name", raw) if not strict_lower and not isinstance(raw, str) else raw
+    if not isinstance(val, str):
+        raise ValueError(
+            f"cuda_grad_precision must be one of {sorted(VALID_CUDA_GRAD_PRECISIONS)} or None, got {raw!r}."
+        )
+    norm = val if strict_lower else val.strip().lower()
+    if norm not in VALID_CUDA_GRAD_PRECISIONS:
+        raise ValueError(
+            f"cuda_grad_precision must be one of {sorted(VALID_CUDA_GRAD_PRECISIONS)} or None, got {raw!r}."
+        )
+    if implementation is not None and implementation not in CUDA_IMPLEMENTATIONS:
+        raise ValueError(
+            f"cuda_grad_precision={norm!r} is only valid for CUDA implementations "
+            f"{sorted(CUDA_IMPLEMENTATIONS)}, not implementation={implementation!r}."
+        )
+    return norm  # type: ignore[return-value]
+
+
+def resolve_adapter_cuda_grad_precision(
+    adapter: Any,
+    *,
+    implementation: Implementation | None = None,
+) -> CudaGradPrecision | None:
+    """Resolve an adapter's canonical CUDA grad precision uniformly across all entrypoints.
+
+    Single source of truth shared by ``core/loss.py``, ``core/engine.py``, ``runtime.py``,
+    and ``api.py`` so live runtimes, injected adapters, init-fallback adapters, and
+    no-weights resume probes agree on precision identity.
+    """
+    raw_ekp = getattr(adapter, "effective_kernel_policy", None)
+    if callable(raw_ekp):
+        raw_ekp = raw_ekp()
+
+    eff_impl: Implementation | None = implementation
+    if eff_impl is None:
+        raw_impl = getattr(adapter, "implementation", None)
+        if isinstance(raw_impl, str) and raw_impl in VALID_IMPLEMENTATIONS:
+            eff_impl = raw_impl  # type: ignore[assignment]
+        else:
+            ekp_impl = (
+                raw_ekp.get("execution", {}).get("implementation")
+                if isinstance(raw_ekp, Mapping) and isinstance(raw_ekp.get("execution"), Mapping)
+                else None
+            )
+            if isinstance(ekp_impl, str) and ekp_impl in VALID_IMPLEMENTATIONS:
+                eff_impl = ekp_impl  # type: ignore[assignment]
+            else:
+                raw_tier = getattr(adapter, "precision_tier", None)
+                if raw_tier is None:
+                    raw_pol = getattr(adapter, "precision_policy", None)
+                    raw_tier = getattr(raw_pol, "tier", None)
+                if isinstance(raw_tier, str) and raw_tier in VALID_PRECISION_TIERS:
+                    eff_impl = default_implementation_for_tier(raw_tier)  # type: ignore[arg-type]
+
+    # Check explicit public attribute first (preserved even for non-CUDA so callers can reject it).
+    raw_attr = getattr(adapter, "cuda_grad_precision", None)
+    attr_norm: CudaGradPrecision | None = (
+        normalize_cuda_grad_precision(raw_attr) if raw_attr is not None else None
+    )
+
+    ekp_norm: CudaGradPrecision | None = None
+    if isinstance(raw_ekp, Mapping):
+        ekp_cb = raw_ekp.get("compute_backend")
+        if isinstance(ekp_cb, Mapping) and ekp_cb.get("cuda_grad_precision") is not None:
+            ekp_norm = normalize_cuda_grad_precision(ekp_cb["cuda_grad_precision"])
+        else:
+            ekp_exec = raw_ekp.get("execution")
+            if isinstance(ekp_exec, Mapping) and ekp_exec.get("actual_cuda_grad_precision") is not None:
+                ekp_norm = normalize_cuda_grad_precision(ekp_exec["actual_cuda_grad_precision"])
+
+    if attr_norm is not None:
+        if ekp_norm is not None and ekp_norm != attr_norm:
+            raise ValueError(
+                "Adapter cuda_grad_precision disagrees with effective_kernel_policy CUDA grad precision."
+            )
+        return attr_norm
+
+    if eff_impl is not None and eff_impl not in CUDA_IMPLEMENTATIONS:
+        return None
+
+    rt = getattr(adapter, "_fast_cuda_runtime", None)
+    if rt is not None and getattr(rt, "grad_precision", None) is not None:
+        rt_norm = normalize_cuda_grad_precision(rt.grad_precision)
+        if ekp_norm is not None and ekp_norm != rt_norm:
+            raise ValueError(
+                "Adapter runtime grad_precision disagrees with effective_kernel_policy CUDA grad precision."
+            )
+        return rt_norm
+
+    prof = getattr(adapter, "_cuda_profile", None)
+    if prof is not None and getattr(prof, "grad_precision", None) is not None:
+        prof_norm = normalize_cuda_grad_precision(prof.grad_precision)
+        if ekp_norm is not None and ekp_norm != prof_norm:
+            raise ValueError(
+                "Adapter profile grad_precision disagrees with effective_kernel_policy CUDA grad precision."
+            )
+        return prof_norm
+
+    if ekp_norm is not None:
+        return ekp_norm
+
+    if eff_impl in CUDA_IMPLEMENTATIONS:
+        return default_cuda_grad_precision_for_implementation(eff_impl)
+    return None
+
+
+def default_implementation_for_tier(tier: PrecisionTier) -> Implementation:
+    """Return the default implementation for a precision tier."""
+    if tier == "native":
+        return "native"
+    if tier == "balanced":
+        return "balanced_cuda"
+    if tier == "fast":
+        return "fast"
+    raise ValueError(f"precision_tier must be one of {sorted(VALID_PRECISION_TIERS)}, got {tier!r}.")
+
+
+def legacy_default_implementation_for_tier(tier: PrecisionTier) -> Implementation:
+    """Resolve an older snapshot that omits model.implementation."""
+    if tier == "native":
+        return "native"
+    if tier == "balanced":
+        return "balanced_jax"
+    if tier == "fast":
+        return "fast"
+    raise ValueError(f"precision_tier must be one of {sorted(VALID_PRECISION_TIERS)}, got {tier!r}.")
+
+
+def tier_for_implementation(implementation: Implementation) -> PrecisionTier:
+    """Return the precision tier corresponding to an implementation identifier."""
+    if implementation == "native":
+        return "native"
+    if implementation in ("balanced_jax", "balanced_cuda"):
+        return "balanced"
+    if implementation == "fast":
+        return "fast"
+    raise ValueError(
+        f"implementation must be one of {sorted(VALID_IMPLEMENTATIONS)}, got {implementation!r}."
+    )
+
+
+def resolve_tier_and_implementation(
+    *,
+    precision_tier: PrecisionTier | None = None,
+    implementation: Implementation | None = None,
+) -> tuple[PrecisionTier, Implementation]:
+    """Validate and resolve ``(precision_tier, implementation)`` with zero silent overrides."""
+    if precision_tier is not None and (
+        not isinstance(precision_tier, str) or precision_tier not in VALID_PRECISION_TIERS
+    ):
+        raise ValueError(
+            f"precision_tier must be one of {sorted(VALID_PRECISION_TIERS)}, got {precision_tier!r}."
+        )
+    if implementation is not None and (
+        not isinstance(implementation, str) or implementation not in VALID_IMPLEMENTATIONS
+    ):
+        raise ValueError(
+            f"implementation must be one of {sorted(VALID_IMPLEMENTATIONS)}, got {implementation!r}."
+        )
+    if implementation is None:
+        eff_tier: PrecisionTier = DEFAULT_PRECISION_TIER if precision_tier is None else precision_tier
+        return eff_tier, default_implementation_for_tier(eff_tier)
+    expected_tier = tier_for_implementation(implementation)
+    if precision_tier is not None and precision_tier != expected_tier:
+        raise ValueError(
+            f"Conflicting precision_tier={precision_tier!r} and implementation={implementation!r}: "
+            f"implementation={implementation!r} belongs to precision tier {expected_tier!r}."
+        )
+    return expected_tier, implementation
+
+# XLA flags for deterministic compilation across fresh processes
+# - xla_allow_excess_precision=false: removes BF16 excess-precision rounding drift across graphs.
+# - xla_gpu_autotune_level=0 + xla_gpu_deterministic_ops=true: removes autotuning nondeterminism
+#   across independent empty-cache cold compilations.
+# - xla_gpu_enable_triton_gemm=false: avoids un-tuned Triton GEMM slowdown under autotune_level=0.
+DETERMINISTIC_XLA_FLAGS: Final[tuple[str, ...]] = (
+    "--xla_allow_excess_precision=false",
+    "--xla_gpu_autotune_level=0",
+    "--xla_gpu_deterministic_ops=true",
+    "--xla_gpu_enable_triton_gemm=false",
+)
+_XLA_DETERMINISM_CONFIGURED_BEFORE_JAX: bool = False
+_XLA_DETERMINISM_CONFIGURE_ATTEMPTED: bool = False
+_XLA_DETERMINISM_JAX_LOADED_AT_CONFIG: bool = False
+
+
+def _parse_xla_flag_map(raw_flags: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for tok in raw_flags.split():
+        if tok.startswith("--"):
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                parsed[k] = v
+            else:
+                parsed[tok] = ""
+    return parsed
+
+
+def configure_deterministic_xla_flags() -> dict[str, Any]:
+    """Request deterministic XLA flags in ``XLA_FLAGS`` strictly before first ``import jax``.
+
+    Pure stdlib helper:
+    - Never mutates ``HOME``, ``home``, ``CODEX_HOME``, or cache env vars.
+    - Respects any user-supplied flag of the same name already present in ``XLA_FLAGS``
+      and flags conflicts honestly rather than silently overwriting or claiming determinism.
+    - If ``jax`` is already imported, does NOT mutate ``XLA_FLAGS`` and honestly marks
+      runtime verification status as unknown (since XLA parses env flags before backend init).
+    """
+    global _XLA_DETERMINISM_CONFIGURED_BEFORE_JAX
+    global _XLA_DETERMINISM_CONFIGURE_ATTEMPTED
+    global _XLA_DETERMINISM_JAX_LOADED_AT_CONFIG
+    _XLA_DETERMINISM_CONFIGURE_ATTEMPTED = True
+    jax_loaded = "jax" in sys.modules
+    current = os.environ.get("XLA_FLAGS", "").strip()
+    existing_map = _parse_xla_flag_map(current)
+    added: list[str] = []
+    if not jax_loaded:
+        missing = [
+            flag for flag in DETERMINISTIC_XLA_FLAGS
+            if flag.split("=", 1)[0] not in existing_map
+        ]
+        if missing:
+            parts = [current] if current else []
+            parts.extend(missing)
+            os.environ["XLA_FLAGS"] = " ".join(parts)
+            added = missing
+        _XLA_DETERMINISM_CONFIGURED_BEFORE_JAX = True
+    elif not _XLA_DETERMINISM_CONFIGURED_BEFORE_JAX:
+        _XLA_DETERMINISM_JAX_LOADED_AT_CONFIG = True
+    state = inspect_xla_determinism_state()
+    state["added_flags"] = added
+    return state
+
+
+def inspect_xla_determinism_state() -> dict[str, Any]:
+    """Honest pure-stdlib inspection of ``XLA_FLAGS`` request vs verified pre-JAX activation.
+
+    ``os.environ['XLA_FLAGS']`` is only an environment request: if ``jax`` was already
+    imported before configuration, XLA runtime activation cannot be inferred from ``XLA_FLAGS``
+    alone and ``effective_state_verified`` is reported as ``False`` with an explicit warning.
+    """
+    current = os.environ.get("XLA_FLAGS", "").strip()
+    env_map = _parse_xla_flag_map(current)
+    requested_match: dict[str, bool] = {}
+    conflicting: dict[str, str] = {}
+    for flag in DETERMINISTIC_XLA_FLAGS:
+        k, expected_v = flag.split("=", 1)
+        if k in env_map:
+            if env_map[k] == expected_v:
+                requested_match[flag] = True
+            else:
+                requested_match[flag] = False
+                conflicting[k] = env_map[k]
+        else:
+            requested_match[flag] = False
+
+    jax_loaded = "jax" in sys.modules
+    all_env_match = all(requested_match.values())
+    if conflicting:
+        status = "conflicting_user_xla_flags"
+        verified = False
+        warning: str | None = (
+            "User XLA_FLAGS overrides conflict with deterministic compilation flags; "
+            "cold-compile determinism is NOT guaranteed."
+        )
+    elif _XLA_DETERMINISM_CONFIGURED_BEFORE_JAX and all_env_match:
+        status = "configured_before_jax_import"
+        verified = True
+        warning = None
+    elif jax_loaded and not _XLA_DETERMINISM_CONFIGURED_BEFORE_JAX:
+        status = "unknown_jax_imported_before_configuration"
+        verified = False
+        warning = (
+            "JAX was already imported before configure_deterministic_xla_flags(); "
+            "XLA_FLAGS env alone cannot prove backend deterministic flags took effect."
+        )
+    else:
+        status = "not_configured"
+        verified = False
+        warning = "Deterministic XLA flags have not been configured before JAX import."
+
+    return {
+        "status": status,
+        "configured_before_jax_import": bool(_XLA_DETERMINISM_CONFIGURED_BEFORE_JAX),
+        "configure_attempted": bool(_XLA_DETERMINISM_CONFIGURE_ATTEMPTED),
+        "jax_already_imported": jax_loaded,
+        "required_flags": list(DETERMINISTIC_XLA_FLAGS),
+        "requested_in_env_flags": requested_match,
+        "requested_in_env_all_match": all_env_match,
+        "conflicting_flags": conflicting,
+        "effective_state_verified": verified,
+        "warning": warning,
+        "requested_xla_flags_env": current,
+    }
+
+
+JAX_ALLOCATOR_ENV_VAR: Final[str] = "XLA_PYTHON_CLIENT_ALLOCATOR"
+JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR: Final[str] = "platform"
+_JAX_ALLOCATOR_CONFIGURED_BEFORE_JAX: bool = False
+_JAX_ALLOCATOR_CONFIGURED_VALUE: str | None = None
+_JAX_ALLOCATOR_CONFIGURED_SOURCE: str | None = None
+
+
+def _is_jax_runtime_imported() -> bool:
+    return ("jax" in sys.modules) or ("jaxlib" in sys.modules)
+
+
+def inspect_jax_client_allocator_state(
+    *,
+    mixed_jax_and_cuda: bool = False,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Honest pure-stdlib inspection of ``XLA_PYTHON_CLIENT_ALLOCATOR`` vs JAX import state.
+
+    Never mutates ``os.environ`` and never imports ``jax``.
+    """
+    jax_loaded = _is_jax_runtime_imported()
+    raw_env = os.environ.get(JAX_ALLOCATOR_ENV_VAR)
+    env_val = raw_env.strip() if isinstance(raw_env, str) and raw_env.strip() else None
+    env_norm = env_val.lower() if env_val is not None else None
+    preallocate_env = os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE")
+
+    latched_pre_jax = bool(
+        _JAX_ALLOCATOR_CONFIGURED_BEFORE_JAX
+        and _JAX_ALLOCATOR_CONFIGURED_VALUE is not None
+        and (jax_loaded or env_norm == _JAX_ALLOCATOR_CONFIGURED_VALUE)
+    )
+    latched_val = _JAX_ALLOCATOR_CONFIGURED_VALUE if latched_pre_jax else None
+    latched_src = _JAX_ALLOCATOR_CONFIGURED_SOURCE if latched_pre_jax else None
+
+    warning: str | None = None
+    if not mixed_jax_and_cuda:
+        if env_norm is not None:
+            if (
+                latched_pre_jax
+                and latched_val == env_norm
+                and latched_src == "batch_mixed_backend_default"
+            ):
+                source = "batch_mixed_backend_default"
+                status = "prior_batch_platform_active"
+            else:
+                source = "caller_env"
+                status = "caller_env_preserved"
+            effective_allocator = env_norm
+            verified = bool(not jax_loaded or (latched_pre_jax and latched_val == env_norm))
+        elif latched_pre_jax and latched_val is not None and jax_loaded:
+            effective_allocator = latched_val
+            source = latched_src or "prior_pre_jax_config"
+            status = "prior_pre_jax_allocator_active"
+            verified = True
+        else:
+            effective_allocator = "default_bfc"
+            source = "jax_default"
+            status = "default_unchanged"
+            verified = not jax_loaded
+    else:
+        if (
+            latched_pre_jax
+            and latched_val == JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR
+            and (jax_loaded or env_norm == JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR)
+        ):
+            effective_allocator = JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR
+            source = latched_src or "batch_mixed_backend_default"
+            status = (
+                "configured_platform_before_jax_import"
+                if source == "batch_mixed_backend_default"
+                else "caller_env_platform_before_jax_import"
+            )
+            verified = True
+        elif env_norm is not None:
+            source = "caller_env"
+            if env_norm == JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR:
+                effective_allocator = JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR
+                if not jax_loaded:
+                    status = "caller_env_platform_before_jax_import"
+                    verified = True
+                else:
+                    status = "caller_env_platform_jax_already_imported"
+                    verified = False
+                    warning = (
+                        "XLA_PYTHON_CLIENT_ALLOCATOR='platform' is set in os.environ, "
+                        "but JAX was already imported before batch startup; cannot verify it "
+                        "took effect before JAX client initialization. Start a fresh process "
+                        "or set XLA_PYTHON_CLIENT_ALLOCATOR=platform before importing jax."
+                    )
+            else:
+                effective_allocator = env_norm
+                status = "caller_override_preserved"
+                verified = bool(not jax_loaded or (latched_pre_jax and latched_val == env_norm))
+                warning = (
+                    f"Caller explicitly set XLA_PYTHON_CLIENT_ALLOCATOR={env_val!r}; "
+                    "batch preserved caller setting and did not override to 'platform'. "
+                    "Mixed JAX+CUDA VRAM headroom is not guaranteed under non-platform allocators."
+                )
+        else:
+            if not jax_loaded:
+                effective_allocator = "default_bfc"
+                source = "pending_batch_mixed_backend_default"
+                status = "will_configure_platform_before_jax_import"
+                verified = False
+            else:
+                effective_allocator = "unchanged_jax_already_initialized"
+                source = "jax_already_initialized"
+                status = "jax_already_initialized_cannot_switch"
+                verified = False
+                warning = (
+                    "JAX was already imported/initialized before batch startup, so "
+                    "XLA_PYTHON_CLIENT_ALLOCATOR=platform cannot be safely enabled in this "
+                    "process. Start a fresh process or set XLA_PYTHON_CLIENT_ALLOCATOR=platform "
+                    "before importing jax for mixed JAX+CUDA batches."
+                )
+
+    applied_by_batch = bool(
+        latched_pre_jax
+        and latched_src == "batch_mixed_backend_default"
+        and latched_val == JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR
+    )
+    return {
+        "env_var": JAX_ALLOCATOR_ENV_VAR,
+        "env_value": env_val,
+        "preallocate_env_value": preallocate_env,
+        "mixed_jax_and_cuda": bool(mixed_jax_and_cuda),
+        "recommended_allocator": (
+            JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR if mixed_jax_and_cuda else "default_bfc"
+        ),
+        "effective_allocator": effective_allocator,
+        "source": source,
+        "status": status,
+        "applied_by_batch": applied_by_batch,
+        "jax_already_imported": jax_loaded,
+        "configured_before_jax_import": latched_pre_jax,
+        "effective_state_verified": bool(verified),
+        "reason": reason,
+        "warning": warning,
+    }
+
+
+def configure_jax_client_allocator(
+    *,
+    mixed_jax_and_cuda: bool,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Configure ``XLA_PYTHON_CLIENT_ALLOCATOR=platform`` strictly before first ``import jax``
+    ONLY for batches that mix JAX (Native/balanced_jax/fallback) and native CUDA tasks.
+
+    Pure stdlib helper:
+    - Pure-CUDA and pure-JAX/Native batches are strict no-ops (never mutates ``os.environ``).
+    - Respects any explicit caller-supplied ``XLA_PYTHON_CLIENT_ALLOCATOR`` setting without
+      silently overwriting it.
+    - If ``jax``/``jaxlib`` is already imported, never mutates ``os.environ`` and honestly
+      reports that switching requires a fresh process or pre-import configuration.
+    """
+    global _JAX_ALLOCATOR_CONFIGURED_BEFORE_JAX
+    global _JAX_ALLOCATOR_CONFIGURED_VALUE
+    global _JAX_ALLOCATOR_CONFIGURED_SOURCE
+
+    jax_loaded = _is_jax_runtime_imported()
+    raw_env = os.environ.get(JAX_ALLOCATOR_ENV_VAR)
+    env_val = raw_env.strip() if isinstance(raw_env, str) and raw_env.strip() else None
+
+    if not mixed_jax_and_cuda:
+        if not jax_loaded and env_val is None:
+            _JAX_ALLOCATOR_CONFIGURED_BEFORE_JAX = False
+            _JAX_ALLOCATOR_CONFIGURED_VALUE = None
+            _JAX_ALLOCATOR_CONFIGURED_SOURCE = None
+        return inspect_jax_client_allocator_state(mixed_jax_and_cuda=False, reason=reason)
+
+    if env_val is not None:
+        if not jax_loaded:
+            _JAX_ALLOCATOR_CONFIGURED_BEFORE_JAX = True
+            _JAX_ALLOCATOR_CONFIGURED_VALUE = env_val.lower()
+            _JAX_ALLOCATOR_CONFIGURED_SOURCE = (
+                "batch_mixed_backend_default"
+                if (
+                    _JAX_ALLOCATOR_CONFIGURED_SOURCE == "batch_mixed_backend_default"
+                    and env_val.lower() == JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR
+                )
+                else "caller_env"
+            )
+    elif not jax_loaded:
+        os.environ[JAX_ALLOCATOR_ENV_VAR] = JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR
+        _JAX_ALLOCATOR_CONFIGURED_BEFORE_JAX = True
+        _JAX_ALLOCATOR_CONFIGURED_VALUE = JAX_MIXED_BACKEND_DEFAULT_ALLOCATOR
+        _JAX_ALLOCATOR_CONFIGURED_SOURCE = "batch_mixed_backend_default"
+
+    return inspect_jax_client_allocator_state(mixed_jax_and_cuda=True, reason=reason)
+
+
+def resolve_default_precision_tier(
+    *,
+    explicit_precision_tier: bool,
+    explicit_implementation: bool,
+    explicit_cuda_grad_precision: bool,
+    explicit_compute_backend: ComputeBackend | None,
+) -> PrecisionTier:
+    """Resolve omitted precision_tier uniformly across config, RunConfig, AF3Adapter, and resolve_execution_plan.
+
+    Legacy backend-only callers that specify ``compute_backend`` (native | pr2_m1 | pr2_m2)
+    while omitting ``precision_tier``, ``implementation``, and ``cuda_grad_precision`` keep the
+    historical implicit ``native`` tier + requested backend instead of failing or silently
+    switching ``pr2_m2`` onto CUDA TF32.
+    """
+    if (
+        not explicit_precision_tier
+        and not explicit_implementation
+        and not explicit_cuda_grad_precision
+        and explicit_compute_backend is not None
+    ):
+        return "native"
+    return DEFAULT_PRECISION_TIER
+
+
+def resolve_execution_plan(
+    *,
+    precision_tier: PrecisionTier | None = None,
+    execution_mode: ExecutionMode = "auto",
+    implementation: Implementation | None = None,
+    explicit_compute_backend: ComputeBackend | None = None,
+    explicit_precision_tier: bool = False,
+    explicit_implementation: bool = False,
+    cuda_grad_precision: Any = None,
+    num_states: int | None = None,
+    max_token_bucket: int | None = None,
+    vjp_mode: MultistateVjpMode = "auto",
+) -> dict[str, Any]:
+    """Deterministically resolve ``(precision_tier, execution_mode)`` into concrete execution settings.
+
+    Native keeps the AF3 reference path. For accelerated jobs with automatic
+    gradients, speed uses a joint pass and memory uses two passes when
+    there are multiple states. Auto uses a joint pass through two states and
+    switches to two passes for three or more. An explicit vjp_mode wins.
+
+    Older configs can select a low-level backend without specifying a tier.
+    Keep that choice distinct from an explicitly requested native tier.
+    """
+    if precision_tier is None:
+        if implementation is not None:
+            if not isinstance(implementation, str) or implementation not in VALID_IMPLEMENTATIONS:
+                raise ValueError(
+                    f"implementation must be one of {sorted(VALID_IMPLEMENTATIONS)}, got {implementation!r}."
+                )
+            precision_tier = tier_for_implementation(implementation)
+        else:
+            precision_tier = resolve_default_precision_tier(
+                explicit_precision_tier=bool(explicit_precision_tier),
+                explicit_implementation=bool(explicit_implementation),
+                explicit_cuda_grad_precision=(cuda_grad_precision is not None),
+                explicit_compute_backend=explicit_compute_backend,
+            )
+    if not isinstance(precision_tier, str) or precision_tier not in VALID_PRECISION_TIERS:
+        raise ValueError(
+            f"precision_tier must be one of {sorted(VALID_PRECISION_TIERS)}, got {precision_tier!r}."
+        )
+    if not isinstance(execution_mode, str) or execution_mode not in VALID_EXECUTION_MODES:
+        raise ValueError(
+            f"execution_mode must be one of {sorted(VALID_EXECUTION_MODES)}, got {execution_mode!r}."
+        )
+    if explicit_compute_backend is not None and (
+        not isinstance(explicit_compute_backend, str)
+        or explicit_compute_backend not in VALID_COMPUTE_BACKENDS
+    ):
+        raise ValueError(
+            f"compute_backend must be one of {sorted(VALID_COMPUTE_BACKENDS)}, got {explicit_compute_backend!r}."
+        )
+    _, eff_impl = resolve_tier_and_implementation(
+        precision_tier=precision_tier,
+        implementation=implementation,
+    )
+    norm_cgp = normalize_cuda_grad_precision(
+        cuda_grad_precision,
+        implementation=eff_impl,
+    )
+    eff_cgp: CudaGradPrecision | None = (
+        (norm_cgp or default_cuda_grad_precision_for_implementation(eff_impl))
+        if eff_impl in CUDA_IMPLEMENTATIONS
+        else None
+    )
+
+    if precision_tier == "native":
+        if explicit_compute_backend in ACCELERATED_COMPUTE_BACKENDS:
+            if explicit_precision_tier or explicit_implementation:
+                raise ValueError(
+                    f"Explicit precision_tier='native' preserves the native reference path "
+                    f"unchanged and cannot be combined with compute_backend={explicit_compute_backend!r}."
+                )
+            if execution_mode != "auto":
+                raise ValueError(
+                    f"precision_tier='native' with execution_mode={execution_mode!r} cannot be combined "
+                    f"with explicit compute_backend={explicit_compute_backend!r}; Native mode keeps the "
+                    "native path invariant under execution_mode."
+                )
+            eff_cb: ComputeBackend = explicit_compute_backend
+            return {
+                "precision_tier": precision_tier,
+                "implementation": eff_impl,
+                "execution_mode": execution_mode,
+                "effective_compute_backend": eff_cb,
+                "effective_cuda_grad_precision": eff_cgp,
+                "remat_msa_stack": eff_cb == "pr2_m2",
+                "remat_template": eff_cb == "pr2_m2",
+                "effective_vjp_mode": vjp_mode,
+                "accelerate_ref_conformers": True,
+                "native_mode_compute_invariant": False,
+                "auto_rule": "legacy_implicit_tier_explicit_compute_backend",
+            }
+        return {
+            "precision_tier": precision_tier,
+            "implementation": eff_impl,
+            "execution_mode": execution_mode,
+            "effective_compute_backend": "native",
+            "effective_cuda_grad_precision": eff_cgp,
+            "remat_msa_stack": False,
+            "remat_template": False,
+            "effective_vjp_mode": vjp_mode,
+            "accelerate_ref_conformers": False,
+            "native_mode_compute_invariant": True,
+            "auto_rule": "native_pr1_invariant",
+        }
+
+    # precision_tier in ("balanced", "fast")
+    if explicit_compute_backend == "native":
+        raise ValueError(
+            f"precision_tier={precision_tier!r} cannot be combined with explicit "
+            "compute_backend='native'; refusing silent downgrade to native."
+        )
+    if execution_mode == "speed":
+        mode_cb: ComputeBackend = "pr2_m2"
+        eff_vjp: MultistateVjpMode = "joint" if vjp_mode == "auto" else vjp_mode
+        auto_rule = "speed_pr2_m2_joint_vjp"
+    elif execution_mode == "memory":
+        mode_cb = "pr2_m2"
+        if vjp_mode == "auto":
+            eff_vjp = ("two_pass" if num_states >= 2 else "joint") if num_states is not None else "auto"
+        else:
+            eff_vjp = vjp_mode
+        auto_rule = "memory_pr2_m2_two_pass_multistate"
+    else:
+        # auto: pr2_m2 single-level template+MSA remat; joint up to 2 states and two_pass for >=3 states.
+        mode_cb = "pr2_m2"
+        if vjp_mode == "auto":
+            eff_vjp = ("two_pass" if num_states >= 3 else "joint") if num_states is not None else "auto"
+        else:
+            eff_vjp = vjp_mode
+        auto_rule = "auto_pr2_m2_joint_up_to_2_states_else_two_pass"
+
+    if explicit_compute_backend is not None:
+        if execution_mode != "auto" and explicit_compute_backend != mode_cb:
+            raise ValueError(
+                f"execution_mode={execution_mode!r} requires compute_backend={mode_cb!r}, "
+                f"contradicting explicit compute_backend={explicit_compute_backend!r}."
+            )
+        if eff_impl in CUDA_IMPLEMENTATIONS and explicit_compute_backend == "pr2_m1":
+            raise ValueError(
+                f"implementation={eff_impl!r} requires compute_backend='pr2_m2'; "
+                "refusing silent downgrade to compute_backend='pr2_m1'."
+            )
+        mode_cb = explicit_compute_backend
+        if execution_mode == "auto":
+            auto_rule = "explicit_compute_backend_under_auto"
+
+    return {
+        "precision_tier": precision_tier,
+        "implementation": eff_impl,
+        "execution_mode": execution_mode,
+        "effective_compute_backend": mode_cb,
+        "effective_cuda_grad_precision": eff_cgp,
+        "remat_msa_stack": mode_cb == "pr2_m2",
+        "remat_template": mode_cb == "pr2_m2",
+        "effective_vjp_mode": eff_vjp,
+        "accelerate_ref_conformers": True,
+        "native_mode_compute_invariant": False,
+        "auto_rule": auto_rule,
+    }
 FIXED_MSA_SELECTION_DERIVATION: Final[str] = "sha256_pcg64_fixed_msa_v1"
 
 
@@ -639,7 +1370,7 @@ def summarize_prepared_msa_selection(
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Diagnostic:
-    """Structured error/warning diagnostic record (M1 §4–§5)."""
+    """Structured error/warning diagnostic record."""
 
     code: ErrorCode
     phase: str
@@ -667,6 +1398,12 @@ class HallucinationLabError(Exception):
         self.diagnostic = diagnostic
         self.receipt = receipt
         super().__init__(f"[{diagnostic.code.value}] ({diagnostic.phase}) {diagnostic.message}")
+
+
+def _integrity_error(phase: str, field: str, impact: str, message: str) -> HallucinationLabError:
+    return HallucinationLabError(
+        Diagnostic(code=ErrorCode.INTEGRITY, phase=phase, field=field, impact=impact, message=message)
+    )
 
 
 def _resolve_path_strict_false(
@@ -713,7 +1450,7 @@ def validate_destination_outside_sources(
 
     Strictly read-only (performs zero filesystem writes) and depends only on Python stdlib so
     ``storage``, ``reports``, ``runtime``, and ``api`` share one authoritative path constraint
-    without violating the M1 §1 dependency DAG.
+    without violating the dependency DAG.
 
     Returns the resolved destination ``Path``. Raises ``HallucinationLabError(ErrorCode.DESTINATION)``
     with a safe diagnostic message (never embedding full paths) on containment violation or
@@ -957,16 +1694,7 @@ def resolve_distogram_ref_paths(
     Returns ``(npz_relpath, npz_sha256, meta_relpath, meta_sha256)``. When
     ``indexed_hashes`` is ``None``, ``meta_sha256`` is returned as ``""``.
     """
-    def _err(sub_field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=sub_field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
     if not isinstance(ref_info, Mapping):
         raise _err(field, "Malformed Distogram reference entry.", f"Distogram reference for {field} must be a mapping.")
@@ -1023,7 +1751,7 @@ def validate_distogram_ref_binding(
 ) -> tuple[str, str, str, str]:
     """Pure-contract atomic binding check for a persisted Distogram reference and its ``.meta.json`` sidecar.
 
-    Enforces M1-core §4 / PR1 §4.13 atomic binding without decoding NPZ files in stdlib:
+    Enforces atomic binding without decoding NPZ files in stdlib:
     - Exact schema version, ``state_id``, 64-hex ``sha256`` & ``content_digest``, and required
       5-array descriptor structure (``logits``, ``probs``, ``bin_edges``, ``contact_probs``,
       ``pair_valid_mask``).
@@ -1035,16 +1763,7 @@ def validate_distogram_ref_binding(
     - Indexed ``.npz`` and ``.meta.json`` SHA-256 verification when ``indexed_hashes`` is supplied.
     - Exact typed JSON equality between ``ref_info`` and the SHA-verified ``meta_doc`` sidecar.
     """
-    def _err(sub_field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=sub_field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
     npz_rel, npz_sha, meta_rel, meta_sha = resolve_distogram_ref_paths(
         ref_info,
@@ -1055,14 +1774,14 @@ def validate_distogram_ref_binding(
     assert isinstance(ref_info, Mapping)
 
     ver = ref_info.get("version")
-    if not _is_strict_int_v9(ver) or ver != SCHEMA_VERSION:
+    if not _is_strict_int(ver) or ver != SCHEMA_VERSION:
         raise _err(
             f"{field}.version",
             "Distogram reference has missing or unsupported schema version.",
             f"Distogram reference for {field} has invalid version ({ver!r}).",
         )
     ref_sid = ref_info.get("state_id")
-    if not _is_plain_str_v9(ref_sid) or ref_sid != state_id:
+    if not _is_plain_str(ref_sid) or ref_sid != state_id:
         raise _err(
             f"{field}.state_id",
             "Distogram reference state_id disagrees with commit state.",
@@ -1076,7 +1795,7 @@ def validate_distogram_ref_binding(
             f"Distogram reference for {field} has invalid content_digest.",
         )
     bin_conv = ref_info.get("bin_endpoint_convention")
-    if not _is_nonempty_plain_str_v9(bin_conv):
+    if not _is_nonempty_plain_str(bin_conv):
         raise _err(
             f"{field}.bin_endpoint_convention",
             "Distogram reference is missing a valid bin_endpoint_convention.",
@@ -1089,7 +1808,7 @@ def validate_distogram_ref_binding(
         ("identity_digest", expected_identity_digest),
     ):
         got_val = ref_info.get(d_key)
-        if not _is_nonempty_plain_str_v9(got_val) or not _is_nonempty_plain_str_v9(exp_val) or got_val != exp_val:
+        if not _is_nonempty_plain_str(got_val) or not _is_nonempty_plain_str(exp_val) or got_val != exp_val:
             raise _err(
                 f"{field}.{d_key}",
                 f"Distogram {d_key} disagrees with commit CandidateEval for state {state_id!r}.",
@@ -1115,10 +1834,10 @@ def validate_distogram_ref_binding(
         sdtype = am.get("stored_dtype")
         ashape = am.get("shape")
         if (
-            not _is_nonempty_plain_str_v9(adtype)
-            or (sdtype is not None and not _is_nonempty_plain_str_v9(sdtype))
+            not _is_nonempty_plain_str(adtype)
+            or (sdtype is not None and not _is_nonempty_plain_str(sdtype))
             or not isinstance(ashape, (list, tuple))
-            or any(not _is_strict_int_v9(dim) or dim < 0 for dim in ashape)
+            or any(not _is_strict_int(dim) or dim < 0 for dim in ashape)
         ):
             raise _err(
                 f"{field}.arrays",
@@ -1126,7 +1845,7 @@ def validate_distogram_ref_binding(
                 f"Distogram reference for {field} has invalid arrays.{ak} shape/dtype.",
             )
 
-    if not _is_nonempty_plain_str_v9(seq_digest) or not _is_nonempty_plain_str_v9(eval_protocol_digest):
+    if not _is_nonempty_plain_str(seq_digest) or not _is_nonempty_plain_str(eval_protocol_digest):
         raise _err(
             field,
             "Commit record lacks valid seq_digest or eval_protocol_digest for Distogram binding.",
@@ -1225,19 +1944,7 @@ def compute_schedule_total_steps(
     Zero I/O and zero NumPy/JAX imports; reusable across ``contracts``, ``storage``, ``reports``,
     ``config``, and ``api``.
     """
-    def _err(sub_field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=sub_field,
-                impact=impact,
-                message=message,
-            )
-        )
-
-    def _is_nonbool_int(v: Any) -> bool:
-        return isinstance(v, int) and not isinstance(v, bool)
+    _err = partial(_integrity_error, phase)
 
     if not isinstance(schedule_cfg, Mapping):
         raise _err(field, "Schedule configuration must be a JSON object.", f"{field} must be a mapping.")
@@ -1377,19 +2084,7 @@ def resolve_planned_total_steps(
     ``compute_schedule_total_steps``, and checks consistency with optional ``planned_total_steps``
     and ``schedule_spec_digest`` metadata recorded from the constructed ``core`` schedule.
     """
-    def _err(sub_field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=sub_field,
-                impact=impact,
-                message=message,
-            )
-        )
-
-    def _is_nonbool_int(v: Any) -> bool:
-        return isinstance(v, int) and not isinstance(v, bool)
+    _err = partial(_integrity_error, phase)
 
     if not isinstance(schedule_spec_doc, Mapping):
         raise _err(field, "schedule_spec.json must be a JSON object.", f"{field} must be a mapping.")
@@ -1455,7 +2150,7 @@ def iter_manifest_indexed_artifacts(
     """Enumerate all confirmed indexed artifact references ``(relpath, sha256, label)`` in a manifest.
 
     Single authoritative pure-contract rule shared by ``storage._verify_manifest_artifacts`` (``status``)
-    and ``reports.verify_exportable_run`` (``export`` / ``check(export)``) without violating the M1 §1 DAG.
+    and ``reports.verify_exportable_run`` (``export`` / ``check(export)``) without violating the DAG.
     Covers: ``static_files``, ``commits`` (+ commit ``distogram_refs``), ``opt_steps``, ``distograms``,
     ``snapshots``, and ``final_result`` / ``best_result`` ``distogram_refs``.
 
@@ -1600,7 +2295,7 @@ def iter_snapshot_indexed_artifacts(
 
     Single authoritative pure-contract, zero-I/O rule shared by ``storage.verify_confirmed_snapshot_files``
     (``status`` / ``control`` / ``resume``) and ``reports.verify_exportable_run`` (standalone ``export`` /
-    ``check(export)``) without violating the M1 §1 one-way DAG.
+    ``check(export)``) without violating the one-way DAG.
 
     Validates:
     - ``snap_entry`` identity, canonical ``state_ref == 'snapshots/<snapshot_id>'`` and
@@ -1617,16 +2312,7 @@ def iter_snapshot_indexed_artifacts(
 
     Raises ``HallucinationLabError(ErrorCode.INTEGRITY, phase=phase, field=...)`` on any violation.
     """
-    def _err(field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
     if not isinstance(expected_run_id, str) or not expected_run_id.strip():
         raise _err(
@@ -1730,7 +2416,7 @@ def iter_snapshot_indexed_artifacts(
     snap_ver = snap_doc.get("version") if isinstance(snap_doc, Mapping) else None
     if (
         not isinstance(snap_doc, Mapping)
-        or not _is_strict_int_v9(snap_ver)
+        or not _is_strict_int(snap_ver)
         or snap_ver != SCHEMA_VERSION
     ):
         raise _err(
@@ -1745,9 +2431,9 @@ def iter_snapshot_indexed_artifacts(
         snap_doc.get("run_id") != expected_run_id
         or snap_doc.get("snapshot_id") != snap_id
         or snap_doc.get("state_ref") != expected_state_ref
-        or not _is_strict_int_v9(snap_commit_seq)
+        or not _is_strict_int(snap_commit_seq)
         or snap_commit_seq != entry_commit_seq
-        or not _is_strict_int_v9(snap_step_index)
+        or not _is_strict_int(snap_step_index)
         or snap_step_index != entry_step_index
         or snap_doc.get("eval_protocol_digest") != entry_eval_proto
         or snap_doc.get("alphabet_digest") != entry_alpha
@@ -1856,16 +2542,7 @@ def validate_confirmed_snapshot_index(
     phase: str = "integrity",
 ) -> dict[str, int]:
     """Validate manifest ``artifacts.snapshots`` index entries and map ``snapshot_id -> commit_seq``."""
-    def _err(field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
     if not isinstance(snapshots_idx, (list, tuple)):
         raise _err(
@@ -1888,7 +2565,7 @@ def validate_confirmed_snapshot_index(
         if not isinstance(s_entry, Mapping):
             raise _err(s_field, "Malformed snapshot index entry.", f"{s_field} must be a mapping.")
         sid = s_entry.get("snapshot_id")
-        if not _is_nonempty_plain_str_v9(sid):
+        if not _is_nonempty_plain_str(sid):
             raise _err(
                 f"{s_field}.snapshot_id",
                 "Confirmed snapshot entry has missing or invalid snapshot_id.",
@@ -1902,7 +2579,7 @@ def validate_confirmed_snapshot_index(
             )
         scseq = s_entry.get("commit_seq")
         if (
-            not _is_strict_int_v9(scseq)
+            not _is_strict_int(scseq)
             or scseq < 0
             or (latest_commit_seq is not None and scseq > latest_commit_seq)
         ):
@@ -1913,7 +2590,7 @@ def validate_confirmed_snapshot_index(
             )
         if "step_index" in s_entry:
             sstep = s_entry.get("step_index")
-            if not _is_strict_int_v9(sstep) or sstep != scseq:
+            if not _is_strict_int(sstep) or sstep != scseq:
                 raise _err(
                     f"{s_field}.step_index",
                     "Confirmed snapshot entry step_index disagrees with commit_seq.",
@@ -1941,7 +2618,7 @@ def validate_done_checkpoint_snapshot_binding(
     if c_kind != "checkpoint" or c_status not in (RequestStatus.DONE.value, RequestStatus.DONE):
         return
     c_sid = entry.get("snapshot_id")
-    if not _is_nonempty_plain_str_v9(c_sid) or c_sid not in confirmed_snap_commit_seq:
+    if not _is_nonempty_plain_str(c_sid) or c_sid not in confirmed_snap_commit_seq:
         raise HallucinationLabError(
             Diagnostic(
                 code=ErrorCode.INTEGRITY,
@@ -1954,7 +2631,7 @@ def validate_done_checkpoint_snapshot_binding(
     c_cseq = entry.get("commit_seq")
     if c_cseq is not None:
         snap_cseq = confirmed_snap_commit_seq[c_sid]
-        if not _is_strict_int_v9(c_cseq):
+        if not _is_strict_int(c_cseq):
             raise HallucinationLabError(
                 Diagnostic(
                     code=ErrorCode.INTEGRITY,
@@ -1986,29 +2663,39 @@ def validate_committed_manifest_semantics(
     require_static_config_index: bool = False,
     phase: str = "integrity",
 ) -> RunStatus:
-    """Pure-contract, zero-I/O committed manifest semantic invariant shared across read/write/reports.
+    """Check the in-memory manifest before writing, reading or exporting a run.
 
-    Enforces M1 §4–§5 terminal/record consistency independent of the self-claimed ``exportable``
-    flag: ``COMPLETED`` must always carry ``is_terminal=True``, ``stopped_early=False``,
-    ``exportable=True``, ``num_commits >= 1``, contiguous ``artifacts.commits`` & ``artifacts.opt_steps``
-    (``num_opt_steps == num_commits - 1``), and valid available ``final_result`` & ``best_result``.
-    Preserves legitimate initial 0-commit ``RUNNING`` and 0-commit ``STOPPED``/``INTERRUPTED``/``FAILED``.
-    Raises ``HallucinationLabError(ErrorCode.INTEGRITY, phase=phase, field=...)`` on any violation.
+    Commit 0 is the initial evaluation. A complete run with N updates therefore
+    needs N + 1 contiguous commits and two available results. Interrupted runs
+    may have no commits at all. Check the timeline before trusting references
+    into it, including checkpoint requests, final and best.
     """
-    def _err(field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=field,
-                impact=impact,
-                message=message,
-            )
+    run_status = _validate_manifest_header(manifest, phase)
+    requires_complete_results = run_status == RunStatus.COMPLETED or (
+        run_status == RunStatus.STOPPED and manifest["exportable"]
+    )
+    _validate_manifest_history(
+        manifest, run_status, phase,
+        planned_total_steps=planned_total_steps,
+        require_static_config_index=require_static_config_index,
+        requires_complete_results=requires_complete_results,
+    )
+    _validate_parent_ref(manifest, planned_total_steps, phase)
+    if "final_result" not in manifest or "best_result" not in manifest:
+        raise _integrity_error(
+            phase,
+            "results",
+            "Committed manifest must explicitly declare final_result and best_result fields.",
+            "Committed manifest is missing final_result or best_result.",
         )
+    _validate_manifest_controls(manifest, run_status, phase)
+    _validate_manifest_results(manifest, run_status, phase, requires_complete_results=requires_complete_results)
+    return run_status
 
-    def _is_nonbool_int(v: Any) -> bool:
-        return isinstance(v, int) and not isinstance(v, bool)
 
+def _validate_manifest_header(manifest: Mapping[str, Any], phase: str) -> RunStatus:
+    """Check the run identity, lifecycle flags and the link to the input digest."""
+    _err = partial(_integrity_error, phase)
     if not isinstance(manifest, Mapping):
         raise _err("manifest", "Committed manifest must be a JSON object.", "Committed manifest must be a mapping.")
 
@@ -2091,7 +2778,7 @@ def validate_committed_manifest_semantics(
 
     if "non_resumable_reasons" in manifest:
         nrr = manifest.get("non_resumable_reasons")
-        if not isinstance(nrr, (list, tuple)) or any(not _is_plain_str_v9(r) for r in nrr):
+        if not isinstance(nrr, (list, tuple)) or any(not _is_plain_str(r) for r in nrr):
             raise _err(
                 "non_resumable_reasons",
                 "Committed manifest non_resumable_reasons must be a list of strings.",
@@ -2100,7 +2787,7 @@ def validate_committed_manifest_semantics(
 
     if "elapsed_seconds" in manifest:
         el_sec = manifest.get("elapsed_seconds")
-        if not _is_strict_finite_real_v9(el_sec) or float(el_sec) < 0.0:
+        if not _is_strict_finite_real(el_sec) or float(el_sec) < 0.0:
             raise _err(
                 "elapsed_seconds",
                 "Committed manifest elapsed_seconds must be a non-negative finite number.",
@@ -2108,14 +2795,13 @@ def validate_committed_manifest_semantics(
             )
 
     if "stop_reason" in manifest and manifest.get("stop_reason") is not None:
-        if not _is_nonempty_plain_str_v9(manifest.get("stop_reason")):
+        if not _is_nonempty_plain_str(manifest.get("stop_reason")):
             raise _err(
                 "stop_reason",
                 "Committed manifest stop_reason must be a non-empty string or null.",
                 "Committed manifest stop_reason must be a non-empty string or null.",
             )
 
-    # Required input_digest (64-hex lowercase SHA-256) and non-empty JSON provenance (M1 §4-§5)
     raw_input_digest = manifest.get("input_digest")
     if "input_digest" not in manifest or not _is_valid_sha256_hex_str(raw_input_digest):
         raise _err(
@@ -2156,6 +2842,22 @@ def validate_committed_manifest_semantics(
                 "Manifest provenance.digests.problem_digest disagrees with manifest input_digest.",
             )
 
+    return run_status
+
+
+def _validate_manifest_history(
+    manifest: Mapping[str, Any],
+    run_status: RunStatus,
+    phase: str,
+    *,
+    planned_total_steps: int | None,
+    require_static_config_index: bool,
+    requires_complete_results: bool,
+) -> None:
+    """Check the schedule budget and the indexes of commits and updates."""
+    _err = partial(_integrity_error, phase)
+    exportable = manifest["exportable"]
+    rev = manifest["revision"]
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, Mapping):
         raise _err("artifacts", "Committed manifest is missing required artifacts index.", "Manifest missing artifacts index.")
@@ -2193,10 +2895,6 @@ def validate_committed_manifest_semantics(
     num_opt_steps = manifest.get("num_opt_steps")
     if not _is_nonbool_int(num_opt_steps) or num_opt_steps < 0:
         raise _err("num_opt_steps", "Committed manifest has missing or invalid num_opt_steps.", "Manifest num_opt_steps must be a non-negative integer.")
-
-    requires_complete_results = (run_status == RunStatus.COMPLETED) or (
-        run_status == RunStatus.STOPPED and exportable is True
-    )
 
     must_index_static_configs = (
         require_static_config_index
@@ -2270,139 +2968,147 @@ def validate_committed_manifest_semantics(
                 "Zero-commit manifest cannot contain optimization step records.",
                 "Manifest num_opt_steps and artifacts.opt_steps must be empty when num_commits is 0.",
             )
-    else:
-        if not _is_nonbool_int(latest_commit_seq) or latest_commit_seq != num_commits - 1:
-            raise _err(
-                "latest_commit_seq",
-                "Manifest latest_commit_seq disagrees with num_commits.",
-                f"Manifest latest_commit_seq must equal num_commits - 1 ({num_commits - 1}).",
-            )
-        if len(commits_idx) != num_commits:
-            raise _err(
-                "artifacts.commits",
-                "Manifest artifacts.commits length disagrees with num_commits.",
-                f"Manifest artifacts.commits must contain exactly {num_commits} contiguous entries.",
-            )
-        seen_commit_rels: set[str] = set()
-        for seq, c_entry in enumerate(commits_idx):
-            if not isinstance(c_entry, Mapping):
-                raise _err(f"artifacts.commits[{seq}]", "Malformed commit index entry.", f"artifacts.commits[{seq}] must be a mapping.")
-            cseq = c_entry.get("commit_seq")
-            if not _is_nonbool_int(cseq) or cseq != seq:
-                raise _err(
-                    f"artifacts.commits[{seq}].commit_seq",
-                    "Commit index sequence is non-contiguous or out of order.",
-                    f"artifacts.commits[{seq}].commit_seq must equal {seq}.",
-                )
-            if "source_step" in c_entry:
-                cstep = c_entry.get("source_step")
-                if not _is_nonbool_int(cstep) or cstep != seq:
-                    raise _err(
-                        f"artifacts.commits[{seq}].source_step",
-                        "Commit index source_step disagrees with commit_seq.",
-                        f"artifacts.commits[{seq}].source_step must equal {seq}.",
-                    )
-            crel = c_entry.get("relpath")
-            if not isinstance(crel, str) or not crel or crel in seen_commit_rels:
-                raise _err(
-                    f"artifacts.commits[{seq}].relpath",
-                    "Commit index entry has missing or duplicate relpath.",
-                    f"artifacts.commits[{seq}] must have a unique non-empty relpath.",
-                )
-            seen_commit_rels.add(crel)
-            if "eval_score" in c_entry and not _is_strict_finite_real_v9(c_entry.get("eval_score")):
-                raise _err(
-                    f"artifacts.commits[{seq}].eval_score",
-                    "Commit index eval_score must be a finite real number (not bool).",
-                    f"artifacts.commits[{seq}].eval_score must be a finite non-bool number.",
-                )
-            if "seq_digest" in c_entry and not _is_valid_sha256_hex_str(c_entry.get("seq_digest")):
-                raise _err(
-                    f"artifacts.commits[{seq}].seq_digest",
-                    "Commit index seq_digest must be a valid 64-hex SHA-256 digest.",
-                    f"artifacts.commits[{seq}].seq_digest must be a 64-hex lowercase SHA-256 string.",
-                )
+        return
 
-        if len(opt_steps_idx) != num_opt_steps:
+    if not _is_nonbool_int(latest_commit_seq) or latest_commit_seq != num_commits - 1:
+        raise _err(
+            "latest_commit_seq",
+            "Manifest latest_commit_seq disagrees with num_commits.",
+            f"Manifest latest_commit_seq must equal num_commits - 1 ({num_commits - 1}).",
+        )
+    if len(commits_idx) != num_commits:
+        raise _err(
+            "artifacts.commits",
+            "Manifest artifacts.commits length disagrees with num_commits.",
+            f"Manifest artifacts.commits must contain exactly {num_commits} contiguous entries.",
+        )
+    seen_commit_rels: set[str] = set()
+    for seq, c_entry in enumerate(commits_idx):
+        if not isinstance(c_entry, Mapping):
+            raise _err(f"artifacts.commits[{seq}]", "Malformed commit index entry.", f"artifacts.commits[{seq}] must be a mapping.")
+        cseq = c_entry.get("commit_seq")
+        if not _is_nonbool_int(cseq) or cseq != seq:
             raise _err(
-                "artifacts.opt_steps",
-                "Manifest artifacts.opt_steps length disagrees with num_opt_steps.",
-                f"Manifest artifacts.opt_steps must contain exactly {num_opt_steps} entries.",
+                f"artifacts.commits[{seq}].commit_seq",
+                "Commit index sequence is non-contiguous or out of order.",
+                f"artifacts.commits[{seq}].commit_seq must equal {seq}.",
             )
-        if requires_complete_results:
-            if num_opt_steps != num_commits - 1:
+        if "source_step" in c_entry:
+            cstep = c_entry.get("source_step")
+            if not _is_nonbool_int(cstep) or cstep != seq:
                 raise _err(
-                    "num_opt_steps",
-                    "Complete trajectory manifest must record exactly num_commits - 1 optimization steps.",
-                    f"Manifest num_opt_steps ({num_opt_steps}) must equal num_commits - 1 ({num_commits - 1}).",
+                    f"artifacts.commits[{seq}].source_step",
+                    "Commit index source_step disagrees with commit_seq.",
+                    f"artifacts.commits[{seq}].source_step must equal {seq}.",
                 )
-        elif num_opt_steps > num_commits:
+        crel = c_entry.get("relpath")
+        if not isinstance(crel, str) or not crel or crel in seen_commit_rels:
+            raise _err(
+                f"artifacts.commits[{seq}].relpath",
+                "Commit index entry has missing or duplicate relpath.",
+                f"artifacts.commits[{seq}] must have a unique non-empty relpath.",
+            )
+        seen_commit_rels.add(crel)
+        if "eval_score" in c_entry and not _is_strict_finite_real(c_entry.get("eval_score")):
+            raise _err(
+                f"artifacts.commits[{seq}].eval_score",
+                "Commit index eval_score must be a finite real number (not bool).",
+                f"artifacts.commits[{seq}].eval_score must be a finite non-bool number.",
+            )
+        if "seq_digest" in c_entry and not _is_valid_sha256_hex_str(c_entry.get("seq_digest")):
+            raise _err(
+                f"artifacts.commits[{seq}].seq_digest",
+                "Commit index seq_digest must be a valid 64-hex SHA-256 digest.",
+                f"artifacts.commits[{seq}].seq_digest must be a 64-hex lowercase SHA-256 string.",
+            )
+
+    if len(opt_steps_idx) != num_opt_steps:
+        raise _err(
+            "artifacts.opt_steps",
+            "Manifest artifacts.opt_steps length disagrees with num_opt_steps.",
+            f"Manifest artifacts.opt_steps must contain exactly {num_opt_steps} entries.",
+        )
+    if requires_complete_results:
+        if num_opt_steps != num_commits - 1:
             raise _err(
                 "num_opt_steps",
-                "Manifest num_opt_steps exceeds possible step count for confirmed commits.",
-                f"Manifest num_opt_steps ({num_opt_steps}) cannot exceed num_commits ({num_commits}).",
+                "Complete trajectory manifest must record exactly num_commits - 1 optimization steps.",
+                f"Manifest num_opt_steps ({num_opt_steps}) must equal num_commits - 1 ({num_commits - 1}).",
             )
-
-        seen_opt_rels: set[str] = set()
-        for idx, o_entry in enumerate(opt_steps_idx):
-            if not isinstance(o_entry, Mapping):
-                raise _err(f"artifacts.opt_steps[{idx}]", "Malformed opt_steps entry.", f"artifacts.opt_steps[{idx}] must be a mapping.")
-            ostep = o_entry.get("source_step")
-            if not _is_nonbool_int(ostep) or ostep != idx:
-                raise _err(
-                    f"artifacts.opt_steps[{idx}].source_step",
-                    "Optimization step index is non-contiguous, duplicated, or out of order.",
-                    f"artifacts.opt_steps[{idx}].source_step must equal {idx}.",
-                )
-            if "commit_seq" in o_entry:
-                ocseq = o_entry.get("commit_seq")
-                if not _is_nonbool_int(ocseq) or ocseq != idx + 1:
-                    raise _err(
-                        f"artifacts.opt_steps[{idx}].commit_seq",
-                        "Optimization step commit_seq binding disagrees with resulting commit.",
-                        f"artifacts.opt_steps[{idx}].commit_seq must equal {idx + 1}.",
-                    )
-            orel = o_entry.get("relpath")
-            if not isinstance(orel, str) or not orel or orel in seen_opt_rels:
-                raise _err(
-                    f"artifacts.opt_steps[{idx}].relpath",
-                    "Optimization step entry has missing or duplicate relpath.",
-                    f"artifacts.opt_steps[{idx}] must have a unique non-empty relpath.",
-                )
-            seen_opt_rels.add(orel)
-
-    # Validate parent_ref bounds when present
-    parent_ref = manifest.get("parent_ref")
-    if parent_ref is not None:
-        if not isinstance(parent_ref, Mapping):
-            raise _err("parent_ref", "Manifest parent_ref must be a mapping or null.", "Manifest parent_ref must be a mapping or null.")
-        p_run_id = parent_ref.get("parent_run_id")
-        p_snap_id = parent_ref.get("parent_snapshot_id")
-        p_cseq = parent_ref.get("parent_commit_seq")
-        p_step = parent_ref.get("parent_step_index")
-        if not isinstance(p_run_id, str) or not p_run_id.strip():
-            raise _err("parent_ref.parent_run_id", "Manifest parent_ref is missing valid parent_run_id.", "Invalid parent_ref.parent_run_id.")
-        if not isinstance(p_snap_id, str) or not p_snap_id.strip():
-            raise _err("parent_ref.parent_snapshot_id", "Manifest parent_ref is missing valid parent_snapshot_id.", "Invalid parent_ref.parent_snapshot_id.")
-        if not _is_nonbool_int(p_cseq) or p_cseq < 0:
-            raise _err("parent_ref.parent_commit_seq", "Manifest parent_ref.parent_commit_seq must be a non-negative integer.", "Invalid parent_ref.parent_commit_seq.")
-        if not _is_nonbool_int(p_step) or p_step != p_cseq:
-            raise _err("parent_ref.parent_step_index", "Manifest parent_ref.parent_step_index disagrees with parent_commit_seq.", "Invalid parent_ref.parent_step_index.")
-        if num_commits >= 1 and p_cseq > latest_commit_seq:
-            raise _err("parent_ref.parent_commit_seq", "Manifest parent_ref.parent_commit_seq exceeds latest_commit_seq.", "parent_ref.parent_commit_seq exceeds latest_commit_seq.")
-        if planned_total_steps is not None and p_cseq > planned_total_steps:
-            raise _err("parent_ref.parent_commit_seq", "Manifest parent_ref.parent_commit_seq exceeds planned schedule budget N.", f"parent_ref.parent_commit_seq ({p_cseq}) exceeds global planned budget N ({planned_total_steps}).")
-
-    # Validate final_result and best_result role consistency
-    if "final_result" not in manifest or "best_result" not in manifest:
+    elif num_opt_steps > num_commits:
         raise _err(
-            "results",
-            "Committed manifest must explicitly declare final_result and best_result fields.",
-            "Committed manifest is missing final_result or best_result.",
+            "num_opt_steps",
+            "Manifest num_opt_steps exceeds possible step count for confirmed commits.",
+            f"Manifest num_opt_steps ({num_opt_steps}) cannot exceed num_commits ({num_commits}).",
         )
-    final_res = manifest.get("final_result")
-    best_res = manifest.get("best_result")
 
+    seen_opt_rels: set[str] = set()
+    for idx, o_entry in enumerate(opt_steps_idx):
+        if not isinstance(o_entry, Mapping):
+            raise _err(f"artifacts.opt_steps[{idx}]", "Malformed opt_steps entry.", f"artifacts.opt_steps[{idx}] must be a mapping.")
+        ostep = o_entry.get("source_step")
+        if not _is_nonbool_int(ostep) or ostep != idx:
+            raise _err(
+                f"artifacts.opt_steps[{idx}].source_step",
+                "Optimization step index is non-contiguous, duplicated, or out of order.",
+                f"artifacts.opt_steps[{idx}].source_step must equal {idx}.",
+            )
+        if "commit_seq" in o_entry:
+            ocseq = o_entry.get("commit_seq")
+            if not _is_nonbool_int(ocseq) or ocseq != idx + 1:
+                raise _err(
+                    f"artifacts.opt_steps[{idx}].commit_seq",
+                    "Optimization step commit_seq binding disagrees with resulting commit.",
+                    f"artifacts.opt_steps[{idx}].commit_seq must equal {idx + 1}.",
+                )
+        orel = o_entry.get("relpath")
+        if not isinstance(orel, str) or not orel or orel in seen_opt_rels:
+            raise _err(
+                f"artifacts.opt_steps[{idx}].relpath",
+                "Optimization step entry has missing or duplicate relpath.",
+                f"artifacts.opt_steps[{idx}] must have a unique non-empty relpath.",
+            )
+        seen_opt_rels.add(orel)
+
+
+def _validate_parent_ref(
+    manifest: Mapping[str, Any], planned_total_steps: int | None, phase: str
+) -> None:
+    """A resumed run inherits the parent's global step number."""
+    _err = partial(_integrity_error, phase)
+    num_commits = manifest["num_commits"]
+    latest_commit_seq = manifest["latest_commit_seq"]
+    parent_ref = manifest.get("parent_ref")
+    if parent_ref is None:
+        return
+    if not isinstance(parent_ref, Mapping):
+        raise _err("parent_ref", "Manifest parent_ref must be a mapping or null.", "Manifest parent_ref must be a mapping or null.")
+    p_run_id = parent_ref.get("parent_run_id")
+    p_snap_id = parent_ref.get("parent_snapshot_id")
+    p_cseq = parent_ref.get("parent_commit_seq")
+    p_step = parent_ref.get("parent_step_index")
+    if not isinstance(p_run_id, str) or not p_run_id.strip():
+        raise _err("parent_ref.parent_run_id", "Manifest parent_ref is missing valid parent_run_id.", "Invalid parent_ref.parent_run_id.")
+    if not isinstance(p_snap_id, str) or not p_snap_id.strip():
+        raise _err("parent_ref.parent_snapshot_id", "Manifest parent_ref is missing valid parent_snapshot_id.", "Invalid parent_ref.parent_snapshot_id.")
+    if not _is_nonbool_int(p_cseq) or p_cseq < 0:
+        raise _err("parent_ref.parent_commit_seq", "Manifest parent_ref.parent_commit_seq must be a non-negative integer.", "Invalid parent_ref.parent_commit_seq.")
+    if not _is_nonbool_int(p_step) or p_step != p_cseq:
+        raise _err("parent_ref.parent_step_index", "Manifest parent_ref.parent_step_index disagrees with parent_commit_seq.", "Invalid parent_ref.parent_step_index.")
+    if num_commits >= 1 and p_cseq > latest_commit_seq:
+        raise _err("parent_ref.parent_commit_seq", "Manifest parent_ref.parent_commit_seq exceeds latest_commit_seq.", "parent_ref.parent_commit_seq exceeds latest_commit_seq.")
+    if planned_total_steps is not None and p_cseq > planned_total_steps:
+        raise _err("parent_ref.parent_commit_seq", "Manifest parent_ref.parent_commit_seq exceeds planned schedule budget N.", f"parent_ref.parent_commit_seq ({p_cseq}) exceeds global planned budget N ({planned_total_steps}).")
+
+
+def _validate_manifest_controls(manifest: Mapping[str, Any], run_status: RunStatus, phase: str) -> None:
+    """Bind completed checkpoints to confirmed snapshots and stop requests to terminal state."""
+    _err = partial(_integrity_error, phase)
+    run_id = manifest["run_id"]
+    rev = manifest["revision"]
+    num_commits = manifest["num_commits"]
+    latest_commit_seq = manifest["latest_commit_seq"]
+    snapshots_idx = manifest["artifacts"]["snapshots"]
     confirmed_snap_commit_seq = validate_confirmed_snapshot_index(
         snapshots_idx,
         num_commits=num_commits,
@@ -2410,84 +3116,100 @@ def validate_committed_manifest_semantics(
         phase=phase,
     )
 
-    # Validate control_requests entries and terminal consistency when present
-    if "control_requests" in manifest:
-        ctrl_raw = manifest.get("control_requests")
-        if not isinstance(ctrl_raw, (list, tuple)):
+    if "control_requests" not in manifest:
+        return
+    ctrl_raw = manifest.get("control_requests")
+    if not isinstance(ctrl_raw, (list, tuple)):
+        raise _err(
+            "control_requests",
+            "Committed manifest control_requests must be a list.",
+            "Committed manifest control_requests must be a list.",
+        )
+    seen_ctrl_ids: set[str] = set()
+    for ci, c_rec in enumerate(ctrl_raw):
+        c_field = f"control_requests[{ci}]"
+        if not isinstance(c_rec, Mapping):
+            raise _err(c_field, "Control request entry must be a mapping.", f"{c_field} must be a mapping.")
+        c_rid = c_rec.get("request_id")
+        if not _is_nonempty_plain_str(c_rid) or c_rid in seen_ctrl_ids:
             raise _err(
-                "control_requests",
-                "Committed manifest control_requests must be a list.",
-                "Committed manifest control_requests must be a list.",
+                f"{c_field}.request_id",
+                "Control request entry has missing, invalid, or duplicate request_id.",
+                f"{c_field} has invalid or duplicate request_id.",
             )
-        seen_ctrl_ids: set[str] = set()
-        for ci, c_rec in enumerate(ctrl_raw):
-            c_field = f"control_requests[{ci}]"
-            if not isinstance(c_rec, Mapping):
-                raise _err(c_field, "Control request entry must be a mapping.", f"{c_field} must be a mapping.")
-            c_rid = c_rec.get("request_id")
-            if not _is_nonempty_plain_str_v9(c_rid) or c_rid in seen_ctrl_ids:
+        seen_ctrl_ids.add(c_rid)
+        c_kind = c_rec.get("kind")
+        if not _is_plain_str(c_kind) or c_kind not in ("checkpoint", "stop"):
+            raise _err(f"{c_field}.kind", "Control request entry has unsupported kind.", f"{c_field} has invalid kind.")
+        c_status_raw = c_rec.get("status")
+        if not _is_plain_str(c_status_raw):
+            raise _err(f"{c_field}.status", "Control request entry has invalid status.", f"{c_field} has invalid status.")
+        try:
+            c_status = RequestStatus(c_status_raw)
+        except ValueError as exc:
+            raise _err(f"{c_field}.status", "Control request entry has unrecognized status.", f"{c_field} has invalid status.") from exc
+        if "version" in c_rec:
+            c_ver = c_rec.get("version")
+            if not _is_strict_int(c_ver) or c_ver != SCHEMA_VERSION:
+                raise _err(f"{c_field}.version", "Control request entry has invalid schema version.", f"{c_field}.version must equal {SCHEMA_VERSION}.")
+        if "run_id" in c_rec and c_rec.get("run_id") is not None:
+            if not _is_plain_str(c_rec.get("run_id")) or c_rec.get("run_id") != run_id:
+                raise _err(f"{c_field}.run_id", "Control request entry run_id disagrees with manifest run_id.", f"{c_field}.run_id disagrees with manifest.")
+        if "manifest_revision" in c_rec and c_rec.get("manifest_revision") is not None:
+            c_mrev = c_rec.get("manifest_revision")
+            if not _is_strict_int(c_mrev) or c_mrev < 1 or c_mrev > rev:
                 raise _err(
-                    f"{c_field}.request_id",
-                    "Control request entry has missing, invalid, or duplicate request_id.",
-                    f"{c_field} has invalid or duplicate request_id.",
+                    f"{c_field}.manifest_revision",
+                    "Control request manifest_revision is invalid or exceeds manifest revision.",
+                    f"{c_field}.manifest_revision must be an integer in [1, {rev}].",
                 )
-            seen_ctrl_ids.add(c_rid)
-            c_kind = c_rec.get("kind")
-            if not _is_plain_str_v9(c_kind) or c_kind not in ("checkpoint", "stop"):
-                raise _err(f"{c_field}.kind", "Control request entry has unsupported kind.", f"{c_field} has invalid kind.")
-            c_status_raw = c_rec.get("status")
-            if not _is_plain_str_v9(c_status_raw):
-                raise _err(f"{c_field}.status", "Control request entry has invalid status.", f"{c_field} has invalid status.")
-            try:
-                c_status = RequestStatus(c_status_raw)
-            except ValueError as exc:
-                raise _err(f"{c_field}.status", "Control request entry has unrecognized status.", f"{c_field} has invalid status.") from exc
-            if "version" in c_rec:
-                c_ver = c_rec.get("version")
-                if not _is_strict_int_v9(c_ver) or c_ver != SCHEMA_VERSION:
-                    raise _err(f"{c_field}.version", "Control request entry has invalid schema version.", f"{c_field}.version must equal {SCHEMA_VERSION}.")
-            if "run_id" in c_rec and c_rec.get("run_id") is not None:
-                if not _is_plain_str_v9(c_rec.get("run_id")) or c_rec.get("run_id") != run_id:
-                    raise _err(f"{c_field}.run_id", "Control request entry run_id disagrees with manifest run_id.", f"{c_field}.run_id disagrees with manifest.")
-            if "manifest_revision" in c_rec and c_rec.get("manifest_revision") is not None:
-                c_mrev = c_rec.get("manifest_revision")
-                if not _is_strict_int_v9(c_mrev) or c_mrev < 1 or c_mrev > rev:
-                    raise _err(
-                        f"{c_field}.manifest_revision",
-                        "Control request manifest_revision is invalid or exceeds manifest revision.",
-                        f"{c_field}.manifest_revision must be an integer in [1, {rev}].",
-                    )
-            if "commit_seq" in c_rec and c_rec.get("commit_seq") is not None:
-                c_cseq = c_rec.get("commit_seq")
-                if (
-                    not _is_strict_int_v9(c_cseq)
-                    or c_cseq < 0
-                    or num_commits == 0
-                    or (latest_commit_seq is not None and c_cseq > latest_commit_seq)
-                ):
-                    raise _err(
-                        f"{c_field}.commit_seq",
-                        "Control request commit_seq is invalid or outside confirmed commit range.",
-                        f"{c_field}.commit_seq is invalid for confirmed commit history.",
-                    )
-            if c_status == RequestStatus.ACCEPTED and run_status in TERMINAL_RUN_STATUSES:
+        if "commit_seq" in c_rec and c_rec.get("commit_seq") is not None:
+            c_cseq = c_rec.get("commit_seq")
+            if (
+                not _is_strict_int(c_cseq)
+                or c_cseq < 0
+                or num_commits == 0
+                or (latest_commit_seq is not None and c_cseq > latest_commit_seq)
+            ):
                 raise _err(
-                    f"{c_field}.status",
-                    f"Terminal {run_status.value} manifest cannot retain unsettled ACCEPTED control request.",
-                    f"{c_field} cannot remain ACCEPTED in terminal {run_status.value} manifest.",
+                    f"{c_field}.commit_seq",
+                    "Control request commit_seq is invalid or outside confirmed commit range.",
+                    f"{c_field}.commit_seq is invalid for confirmed commit history.",
                 )
-            if c_kind == "stop" and c_status == RequestStatus.DONE and run_status != RunStatus.STOPPED:
-                raise _err(
-                    f"{c_field}.status",
-                    f"{run_status.value} manifest cannot record a fulfilled DONE stop request.",
-                    f"{c_field} stop=DONE contradicts run_status={run_status.value}.",
-                )
-            validate_done_checkpoint_snapshot_binding(
-                c_rec,
-                confirmed_snap_commit_seq=confirmed_snap_commit_seq,
-                field=c_field,
-                phase=phase,
+        if c_status == RequestStatus.ACCEPTED and run_status in TERMINAL_RUN_STATUSES:
+            raise _err(
+                f"{c_field}.status",
+                f"Terminal {run_status.value} manifest cannot retain unsettled ACCEPTED control request.",
+                f"{c_field} cannot remain ACCEPTED in terminal {run_status.value} manifest.",
             )
+        if c_kind == "stop" and c_status == RequestStatus.DONE and run_status != RunStatus.STOPPED:
+            raise _err(
+                f"{c_field}.status",
+                f"{run_status.value} manifest cannot record a fulfilled DONE stop request.",
+                f"{c_field} stop=DONE contradicts run_status={run_status.value}.",
+            )
+        validate_done_checkpoint_snapshot_binding(
+            c_rec,
+            confirmed_snap_commit_seq=confirmed_snap_commit_seq,
+            field=c_field,
+            phase=phase,
+        )
+
+
+def _validate_manifest_results(
+    manifest: Mapping[str, Any],
+    run_status: RunStatus,
+    phase: str,
+    *,
+    requires_complete_results: bool,
+) -> None:
+    """An available best must have an available final from the same evaluation scope."""
+    _err = partial(_integrity_error, phase)
+    stopped_early = manifest["stopped_early"]
+    exportable = manifest["exportable"]
+    latest_commit_seq = manifest["latest_commit_seq"]
+    final_res = manifest.get("final_result")
+    best_res = manifest.get("best_result")
 
     def _validate_result_entry(
         res_obj: Any,
@@ -2602,58 +3324,46 @@ def validate_committed_manifest_semantics(
                     )
         return avail, known_scope
 
-    if requires_complete_results:
-        _, final_scope = _validate_result_entry(final_res, role="final", field_name="final_result", require_available=True)
-        _, best_scope = _validate_result_entry(best_res, role="best", field_name="best_result", require_available=True)
-        if final_scope is not None and best_scope is not None and final_scope != best_scope:
-            raise _err(
-                "results.valid_scope",
-                "Manifest final_result and best_result declare contradictory production valid_scope markers.",
-                "final_result.valid_scope and best_result.valid_scope disagree.",
-            )
-    elif run_status in (RunStatus.RUNNING, RunStatus.INTERRUPTED, RunStatus.FAILED):
+    if run_status in (RunStatus.RUNNING, RunStatus.INTERRUPTED, RunStatus.FAILED):
         if final_res is not None or best_res is not None:
             raise _err(
                 "results",
                 f"{run_status.value} manifest must not publish formal final_result or best_result.",
                 f"{run_status.value} run manifest must keep final_result and best_result null.",
             )
-    else:
-        # STOPPED with exportable=False
-        if num_commits == 0:
-            if final_res is not None or best_res is not None:
-                raise _err(
-                    "results",
-                    "Zero-commit STOPPED manifest must keep final_result and best_result null.",
-                    "Zero-commit STOPPED manifest cannot populate final_result or best_result.",
-                )
-        else:
-            if final_res is not None:
-                final_avail, final_scope = _validate_result_entry(
-                    final_res, role="final", field_name="final_result", require_available=False
-                )
-            else:
-                final_avail, final_scope = False, None
-            if best_res is not None:
-                best_avail, best_scope = _validate_result_entry(
-                    best_res, role="best", field_name="best_result", require_available=False
-                )
-            else:
-                best_avail, best_scope = False, None
-            if best_avail and not final_avail:
-                raise _err(
-                    "best_result",
-                    "Manifest cannot publish an available best_result when final_result is missing or unavailable.",
-                    "Manifest best_result cannot be available without an available final_result.",
-                )
-            if final_scope is not None and best_scope is not None and final_scope != best_scope:
-                raise _err(
-                    "results.valid_scope",
-                    "Manifest final_result and best_result declare contradictory production valid_scope markers.",
-                    "final_result.valid_scope and best_result.valid_scope disagree.",
-                )
+        return
+    if manifest["num_commits"] == 0:
+        if final_res is not None or best_res is not None:
+            raise _err(
+                "results",
+                "Zero-commit STOPPED manifest must keep final_result and best_result null.",
+                "Zero-commit STOPPED manifest cannot populate final_result or best_result.",
+            )
+        return
 
-    return run_status
+    # A stopped, non-exportable run can have incomplete or absent results.
+    final_avail, final_scope = False, None
+    best_avail, best_scope = False, None
+    if requires_complete_results or final_res is not None:
+        final_avail, final_scope = _validate_result_entry(
+            final_res, role="final", field_name="final_result", require_available=requires_complete_results
+        )
+    if requires_complete_results or best_res is not None:
+        best_avail, best_scope = _validate_result_entry(
+            best_res, role="best", field_name="best_result", require_available=requires_complete_results
+        )
+    if best_avail and not final_avail:
+        raise _err(
+            "best_result",
+            "Manifest cannot publish an available best_result when final_result is missing or unavailable.",
+            "Manifest best_result cannot be available without an available final_result.",
+        )
+    if final_scope is not None and best_scope is not None and final_scope != best_scope:
+        raise _err(
+            "results.valid_scope",
+            "Manifest final_result and best_result declare contradictory production valid_scope markers.",
+            "final_result.valid_scope and best_result.valid_scope disagree.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2680,7 +3390,7 @@ class DiffDeclaration:
 
 
 def aggregate_diff_declarations(declarations: Sequence[DiffDeclaration]) -> DiffDeclaration:
-    """Conservatively aggregate stage declarations (M1-core-contracts §2).
+    """Combine differentiation declarations from all contributing stages.
 
     If any contributing path contains a surrogate or detached branch, the
     aggregated status MUST NOT be ``analytic``.
@@ -2710,7 +3420,7 @@ def aggregate_diff_declarations(declarations: Sequence[DiffDeclaration]) -> Diff
 
 
 # ---------------------------------------------------------------------------
-# Explicit PrecisionPolicy (r1 #9: honest storage vs compute dtype separation)
+# Precision policy for storage and computation
 # ---------------------------------------------------------------------------
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -2729,6 +3439,7 @@ class PrecisionPolicy:
     with ``tokamax.gated_linear_unit`` default dispatch (``implementation=None``).
     """
 
+    tier: PrecisionTier = "native"
     param_dtype: FloatDtypeName = "float32"
     model_weights_storage_dtype: ModelWeightsStorageDtype = "native_mixed_bf16_fp32"
     model_compute_dtype: ModelComputeDtype = "bfloat16"
@@ -2743,8 +3454,12 @@ class PrecisionPolicy:
     policy_digest: str = ""
 
     def __post_init__(self) -> None:
-        if not _is_strict_int_v9(self.version) or self.version != SCHEMA_VERSION:
+        if not _is_strict_int(self.version) or self.version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported PrecisionPolicy version: {self.version!r}.")
+        if not isinstance(self.tier, str) or self.tier not in VALID_PRECISION_TIERS:
+            raise ValueError(
+                f"PrecisionPolicy.tier must be one of {sorted(VALID_PRECISION_TIERS)}, got {self.tier!r}."
+            )
         if (
             self.model_compute_dtype == "float32"
             and self.model_weights_storage_dtype == "native_mixed_bf16_fp32"
@@ -2755,10 +3470,21 @@ class PrecisionPolicy:
             )
         if self.model_compute_dtype == "bfloat16" and self.model_weights_storage_dtype == "float64":
             raise ValueError("Incompatible float64 storage with bfloat16 compute.")
+        if self.tier in ("balanced", "fast"):
+            if self.model_compute_dtype != "bfloat16":
+                raise ValueError(
+                    f"PrecisionPolicy.tier={self.tier!r} currently supports empirically measured "
+                    f"model_compute_dtype='bfloat16' only, got {self.model_compute_dtype!r} "
+                    "(use tier='native' for float32 verification or float64 unit tests)."
+                )
+            if self.model_weights_storage_dtype == "float64":
+                raise ValueError(
+                    f"Incompatible float64 storage with PrecisionPolicy.tier={self.tier!r}."
+                )
         _verify_or_set_digest(self, "policy_digest", self.compute_digest())
 
     def compute_digest(self) -> str:
-        return sha256_canonical_json({
+        payload: dict[str, Any] = {
             "version": self.version,
             "param_dtype": self.param_dtype,
             "model_weights_storage_dtype": self.model_weights_storage_dtype,
@@ -2770,7 +3496,12 @@ class PrecisionPolicy:
             "use_glu_kernel": self.use_glu_kernel,
             "index_dtype": self.index_dtype,
             "mask_dtype": self.mask_dtype,
-        })
+        }
+        # Keep the policy digest of saved native runs stable. Non-native tiers
+        # include tier explicitly so Native/Balanced/Fast never collide in caches/resumes.
+        if self.tier != "native":
+            payload["tier"] = self.tier
+        return sha256_canonical_json(payload)
 
     def verify_digest(self) -> str:
         expected = self.compute_digest()
@@ -2789,6 +3520,7 @@ class PrecisionPolicy:
     ) -> PrecisionPolicy:
         """Official AF3 b2f3d45 native mixed-precision profile (bf16+fp32 weights, bf16 trunk)."""
         return cls(
+            tier="native",
             param_dtype="float32",
             model_weights_storage_dtype="native_mixed_bf16_fp32",
             model_compute_dtype="bfloat16",
@@ -2797,6 +3529,74 @@ class PrecisionPolicy:
             matmul_precision="default",
             flash_attention_implementation=flash_attention_implementation,
             use_glu_kernel=use_glu_kernel,
+        )
+
+    @classmethod
+    def balanced_af3(
+        cls,
+        *,
+        flash_attention_implementation: FlashAttentionImpl = "triton",
+        use_glu_kernel: bool = True,
+    ) -> PrecisionPolicy:
+        """Balanced policy. The CUDA profile sets prefix and final pass precision separately."""
+        return cls(
+            tier="balanced",
+            param_dtype="float32",
+            model_weights_storage_dtype="native_mixed_bf16_fp32",
+            model_compute_dtype="bfloat16",
+            output_dtype="float32",
+            loss_dtype="float32",
+            matmul_precision="default",
+            flash_attention_implementation=flash_attention_implementation,
+            use_glu_kernel=use_glu_kernel,
+        )
+
+    @classmethod
+    def fast_af3(
+        cls,
+        *,
+        flash_attention_implementation: FlashAttentionImpl = "triton",
+        use_glu_kernel: bool = True,
+    ) -> PrecisionPolicy:
+        """Fast policy. The CUDA profile sets prefix and final pass precision separately."""
+        return cls(
+            tier="fast",
+            param_dtype="float32",
+            model_weights_storage_dtype="native_mixed_bf16_fp32",
+            model_compute_dtype="bfloat16",
+            output_dtype="float32",
+            loss_dtype="float32",
+            matmul_precision="default",
+            flash_attention_implementation=flash_attention_implementation,
+            use_glu_kernel=use_glu_kernel,
+        )
+
+    @classmethod
+    def for_tier(
+        cls,
+        tier: PrecisionTier,
+        *,
+        flash_attention_implementation: FlashAttentionImpl = "triton",
+        use_glu_kernel: bool = True,
+    ) -> PrecisionPolicy:
+        """Construct the canonical AF3 PrecisionPolicy for a named precision tier."""
+        if tier == "native":
+            return cls.native_af3(
+                flash_attention_implementation=flash_attention_implementation,
+                use_glu_kernel=use_glu_kernel,
+            )
+        if tier == "balanced":
+            return cls.balanced_af3(
+                flash_attention_implementation=flash_attention_implementation,
+                use_glu_kernel=use_glu_kernel,
+            )
+        if tier == "fast":
+            return cls.fast_af3(
+                flash_attention_implementation=flash_attention_implementation,
+                use_glu_kernel=use_glu_kernel,
+            )
+        raise ValueError(
+            f"Unsupported precision tier: {tier!r}; expected one of {sorted(VALID_PRECISION_TIERS)}."
         )
 
     @classmethod
@@ -2831,6 +3631,18 @@ class PrecisionPolicy:
             flash_attention_implementation="xla",
             use_glu_kernel=False,
         )
+
+
+STOCK_PAIR_ATTENTION_CHUNK_SIZE: Final[tuple[tuple[int | None, int], ...]] = (
+    (1536, 128),
+    (None, 32),
+)
+BALANCED_PAIR_ATTENTION_CHUNK_SIZE: Final[tuple[tuple[int | None, int], ...]] = (
+    (192, 128),
+    (384, 512),
+    (1536, 128),
+    (None, 32),
+)
 
 
 AF3_EVOFORMER_USE_GLU_KERNEL_CONFIG_FIELDS: Final[tuple[str, ...]] = (
@@ -2905,6 +3717,11 @@ def build_af3_effective_kernel_policy_from_precision(
     precision_policy: PrecisionPolicy,
     *,
     evoformer_config_fields: Mapping[str, bool] | None = None,
+    compute_backend: ComputeBackend = "native",
+    execution_mode: ExecutionMode = "auto",
+    implementation: Implementation | None = None,
+    use_canonical_vjp_forward: bool = True,
+    fast_cuda_info: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Stdlib-only canonical builder for AF3 trunk effective kernel & precision metadata.
 
@@ -2914,13 +3731,28 @@ def build_af3_effective_kernel_policy_from_precision(
     JAX/AF3.
     """
     validate_af3_precision_policy_contract(precision_policy)
+    if not isinstance(compute_backend, str) or compute_backend not in VALID_COMPUTE_BACKENDS:
+        raise ValueError(
+            f"compute_backend must be one of {sorted(VALID_COMPUTE_BACKENDS)}, got {compute_backend!r}."
+        )
+    if not isinstance(execution_mode, str) or execution_mode not in VALID_EXECUTION_MODES:
+        raise ValueError(
+            f"execution_mode must be one of {sorted(VALID_EXECUTION_MODES)}, got {execution_mode!r}."
+        )
+    _, eff_impl = resolve_tier_and_implementation(
+        precision_tier=precision_policy.tier,
+        implementation=implementation,
+    )
     use_glu = bool(precision_policy.use_glu_kernel)
     if evoformer_config_fields is None:
         evo_fields = {k: use_glu for k in AF3_EVOFORMER_USE_GLU_KERNEL_CONFIG_FIELDS}
     else:
         evo_fields = {str(k): bool(v) for k, v in sorted(evoformer_config_fields.items())}
-    return {
+    out: dict[str, Any] = {
         "policy_digest": precision_policy.policy_digest,
+        "forward_execution": (
+            "canonical_shared_vjp" if use_canonical_vjp_forward else "legacy_plain"
+        ),
         "model_compute_dtype": precision_policy.model_compute_dtype,
         "model_weights_storage_dtype": precision_policy.model_weights_storage_dtype,
         "matmul_precision": precision_policy.matmul_precision,
@@ -2948,10 +3780,219 @@ def build_af3_effective_kernel_policy_from_precision(
             ),
         },
     }
+    if compute_backend != "native":
+        cb_info: dict[str, Any] = {
+            "name": compute_backend,
+            "af3_trunk_backend": "jax_xla_tokamax_triton_cublas",
+            "pretrunk_jit": True,
+            "device_cached_static_packing": True,
+            "bit_exact_ref_conformer_reuse": True,
+            "precision_semantics": "strict_same_precision_native_parity",
+        }
+        if compute_backend == "pr2_m2":
+            cb_info["precision_semantics"] = "native_dtypes_rematerialized_graph"
+            cb_info["remat_msa_stack"] = True
+            cb_info["remat_template"] = True
+            cb_info["template_remat_structure"] = "single_level_per_template"
+            cb_info["deduplicated_aux_pack_cache"] = True
+        cb_info["shared_recycle_executable_no_atoms"] = True
+        cb_info["explicit_params_jit"] = True
+        _chunk_spec = (
+            BALANCED_PAIR_ATTENTION_CHUNK_SIZE
+            if precision_policy.tier == "balanced"
+            else STOCK_PAIR_ATTENTION_CHUNK_SIZE
+        )
+        cb_info["pair_attention_chunk_size"] = [[u, c] for u, c in _chunk_spec]
+        cb_info["two_pass_last_state_vjp_reuse"] = True
+        cb_info["two_pass_strict_zero_cotangent_prune"] = True
+        cb_info["two_pass_last_only_prefix_boundary_reuse"] = True
+        cb_info["cross_step_last_only_prefix_boundary_reuse"] = True
+        cuda_active = bool(fast_cuda_info.get("active", False)) if fast_cuda_info is not None else False
+        cuda_fwd_prec = (
+            str(fast_cuda_info.get("fwd_precision", "FAST_FP8"))
+            if fast_cuda_info is not None
+            else "FAST_FP8"
+        )
+        default_ekp_grad_prec = "TF32" if eff_impl == "balanced_cuda" else "BF16"
+        cuda_grad_prec = (
+            str(fast_cuda_info.get("grad_precision", default_ekp_grad_prec))
+            if fast_cuda_info is not None
+            else default_ekp_grad_prec
+        )
+        cuda_allow_graph = (
+            bool(fast_cuda_info.get("allow_cuda_graph", False))
+            if fast_cuda_info is not None
+            else False
+        )
+        cuda_template_gradient = (
+            bool(fast_cuda_info.get("template_gradient", False))
+            if fast_cuda_info is not None
+            else False
+        )
+        if fast_cuda_info is not None:
+            if cuda_active:
+                fwd_slug = cuda_fwd_prec.lower()
+                grad_slug = cuda_grad_prec.lower()
+                cb_info["af3_trunk_backend"] = f"sbp_cuda_r10_{grad_slug}_last_{fwd_slug}_prefix"
+                cb_info["precision_semantics"] = f"mixed_cuda_{grad_slug}_last_{fwd_slug}_prefix"
+                cb_info["fast_cuda_active"] = True
+                cb_info["fast_cuda_deterministic"] = bool(fast_cuda_info.get("deterministic", True))
+                cb_info["fast_cuda_runtime_dependency"] = "nvidia_driver>=580,cuda13_sbp_bundle"
+                cb_info["fast_cuda_bundle_manifest_sha256"] = str(fast_cuda_info["manifest_sha256"])
+                cb_info["fast_cuda_grad_lib_sha256"] = str(fast_cuda_info["grad_lib_sha256"])
+                cb_info["fast_cuda_fwd_lib_sha256"] = str(fast_cuda_info["fwd_lib_sha256"])
+                cb_info["cross_backend_1e4_applicable"] = False
+                if (
+                    eff_impl == "balanced_cuda"
+                    or "fwd_precision" in fast_cuda_info
+                    or "grad_precision" in fast_cuda_info
+                    or "allow_cuda_graph" in fast_cuda_info
+                    or "template_gradient" in fast_cuda_info
+                ):
+                    cb_info["cuda_prefix_precision"] = cuda_fwd_prec
+                    cb_info["cuda_grad_precision"] = cuda_grad_prec
+                    cb_info["cuda_allow_graph"] = cuda_allow_graph
+                    cb_info["cuda_template_gradient"] = cuda_template_gradient
+            else:
+                cb_info["fast_cuda_active"] = False
+                cb_info["fast_cuda_fallback_reason"] = str(
+                    fast_cuda_info.get("fallback_reason", "fast_cuda_unavailable")
+                )
+        out["compute_backend"] = cb_info
+    else:
+        cuda_active = False
+        cuda_fwd_prec = "FAST_FP8"
+        cuda_grad_prec = "BF16"
+        cuda_allow_graph = False
+        cuda_template_gradient = False
+    if precision_policy.tier != "native" or execution_mode != "auto" or eff_impl != "native":
+        is_empirical_bf16_m2 = (
+            precision_policy.tier in ("balanced", "fast")
+            and compute_backend == "pr2_m2"
+            and use_canonical_vjp_forward
+            and precision_policy.model_weights_storage_dtype == "native_mixed_bf16_fp32"
+            and precision_policy.model_compute_dtype == "bfloat16"
+            and precision_policy.output_dtype == "float32"
+            and precision_policy.param_dtype == "float32"
+            and precision_policy.loss_dtype == "float32"
+            and precision_policy.matmul_precision == "default"
+            and precision_policy.flash_attention_implementation == "triton"
+            and bool(precision_policy.use_glu_kernel)
+        )
+        if precision_policy.tier == "native":
+            if compute_backend == "native":
+                dtype_profile = f"native_{precision_policy.model_compute_dtype}"
+                tier_status = "native_pr1_reference"
+                verified_scope = (
+                    "rtx4090_24gb_single_and_dual_state"
+                    if precision_policy.model_compute_dtype in ("bfloat16", "float32")
+                    else "unverified_custom_override"
+                )
+            else:
+                dtype_profile = f"explicit_{precision_policy.model_compute_dtype}_{compute_backend}"
+                tier_status = "explicit_compute_backend_override"
+                verified_scope = (
+                    "rtx4090_24gb_single_and_dual_state"
+                    if (compute_backend == "pr2_m2" and precision_policy.model_compute_dtype in ("bfloat16", "float32"))
+                    else "explicit_override_outside_m3_default_matrix"
+                )
+        elif fast_cuda_info is not None and cuda_active:
+            fwd_slug = cuda_fwd_prec.lower()
+            grad_slug = cuda_grad_prec.lower()
+            if eff_impl == "balanced_cuda":
+                dtype_profile = f"balanced_cuda_{grad_slug}_last_{fwd_slug}_prefix_rtx4090"
+                tier_status = "balanced_cuda_sbp_r10_verified_bundle"
+            else:
+                dtype_profile = f"fast_cuda_{grad_slug}_last_{fwd_slug}_prefix_rtx4090"
+                tier_status = "fast_cuda_sbp_r10_verified_bundle"
+            verified_scope = "rtx4090_24gb_driver580_cuda13_single_and_multistate"
+        elif fast_cuda_info is not None and not cuda_active:
+            dtype_profile = "empirical_bf16_pr2_m2_rtx4090"
+            tier_status = (
+                "balanced_cuda_jax_pr2_m2_fallback"
+                if eff_impl == "balanced_cuda"
+                else "fast_tier_jax_pr2_m2_fallback"
+            )
+            verified_scope = "rtx4090_24gb_single_and_dual_state"
+        elif is_empirical_bf16_m2:
+            dtype_profile = "empirical_bf16_pr2_m2_rtx4090"
+            tier_status = "empirical_bf16_selected_fp16_pareto_dominated"
+            verified_scope = "rtx4090_24gb_single_and_dual_state"
+        else:
+            dtype_profile = f"explicit_{precision_policy.model_compute_dtype}_{compute_backend}"
+            tier_status = "explicit_override_non_default_tier_backend"
+            verified_scope = "explicit_override_outside_m3_default_matrix"
+
+        fallback_occurred = bool(
+            eff_impl in CUDA_IMPLEMENTATIONS and fast_cuda_info is not None and not cuda_active
+        )
+        fallback_reason = (
+            str(fast_cuda_info.get("fallback_reason", "cuda_unavailable"))
+            if fallback_occurred and fast_cuda_info is not None
+            else None
+        )
+        if eff_impl == "balanced_cuda" and not cuda_active:
+            actual_impl = "balanced_jax"
+        elif eff_impl == "fast" and fallback_occurred:
+            actual_impl = "fast_jax_fallback"
+        else:
+            actual_impl = eff_impl
+        req_backend = "sbp_cuda_r10" if eff_impl in CUDA_IMPLEMENTATIONS else "jax_xla_tokamax_triton_cublas"
+        act_backend = "sbp_cuda_r10" if cuda_active else "jax_xla_tokamax_triton_cublas"
+        recycle_carry = "float32"
+        if cuda_active:
+            recycle_carry = (
+                "float32_host_float32_device"
+                if cuda_fwd_prec in ("FP16_PAIR32", "TF32", "FP32")
+                else "float32_host_bf16_device"
+            )
+        out["execution"] = {
+            "precision_tier": precision_policy.tier,
+            "requested_tier": precision_policy.tier,
+            "actual_tier": precision_policy.tier,
+            "implementation": eff_impl,
+            "requested_implementation": eff_impl,
+            "actual_implementation": actual_impl,
+            "execution_mode": execution_mode,
+            "requested_execution_mode": execution_mode,
+            "actual_execution_mode": execution_mode,
+            "effective_compute_backend": compute_backend,
+            "requested_backend": req_backend,
+            "actual_backend": act_backend,
+            "fallback_occurred": fallback_occurred,
+            "fallback_reason": fallback_reason,
+            **(
+                {"actual_cuda_grad_precision": (cuda_grad_prec.lower() if cuda_active else None)}
+                if eff_impl in CUDA_IMPLEMENTATIONS
+                else {}
+            ),
+            "native_mode_compute_invariant": (
+                precision_policy.tier == "native" and compute_backend == "native"
+            ),
+            "provisional": False,
+            "dtype_profile": dtype_profile,
+            "tier_validation_status": tier_status,
+            "module_dtypes": {
+                "weights_storage": precision_policy.model_weights_storage_dtype,
+                "trunk_compute": (
+                    f"{cuda_grad_prec.lower()}_last_recycle_and_{cuda_fwd_prec.lower()}_prefix_cuda"
+                    if cuda_active
+                    else precision_policy.model_compute_dtype
+                ),
+                "recycle_carry": recycle_carry,
+                "distogram_output": precision_policy.output_dtype,
+                "param_dtype": precision_policy.param_dtype,
+                "loss_dtype": precision_policy.loss_dtype,
+                "matmul_precision": precision_policy.matmul_precision,
+                "linear_layout": "row_major_hm_linear" if use_canonical_vjp_forward else "unconstrained",
+            },
+            "verified_scope": verified_scope,
+        }
+    return out
 
 
 # ---------------------------------------------------------------------------
-# Four-axis dual-lifecycle indexing + separated ModelIdentityFeatures (r1 #1)
+# Immutable topology and per-step model identity
 # ---------------------------------------------------------------------------
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -3069,7 +4110,7 @@ class DesignSpace:
     version: int = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if not _is_strict_int_v9(self.version) or self.version != SCHEMA_VERSION:
+        if not _is_strict_int(self.version) or self.version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported DesignSpace version: {self.version!r}.")
         aa_tuple = tuple(self.aa_alphabet)
         if len(aa_tuple) != 20 or len(set(aa_tuple)) != 20:
@@ -3202,7 +4243,7 @@ class StateTopologyMap:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ModelIdentityFeatures:
-    """Per-step AF3 model identity arrays derived from complete real hard chains (r1 #1).
+    """Per-step AF3 model identity arrays derived from the full discrete chain sequences.
 
     Strictly separated from run-static ``StateTopologyMap`` business identities.
     Passed as traced arrays to ``AF3Adapter``; ``identity_digest`` MUST NOT enter
@@ -3551,27 +4592,27 @@ class DiscreteCandidate:
     version: int = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if not _is_strict_int_v9(self.version) or self.version != SCHEMA_VERSION:
+        if not _is_strict_int(self.version) or self.version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported DiscreteCandidate version: {self.version!r}.")
         _require_non_empty_str("alphabet_digest", self.alphabet_digest)
-        if not _is_plain_str_v9(self.seq_digest):
+        if not _is_plain_str(self.seq_digest):
             raise ValueError(f"DiscreteCandidate.seq_digest must be a string, got {type(self.seq_digest).__name__}.")
         if not isinstance(self.var_seqs, Mapping):
             raise ValueError("DiscreteCandidate.var_seqs must be a mapping.")
         frozen_var_dict: dict[str, str] = {}
         for k, v in self.var_seqs.items():
-            if not _is_plain_str_v9(k) or not _is_plain_str_v9(v):
+            if not _is_plain_str(k) or not _is_plain_str(v):
                 raise ValueError("DiscreteCandidate.var_seqs must map string keys to string values.")
             frozen_var_dict[k] = v
         if not isinstance(self.state_chain_seqs, Mapping):
             raise ValueError("DiscreteCandidate.state_chain_seqs must be a mapping.")
         frozen_state_dict: dict[str, Mapping[str, str]] = {}
         for s, chains in self.state_chain_seqs.items():
-            if not _is_plain_str_v9(s) or not isinstance(chains, Mapping):
+            if not _is_plain_str(s) or not isinstance(chains, Mapping):
                 raise ValueError("DiscreteCandidate.state_chain_seqs must map string state_id to chain string mapping.")
             inner_c: dict[str, str] = {}
             for c, seq in chains.items():
-                if not _is_plain_str_v9(c) or not _is_plain_str_v9(seq):
+                if not _is_plain_str(c) or not _is_plain_str(seq):
                     raise ValueError("DiscreteCandidate.state_chain_seqs inner entries must map string keys to string values.")
                 inner_c[c] = seq
             frozen_state_dict[s] = MappingProxyType(inner_c)
@@ -3579,11 +4620,11 @@ class DiscreteCandidate:
             raise ValueError("DiscreteCandidate.ligand_digests must be a mapping.")
         frozen_lig_dict: dict[str, Mapping[str, str]] = {}
         for s, digs in self.ligand_digests.items():
-            if not _is_plain_str_v9(s) or not isinstance(digs, Mapping):
+            if not _is_plain_str(s) or not isinstance(digs, Mapping):
                 raise ValueError("DiscreteCandidate.ligand_digests must map string state_id to chain string mapping.")
             inner_d: dict[str, str] = {}
             for c, dig in digs.items():
-                if not _is_plain_str_v9(c) or not _is_plain_str_v9(dig):
+                if not _is_plain_str(c) or not _is_plain_str(dig):
                     raise ValueError("DiscreteCandidate.ligand_digests inner entries must map string keys to string values.")
                 inner_d[c] = dig
             frozen_lig_dict[s] = MappingProxyType(inner_d)
@@ -3602,21 +4643,21 @@ class DiscreteCandidate:
         })
 
     def verify_digest(self) -> str:
-        if not _is_strict_int_v9(self.version) or self.version != SCHEMA_VERSION:
+        if not _is_strict_int(self.version) or self.version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported DiscreteCandidate version: {self.version!r}.")
         _require_non_empty_str("alphabet_digest", self.alphabet_digest)
-        if not _is_nonempty_plain_str_v9(self.seq_digest):
+        if not _is_nonempty_plain_str(self.seq_digest):
             raise ValueError("DiscreteCandidate.seq_digest must be a non-empty string.")
         if not isinstance(self.var_seqs, Mapping) or any(
-            not _is_plain_str_v9(k) or not _is_plain_str_v9(v) for k, v in self.var_seqs.items()
+            not _is_plain_str(k) or not _is_plain_str(v) for k, v in self.var_seqs.items()
         ):
             raise ValueError("DiscreteCandidate.var_seqs has invalid key/value types.")
         for name, nested in (("state_chain_seqs", self.state_chain_seqs), ("ligand_digests", self.ligand_digests)):
             if not isinstance(nested, Mapping):
                 raise ValueError(f"DiscreteCandidate.{name} must be a mapping.")
             for s, inner in nested.items():
-                if not _is_plain_str_v9(s) or not isinstance(inner, Mapping) or any(
-                    not _is_plain_str_v9(c) or not _is_plain_str_v9(val) for c, val in inner.items()
+                if not _is_plain_str(s) or not isinstance(inner, Mapping) or any(
+                    not _is_plain_str(c) or not _is_plain_str(val) for c, val in inner.items()
                 ):
                     raise ValueError(f"DiscreteCandidate.{name} has invalid nested mapping types.")
         expected = self.compute_digest()
@@ -3629,7 +4670,7 @@ class DiscreteCandidate:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class HardDecision:
-    """Unique discrete projection ``H_k`` computed ONCE at logical state point ``k`` (r1 timeline).
+    """Unique discrete projection ``H_k`` computed once at step ``k``.
 
     Deep-freezes ``var_hard_aa_ids`` and verifies both ``discrete_candidate``
     and ``decision_digest`` on construction.
@@ -3645,24 +4686,24 @@ class HardDecision:
     version: int = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if not _is_strict_int_v9(self.version) or self.version != SCHEMA_VERSION:
+        if not _is_strict_int(self.version) or self.version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported HardDecision version: {self.version!r}.")
-        if not _is_strict_int_v9(self.step_index) or self.step_index < 0:
+        if not _is_strict_int(self.step_index) or self.step_index < 0:
             raise ValueError(f"step_index must be a non-negative integer, got {self.step_index!r}.")
         if not isinstance(self.var_hard_aa_ids, Mapping):
             raise ValueError("HardDecision.var_hard_aa_ids must be a mapping.")
         frozen_map: dict[str, tuple[int, ...]] = {}
         for k, v in self.var_hard_aa_ids.items():
-            if not _is_nonempty_plain_str_v9(k):
+            if not _is_nonempty_plain_str(k):
                 raise ValueError(f"HardDecision.var_hard_aa_ids keys must be non-empty strings, got {k!r}.")
             frozen_map[k] = _validate_hard_aa_ids_sequence(v, var_id=k, allow_array_like=True)
         if not isinstance(self.discrete_candidate, DiscreteCandidate):
             raise ValueError("HardDecision.discrete_candidate must be a DiscreteCandidate.")
-        if not _is_plain_str_v9(self.projection_mode) or self.projection_mode not in ("logits_argmax", "probs_argmax"):
+        if not _is_plain_str(self.projection_mode) or self.projection_mode not in ("logits_argmax", "probs_argmax"):
             raise ValueError(f"Unsupported HardDecision.projection_mode: {self.projection_mode!r}.")
         _require_non_empty_str("schedule_digest", self.schedule_digest)
         _require_non_empty_str("rng_key_digest", self.rng_key_digest)
-        if not _is_plain_str_v9(self.decision_digest):
+        if not _is_plain_str(self.decision_digest):
             raise ValueError(f"HardDecision.decision_digest must be a string, got {type(self.decision_digest).__name__}.")
         object.__setattr__(self, "var_hard_aa_ids", MappingProxyType(frozen_map))
         self.discrete_candidate.verify_digest()
@@ -3682,23 +4723,23 @@ class HardDecision:
         })
 
     def verify_digest(self) -> str:
-        if not _is_strict_int_v9(self.version) or self.version != SCHEMA_VERSION:
+        if not _is_strict_int(self.version) or self.version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported HardDecision version: {self.version!r}.")
-        if not _is_strict_int_v9(self.step_index) or self.step_index < 0:
+        if not _is_strict_int(self.step_index) or self.step_index < 0:
             raise ValueError(f"step_index must be a non-negative integer, got {self.step_index!r}.")
         if not isinstance(self.var_hard_aa_ids, Mapping):
             raise ValueError("HardDecision.var_hard_aa_ids must be a mapping.")
         for k, v in self.var_hard_aa_ids.items():
-            if not _is_nonempty_plain_str_v9(k):
+            if not _is_nonempty_plain_str(k):
                 raise ValueError(f"HardDecision.var_hard_aa_ids keys must be non-empty strings, got {k!r}.")
             _validate_hard_aa_ids_sequence(v, var_id=k, allow_array_like=False)
         if not isinstance(self.discrete_candidate, DiscreteCandidate):
             raise ValueError("HardDecision.discrete_candidate must be a DiscreteCandidate.")
-        if not _is_plain_str_v9(self.projection_mode) or self.projection_mode not in ("logits_argmax", "probs_argmax"):
+        if not _is_plain_str(self.projection_mode) or self.projection_mode not in ("logits_argmax", "probs_argmax"):
             raise ValueError(f"Unsupported HardDecision.projection_mode: {self.projection_mode!r}.")
         _require_non_empty_str("schedule_digest", self.schedule_digest)
         _require_non_empty_str("rng_key_digest", self.rng_key_digest)
-        if not _is_nonempty_plain_str_v9(self.decision_digest):
+        if not _is_nonempty_plain_str(self.decision_digest):
             raise ValueError("HardDecision.decision_digest must be a non-empty string.")
         expected = self.compute_digest()
         if self.decision_digest != expected:
@@ -3710,7 +4751,7 @@ class HardDecision:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class SeqRepresentationParams:
-    """Open research parameters for ``Representation`` (r1 D2/D3/#4, r1a #1/#2)."""
+    """Parameters for projecting variables and building sequence channels."""
 
     mode: SeqRepMode = "soft"
     alpha: float = 2.0
@@ -3762,7 +4803,7 @@ class SeqRepresentationParams:
         aa_bias: FloatArray | Mapping[VarId, FloatArray] | None = None,
         allowed_aa_mask: Mapping[VarId, BoolArray] | None = None,
     ) -> SeqRepresentationParams:
-        """Canonical pure-hard EvalProtocol parameters (r1a #2).
+        """Canonical pure-hard EvalProtocol parameters.
 
         Forces token, MSA query, and MSA profile channels to depend strictly on
         the discrete hard candidate (``hard_stop``) with ``ste_backend='none'``.
@@ -3791,8 +4832,8 @@ class SeqRepresentationParams:
 class SeqRepresentation:
     """In-trace sequence representation over global design variables (v=1).
 
-    Retains BOTH temperature-scaled ``probs`` (soft) and unscaled ``pssm``
-    (r1 D3, r1a #1), alongside ``continuous_seq`` (pseudo) and per-channel
+    Retains temperature-scaled ``probs`` (soft) and unscaled ``pssm``
+    alongside ``continuous_seq`` (pseudo) and per-channel
     injected tensors. All 20-AA axes are in ``DesignSpace.aa_alphabet`` order.
     """
 
@@ -3902,7 +4943,7 @@ class StateForwardOutput:
     In Two-Pass VJP, ``core.pytree.pack_forward_output`` extracts ALL
     differentiable leaves (``distogram.{logits,probs,contact_probs}`` plus any
     differentiable tensors inside ``aux_outputs``) so Loss cotangents are never
-    dropped (r1a #3).
+    dropped.
     """
 
     state_id: StateId
@@ -3925,7 +4966,7 @@ class StateForwardOutput:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class StateLossView:
-    """Public read-only per-state context passed into user/custom Loss (M1-core-contracts §3)."""
+    """Read-only inputs to a loss function for a single model state."""
 
     state_id: StateId
     forward_out: StateForwardOutput
@@ -3941,7 +4982,7 @@ class StateLossView:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class LossMetadata:
-    """Mandatory extension identity & comparability metadata for every Loss (M1 §6)."""
+    """Mandatory extension identity & comparability metadata for every Loss."""
 
     loss_id: str
     loss_version: str
@@ -4008,7 +5049,7 @@ class GradRecord:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ScheduleState:
-    """Schedule state defined on closed interval ``[0, total_steps]`` (r1 timeline)."""
+    """Schedule state defined on closed interval ``[0, total_steps]``."""
 
     step_index: int
     total_steps: int
@@ -4087,7 +5128,7 @@ class EvalProtocol:
 
     Deep-freezes ``loss_params``, verifies ``precision_policy`` and
     ``eval_protocol_digest`` on construction, and unconditionally
-    enforces pure-hard three-channel evaluation via ``pure_hard_rep_params()`` (r1a #2).
+    enforces pure-hard three-channel evaluation via ``pure_hard_rep_params()``.
     """
 
     atomic_feature_mode: AtomicFeatureMode
@@ -4202,6 +5243,7 @@ class LoopState:
     schedule_spec_digest: str = ""
     problem_digest: str = ""
     msa_sampling: MsaSamplingMode | None = None
+    adapter_identity_digest: str = ""
     version: int = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -4223,15 +5265,20 @@ class LoopState:
                 f"LoopState.msa_sampling must be one of {sorted(VALID_MSA_SAMPLING_MODES)} or None, "
                 f"got {self.msa_sampling!r}."
             )
+        if not isinstance(self.adapter_identity_digest, str):
+            raise ValueError(
+                "LoopState.adapter_identity_digest must be a str, "
+                f"got {type(self.adapter_identity_digest).__name__}."
+            )
 
 
 # ---------------------------------------------------------------------------
-# M1 §4 Public API / Runtime / Storage Records (shared by M3 & M4)
+# Public API, runtime and storage records
 # ---------------------------------------------------------------------------
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Request:
-    """Public operation request record (M1 §4)."""
+    """Public operation request record."""
 
     operation: str
     version: int = SCHEMA_VERSION
@@ -4242,7 +5289,7 @@ class Request:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ResolvedConfig:
-    """Immutable resolved configuration record with per-field provenance (M1 §4)."""
+    """Immutable resolved configuration record with per-field provenance."""
 
     raw: Mapping[str, Any]
     effective: Mapping[str, Any]
@@ -4254,7 +5301,7 @@ class ResolvedConfig:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Receipt:
-    """Immutable public operation receipt (M1 §4 stable fields)."""
+    """Immutable public operation receipt."""
 
     version: int
     operation: str
@@ -4278,7 +5325,7 @@ class Receipt:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Result:
-    """Confirmed result role record for ``final`` or ``best`` (M1 §4)."""
+    """Confirmed result role record for ``final`` or ``best``."""
 
     result_id: str
     role: Literal["final", "best"]
@@ -4292,7 +5339,7 @@ class Result:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class Snapshot:
-    """Confirmed restorable snapshot metadata (M1 §4 + r1 timeline)."""
+    """Confirmed restorable snapshot metadata."""
 
     run_id: str
     commit_seq: int
@@ -4308,7 +5355,7 @@ class Snapshot:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class RunRecord:
-    """Authoritative committed job manifest record (M1 §4)."""
+    """Authoritative committed job manifest record."""
 
     run_id: str
     revision: int
@@ -4331,6 +5378,7 @@ VALID_OPERATIONS: Final[tuple[str, ...]] = (
     "resume",
     "stop",
     "export",
+    "batch",
 )
 VALID_OPERATION_SET: Final[frozenset[str]] = frozenset(VALID_OPERATIONS)
 TERMINAL_RUN_STATUSES: Final[frozenset[RunStatus]] = frozenset({
@@ -4343,7 +5391,7 @@ TERMINAL_RUN_STATUSES: Final[frozenset[RunStatus]] = frozenset({
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ParameterSpec:
-    """Single authoritative declaration for a configurable field (M1 §4)."""
+    """Single authoritative declaration for a configurable field."""
 
     path: str
     type_name: str
@@ -4423,7 +5471,7 @@ class ExtensionBindings:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ExtensionIdentity:
-    """Verified extension identity & cross-process locatability record (M1 §6)."""
+    """Verified extension identity & cross-process locatability record."""
 
     role: Literal["opt_loss", "eval_loss", "optimizer"]
     extension_id: str
@@ -4530,7 +5578,7 @@ class ExtensionIdentity:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ControlRequestRecord:
-    """Durable record of a checkpoint/stop control request on a job (M1 §3)."""
+    """Durable record of a checkpoint/stop control request on a job."""
 
     request_id: str
     kind: Literal["checkpoint", "stop"]
@@ -4572,7 +5620,7 @@ class ControlRequestRecord:
 
 
 def diagnostic_to_dict(diagnostic: Diagnostic) -> dict[str, Any]:
-    """Serialize a ``Diagnostic`` to canonical JSON-compatible dictionary (M1 §4–§5)."""
+    """Serialize a ``Diagnostic`` to canonical JSON-compatible dictionary."""
     return {
         "code": diagnostic.code.value,
         "exit_code": diagnostic.exit_code,
@@ -4585,7 +5633,7 @@ def diagnostic_to_dict(diagnostic: Diagnostic) -> dict[str, Any]:
 
 
 def receipt_to_dict(receipt: Receipt) -> dict[str, Any]:
-    """Serialize a ``Receipt`` to canonical JSON-compatible dictionary (M1 §4)."""
+    """Serialize a ``Receipt`` to canonical JSON-compatible dictionary."""
     return {
         "version": receipt.version,
         "operation": receipt.operation,
@@ -4692,7 +5740,7 @@ class AF3AdapterProtocol(Protocol):
 
 @runtime_checkable
 class LossProtocol(Protocol):
-    """User-replaceable Loss protocol (M1 §6 & M1-core-contracts §3)."""
+    """User-replaceable Loss protocol."""
 
     @property
     def metadata(self) -> LossMetadata: ...
@@ -4728,7 +5776,7 @@ class BackwardProtocol(Protocol):
 
 @runtime_checkable
 class ScheduleProtocol(Protocol):
-    """Closed-interval ``[0, total_steps]`` schedule protocol (r1 timeline)."""
+    """Closed-interval ``[0, total_steps]`` schedule protocol."""
 
     @property
     def total_steps(self) -> int: ...
@@ -4740,7 +5788,7 @@ class ScheduleProtocol(Protocol):
 
 @runtime_checkable
 class OptimizerProtocol(Protocol):
-    """User-replaceable Optimizer protocol with JAX-free host serialization (M1 §6)."""
+    """User-replaceable Optimizer protocol with JAX-free host serialization."""
 
     @property
     def metadata(self) -> OptimizerMetadata: ...
@@ -4774,7 +5822,7 @@ class OptimizerProtocol(Protocol):
 
 @runtime_checkable
 class LoopHooksProtocol(Protocol):
-    """Lifecycle hooks shared between M3 in-memory runner and M4 persistent runtime."""
+    """Lifecycle hooks shared between in-memory and persistent runs."""
 
     def on_commit(
         self,
@@ -4789,7 +5837,7 @@ class LoopHooksProtocol(Protocol):
 
 
 # ---------------------------------------------------------------------------
-# Shared Pure-Stdlib Result Validation, Comparison, Resume, and Dedup Cache
+# Result validation, comparison, resume and evaluation cache
 # (Single pure-stdlib source of truth shared by results.py and core/engine.py
 #  while preserving the unidirectional DAG.)
 # ---------------------------------------------------------------------------
@@ -5276,7 +6324,7 @@ def is_better_candidate(
 ) -> bool:
     """Single authoritative ``CandidateEval`` comparator under a frozen ``EvalProtocol``.
 
-    Strict tie-breaking rule (M1 §4 & PR1 4.13): on exact score tie, the record
+    Strict tie-breaking rule: on exact score tie, the record
     with the strictly smaller ``commit_seq`` (earliest confirmed commit) wins.
     """
     if not isinstance(candidate, CandidateEval) or not isinstance(incumbent, CandidateEval):
@@ -5446,7 +6494,7 @@ def validate_resume_parent_history(
     snapshot_best_eval: CandidateEval | None = None,
     phase: str = "results.resume",
 ) -> tuple[CandidateEval, CandidateEval, tuple[CandidateEval, ...]]:
-    """Authoritative resume parent-history validator (M1 §4–§5).
+    """Authoritative resume parent-history validator.
 
     Requires complete contiguous ``parent_history`` covering ``commit_seq = 0..expected_last_commit_seq``
     and rejects missing, truncated, gapped, or corrupted history rather than trusting an
@@ -5554,7 +6602,7 @@ def validate_resume_parent_history(
 class HardEvalDedupCache:
     """Single authoritative out-of-trace dedup cache for pure-hard ``EvalProtocol`` evaluations.
 
-    Cache key (M1-core-contracts §2):
+    The cache key combines four identities.
         ``(tier0_key, eval_protocol_digest, eval_rng_identity, seq_digest)``
 
     Enforces:
@@ -5699,20 +6747,10 @@ class HardEvalDedupCache:
 
 
 # ---------------------------------------------------------------------------
-# Shared Pure-Contract Strict Reconstructors & Persistence Validators (v8)
+# Reconstruct and validate saved records
 # ---------------------------------------------------------------------------
 
-def _thaw_json_contracts(value: Any) -> Any:
-    """Convert frozen MappingProxyType/tuple trees to plain JSON-native dict/list recursively."""
-    return thaw_json_value(value)
-
-
-def _is_nonbool_int_strict(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _is_finite_real_strict(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
+_thaw_json_contracts = thaw_json_value  # Compatibility with older callers.
 
 
 def reconstruct_eval_protocol_strict(
@@ -5737,21 +6775,24 @@ def reconstruct_eval_protocol_strict(
         raise _err(field, f"{field} must be a JSON object.")
 
     ver = doc.get("version")
-    if not _is_nonbool_int_strict(ver) or ver != SCHEMA_VERSION:
+    if not _is_nonbool_int(ver) or ver != SCHEMA_VERSION:
         raise _err(f"{field}.version", f"Invalid {field}.version ({ver!r}); expected {SCHEMA_VERSION}.")
 
     rec_cnt = doc.get("recycle_count")
-    if not _is_nonbool_int_strict(rec_cnt) or rec_cnt < 0:
+    if not _is_nonbool_int(rec_cnt) or rec_cnt < 0:
         raise _err(f"{field}.recycle_count", f"Invalid {field}.recycle_count ({rec_cnt!r}).")
 
     pp_raw = doc.get("precision_policy")
     if not isinstance(pp_raw, Mapping):
         raise _err(f"{field}.precision_policy", f"{field}.precision_policy must be a mapping.")
     pp_ver = pp_raw.get("version", SCHEMA_VERSION)
-    if not _is_nonbool_int_strict(pp_ver) or pp_ver != SCHEMA_VERSION:
+    if not _is_nonbool_int(pp_ver) or pp_ver != SCHEMA_VERSION:
         raise _err(f"{field}.precision_policy.version", f"Invalid precision_policy.version ({pp_ver!r}).")
     if not isinstance(pp_raw.get("use_glu_kernel"), bool):
         raise _err(f"{field}.precision_policy.use_glu_kernel", "precision_policy.use_glu_kernel must be bool.")
+    pp_tier_raw = pp_raw.get("tier", "native")
+    if not isinstance(pp_tier_raw, str) or pp_tier_raw not in VALID_PRECISION_TIERS:
+        raise _err(f"{field}.precision_policy.tier", f"Invalid precision_policy.tier ({pp_tier_raw!r}).")
     for pp_str_key in (
         "param_dtype",
         "model_weights_storage_dtype",
@@ -5787,6 +6828,7 @@ def reconstruct_eval_protocol_strict(
 
     try:
         pp = PrecisionPolicy(
+            tier=pp_tier_raw,  # type: ignore[arg-type]
             param_dtype=pp_raw["param_dtype"],
             model_weights_storage_dtype=pp_raw["model_weights_storage_dtype"],
             model_compute_dtype=pp_raw["model_compute_dtype"],
@@ -5848,21 +6890,21 @@ def reconstruct_candidate_eval_strict(
         raise _err(field, f"{field} must be a JSON object.")
 
     ver = doc.get("version")
-    if not _is_nonbool_int_strict(ver) or ver != SCHEMA_VERSION:
+    if not _is_nonbool_int(ver) or ver != SCHEMA_VERSION:
         raise _err(f"{field}.version", f"Invalid {field}.version ({ver!r}); expected {SCHEMA_VERSION}.")
 
     cseq = doc.get("commit_seq")
     sstep = doc.get("source_step")
-    if not _is_nonbool_int_strict(cseq) or cseq < 0:
+    if not _is_nonbool_int(cseq) or cseq < 0:
         raise _err(f"{field}.commit_seq", f"Invalid {field}.commit_seq ({cseq!r}).")
-    if not _is_nonbool_int_strict(sstep) or sstep < 0:
+    if not _is_nonbool_int(sstep) or sstep < 0:
         raise _err(f"{field}.source_step", f"Invalid {field}.source_step ({sstep!r}).")
 
     cd = doc.get("candidate")
     if not isinstance(cd, Mapping):
         raise _err(f"{field}.candidate", f"{field}.candidate must be a mapping.")
     cand_ver = cd.get("version", SCHEMA_VERSION)
-    if not _is_nonbool_int_strict(cand_ver) or cand_ver != SCHEMA_VERSION:
+    if not _is_nonbool_int(cand_ver) or cand_ver != SCHEMA_VERSION:
         raise _err(f"{field}.candidate.version", f"Invalid candidate.version ({cand_ver!r}).")
 
     def _require_str_map(m: Any, sub_field: str, *, allow_empty_val: bool = False) -> dict[str, str]:
@@ -5993,7 +7035,7 @@ def reconstruct_result_strict(
         raise _err(field, f"{field} must be a JSON object.")
 
     ver = doc.get("version")
-    if not _is_nonbool_int_strict(ver) or ver != SCHEMA_VERSION:
+    if not _is_nonbool_int(ver) or ver != SCHEMA_VERSION:
         raise _err(f"{field}.version", f"Invalid {field}.version ({ver!r}); expected {SCHEMA_VERSION}.")
 
     rid = doc.get("result_id")
@@ -6005,7 +7047,7 @@ def reconstruct_result_strict(
         raise _err(f"{field}.role", f"Invalid {field}.role ({role!r}).")
 
     cseq = doc.get("commit_seq")
-    if not _is_nonbool_int_strict(cseq) or cseq < 0:
+    if not _is_nonbool_int(cseq) or cseq < 0:
         raise _err(f"{field}.commit_seq", f"Invalid {field}.commit_seq ({cseq!r}).")
 
     comp_scope = doc.get("comparability_scope")
@@ -6069,22 +7111,13 @@ def validate_static_config_docs(
 
     Returns ``(eval_protocol, planned_total_steps)``.
     """
-    def _err(field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
     # 1. config/resolved_config.json
     if not isinstance(resolved_config_doc, Mapping):
         raise _err("config/resolved_config.json", "resolved_config.json must be a JSON object.", "Invalid resolved_config.json.")
     rc_ver = resolved_config_doc.get("version")
-    if not _is_nonbool_int_strict(rc_ver) or rc_ver != SCHEMA_VERSION:
+    if not _is_nonbool_int(rc_ver) or rc_ver != SCHEMA_VERSION:
         raise _err(
             "config/resolved_config.json",
             "resolved_config.json has missing or unsupported version.",
@@ -6127,7 +7160,7 @@ def validate_static_config_docs(
     if not isinstance(problem_spec_doc, Mapping):
         raise _err("config/problem_spec.json", "problem_spec.json must be a JSON object.", "Invalid problem_spec.json.")
     ps_ver = problem_spec_doc.get("version")
-    if not _is_nonbool_int_strict(ps_ver) or ps_ver != SCHEMA_VERSION:
+    if not _is_nonbool_int(ps_ver) or ps_ver != SCHEMA_VERSION:
         raise _err(
             "config/problem_spec.json",
             "problem_spec.json has missing or unsupported version.",
@@ -6144,7 +7177,7 @@ def validate_static_config_docs(
             "problem_spec.json is missing valid aa_alphabet.",
             "Invalid problem_spec.json aa_alphabet.",
         )
-    if not _is_nonbool_int_strict(problem_spec_doc.get("root_seed")):
+    if not _is_nonbool_int(problem_spec_doc.get("root_seed")):
         raise _err(
             "config/problem_spec.json",
             "problem_spec.json is missing valid integer root_seed.",
@@ -6153,7 +7186,7 @@ def validate_static_config_docs(
     eff_run = effective.get("run")
     if isinstance(eff_run, Mapping) and "root_seed" in eff_run:
         eff_rseed = eff_run.get("root_seed")
-        if not _is_nonbool_int_strict(eff_rseed) or eff_rseed != problem_spec_doc["root_seed"]:
+        if not _is_nonbool_int(eff_rseed) or eff_rseed != problem_spec_doc["root_seed"]:
             raise _err(
                 "config/problem_spec.json",
                 "problem_spec.json root_seed disagrees with resolved_config.json effective.run.root_seed.",
@@ -6168,7 +7201,7 @@ def validate_static_config_docs(
         )
     design_vars = problem_spec_doc.get("design_vars")
     if not isinstance(design_vars, Mapping) or any(
-        not isinstance(vk, str) or not vk.strip() or not _is_nonbool_int_strict(vl) or vl < 1
+        not isinstance(vk, str) or not vk.strip() or not _is_nonbool_int(vl) or vl < 1
         for vk, vl in design_vars.items()
     ):
         raise _err(
@@ -6249,7 +7282,7 @@ def validate_static_config_docs(
         )
     if "msa_num_msa" in problem_spec_doc:
         ps_num_msa = problem_spec_doc.get("msa_num_msa")
-        if not _is_nonbool_int_strict(ps_num_msa) or ps_num_msa < 1:
+        if not _is_nonbool_int(ps_num_msa) or ps_num_msa < 1:
             raise _err(
                 "config/problem_spec.json",
                 "problem_spec.json msa_num_msa must be a positive integer.",
@@ -6257,7 +7290,7 @@ def validate_static_config_docs(
             )
         if isinstance(eff_model, Mapping) and "num_msa" in eff_model:
             eff_num_msa = eff_model.get("num_msa")
-            if not _is_nonbool_int_strict(eff_num_msa) or eff_num_msa != ps_num_msa:
+            if not _is_nonbool_int(eff_num_msa) or eff_num_msa != ps_num_msa:
                 raise _err(
                     "model.num_msa",
                     "problem_spec.json msa_num_msa disagrees with resolved_config.json effective.model.num_msa.",
@@ -6325,23 +7358,23 @@ def validate_opt_step_record(
             )
         )
 
-    if not _is_nonbool_int_strict(expected_source_step) or expected_source_step < 0:
+    if not _is_nonbool_int(expected_source_step) or expected_source_step < 0:
         raise _err(f"Invalid expected_source_step ({expected_source_step!r}).")
     if not isinstance(step_obj, Mapping):
         raise _err(f"Optimization step record {field} must be a JSON object.")
 
     step_ver = step_obj.get("version")
-    if not _is_nonbool_int_strict(step_ver) or step_ver != SCHEMA_VERSION:
+    if not _is_nonbool_int(step_ver) or step_ver != SCHEMA_VERSION:
         raise _err(f"Optimization step record {field} has invalid version ({step_ver!r}); expected {SCHEMA_VERSION}.")
 
     disk_step = step_obj.get("source_step")
-    if not _is_nonbool_int_strict(disk_step) or disk_step != expected_source_step:
+    if not _is_nonbool_int(disk_step) or disk_step != expected_source_step:
         raise _err(
             f"Optimization step record {field} source_step ({disk_step!r}) disagrees with expected step {expected_source_step}."
         )
 
     disk_cseq = step_obj.get("commit_seq")
-    if not _is_nonbool_int_strict(disk_cseq) or disk_cseq != expected_source_step + 1:
+    if not _is_nonbool_int(disk_cseq) or disk_cseq != expected_source_step + 1:
         raise _err(
             f"Optimization step record {field} commit_seq ({disk_cseq!r}) must equal resulting commit {expected_source_step + 1}."
         )
@@ -6362,7 +7395,7 @@ def validate_opt_step_record(
             raise _err(f"Optimization step record {field} is missing valid non-empty {req_str_key}.")
 
     rec_cnt = step_obj.get("recycle_count")
-    if not _is_nonbool_int_strict(rec_cnt) or rec_cnt < 0:
+    if not _is_nonbool_int(rec_cnt) or rec_cnt < 0:
         raise _err(f"Optimization step record {field} has invalid recycle_count ({rec_cnt!r}).")
 
     grec = step_obj.get("grad_record")
@@ -6440,9 +7473,9 @@ _VALID_TERMINAL_RULES: Final[frozenset[str]] = frozenset({"explicit", "last_phas
 
 def compute_step_rep_key_digest(root_seed: int, step_index: int) -> str:
     """Pure-stdlib canonical ``rep_key_digest`` for ``(root_seed, step_index)`` matching ``core/engine.py``."""
-    if not _is_strict_int_v9(root_seed):
+    if not _is_strict_int(root_seed):
         raise ValueError(f"root_seed must be a non-bool int, got {type(root_seed).__name__}.")
-    if not _is_strict_int_v9(step_index) or step_index < 0:
+    if not _is_strict_int(step_index) or step_index < 0:
         raise ValueError(f"step_index must be a non-bool int >= 0, got {type(step_index).__name__}.")
     raw_payload = f"rep_v1|{root_seed}|{step_index}".encode("utf-8")
     rep_u32 = int.from_bytes(hashlib.sha256(raw_payload).digest()[:4], "big", signed=False)
@@ -6469,22 +7502,13 @@ def validate_persisted_rng_state_strict(
     Shared pure-stdlib contract rule for ``storage.py`` (publish/write, disk verify, snapshot load)
     and ``runtime.py`` (resume pre-verification before entering locked ``core/engine.py``).
     """
-    def _err(sub_field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=sub_field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
     if not isinstance(doc, Mapping):
         raise _err(field, "Persisted rng_state must be a JSON object.", f"{field} must be a mapping.")
 
     for k in doc.keys():
-        if not _is_plain_str_v9(k) or k not in _RNG_STATE_REQUIRED_KEYS:
+        if not _is_plain_str(k) or k not in _RNG_STATE_REQUIRED_KEYS:
             raise _err(
                 field,
                 "Persisted rng_state contains unknown or non-string keys.",
@@ -6492,7 +7516,7 @@ def validate_persisted_rng_state_strict(
             )
 
     ver = doc.get("version")
-    if not _is_strict_int_v9(ver) or ver != SCHEMA_VERSION:
+    if not _is_strict_int(ver) or ver != SCHEMA_VERSION:
         raise _err(
             f"{field}.version",
             "Persisted rng_state has missing, non-integer, or unsupported version.",
@@ -6500,7 +7524,7 @@ def validate_persisted_rng_state_strict(
         )
 
     deriv = doc.get("derivation")
-    if not _is_plain_str_v9(deriv) or deriv != PRNG_DERIVATION_TAG:
+    if not _is_plain_str(deriv) or deriv != PRNG_DERIVATION_TAG:
         raise _err(
             f"{field}.derivation",
             "Persisted rng_state has missing or unsupported PRNG derivation tag.",
@@ -6508,14 +7532,14 @@ def validate_persisted_rng_state_strict(
         )
 
     rseed = doc.get("root_seed")
-    if not _is_strict_int_v9(rseed):
+    if not _is_strict_int(rseed):
         raise _err(
             f"{field}.root_seed",
             "Persisted rng_state root_seed must be a non-bool integer.",
             f"{field}.root_seed must be a strict non-bool integer.",
         )
     if expected_root_seed is not None:
-        if not _is_strict_int_v9(expected_root_seed) or rseed != expected_root_seed:
+        if not _is_strict_int(expected_root_seed) or rseed != expected_root_seed:
             raise _err(
                 f"{field}.root_seed",
                 "Persisted rng_state root_seed disagrees with job root_seed.",
@@ -6523,14 +7547,14 @@ def validate_persisted_rng_state_strict(
             )
 
     sidx = doc.get("step_index")
-    if not _is_strict_int_v9(sidx) or sidx < 0:
+    if not _is_strict_int(sidx) or sidx < 0:
         raise _err(
             f"{field}.step_index",
             "Persisted rng_state step_index must be a non-negative non-bool integer.",
             f"{field}.step_index must be a non-negative integer.",
         )
     if expected_step_index is not None:
-        if not _is_strict_int_v9(expected_step_index) or sidx != expected_step_index:
+        if not _is_strict_int(expected_step_index) or sidx != expected_step_index:
             raise _err(
                 f"{field}.step_index",
                 "Persisted rng_state step_index disagrees with snapshot step_index.",
@@ -6585,22 +7609,13 @@ def validate_persisted_schedule_state_strict(
     values, ``total_steps == 0``, early snapshots ``0 <= step_index < total_steps``, phased/explicit
     terminal rules, and ``adaptive_plateau`` nullable fields.
     """
-    def _err(sub_field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=sub_field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
     if not isinstance(doc, Mapping):
         raise _err(field, "Persisted schedule_state must be a JSON object.", f"{field} must be a mapping.")
 
     for k in doc.keys():
-        if not _is_plain_str_v9(k) or k not in _SCHEDULE_STATE_REQUIRED_KEYS:
+        if not _is_plain_str(k) or k not in _SCHEDULE_STATE_REQUIRED_KEYS:
             raise _err(
                 field,
                 "Persisted schedule_state contains unknown or non-string keys.",
@@ -6608,7 +7623,7 @@ def validate_persisted_schedule_state_strict(
             )
 
     ver = doc.get("version")
-    if not _is_strict_int_v9(ver) or ver != SCHEMA_VERSION:
+    if not _is_strict_int(ver) or ver != SCHEMA_VERSION:
         raise _err(
             f"{field}.version",
             "Persisted schedule_state has missing, non-integer, or unsupported version.",
@@ -6616,14 +7631,14 @@ def validate_persisted_schedule_state_strict(
         )
 
     total_steps = doc.get("total_steps")
-    if not _is_strict_int_v9(total_steps) or total_steps < 0:
+    if not _is_strict_int(total_steps) or total_steps < 0:
         raise _err(
             f"{field}.total_steps",
             "Persisted schedule_state total_steps must be a non-negative non-bool integer.",
             f"{field}.total_steps must be a non-negative integer.",
         )
     if expected_total_steps is not None:
-        if not _is_strict_int_v9(expected_total_steps) or total_steps != expected_total_steps:
+        if not _is_strict_int(expected_total_steps) or total_steps != expected_total_steps:
             raise _err(
                 f"{field}.total_steps",
                 "Persisted schedule_state total_steps disagrees with configured schedule budget.",
@@ -6631,14 +7646,14 @@ def validate_persisted_schedule_state_strict(
             )
 
     step_index = doc.get("step_index")
-    if not _is_strict_int_v9(step_index) or not (0 <= step_index <= total_steps):
+    if not _is_strict_int(step_index) or not (0 <= step_index <= total_steps):
         raise _err(
             f"{field}.step_index",
             "Persisted schedule_state step_index must be an integer in closed interval [0, total_steps].",
             f"{field}.step_index must be an integer in [0, {total_steps}].",
         )
     if expected_step_index is not None:
-        if not _is_strict_int_v9(expected_step_index) or step_index != expected_step_index:
+        if not _is_strict_int(expected_step_index) or step_index != expected_step_index:
             raise _err(
                 f"{field}.step_index",
                 "Persisted schedule_state step_index disagrees with snapshot step_index.",
@@ -6655,7 +7670,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     phase_id = doc.get("phase_id")
-    if not _is_nonempty_plain_str_v9(phase_id):
+    if not _is_nonempty_plain_str(phase_id):
         raise _err(
             f"{field}.phase_id",
             "Persisted schedule_state phase_id must be a non-empty string.",
@@ -6663,7 +7678,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     afm = doc.get("atomic_feature_mode")
-    if not _is_plain_str_v9(afm) or afm not in _VALID_ATOMIC_FEATURE_MODES:
+    if not _is_plain_str(afm) or afm not in _VALID_ATOMIC_FEATURE_MODES:
         raise _err(
             f"{field}.atomic_feature_mode",
             "Persisted schedule_state has unsupported atomic_feature_mode.",
@@ -6671,7 +7686,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rec_count = doc.get("recycle_count")
-    if not _is_strict_int_v9(rec_count) or rec_count < 0:
+    if not _is_strict_int(rec_count) or rec_count < 0:
         raise _err(
             f"{field}.recycle_count",
             "Persisted schedule_state recycle_count must be a non-negative non-bool integer.",
@@ -6679,7 +7694,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rec_grad = doc.get("recycle_grad_mode")
-    if not _is_plain_str_v9(rec_grad) or rec_grad not in _VALID_RECYCLE_GRAD_MODES:
+    if not _is_plain_str(rec_grad) or rec_grad not in _VALID_RECYCLE_GRAD_MODES:
         raise _err(
             f"{field}.recycle_grad_mode",
             "Persisted schedule_state has unsupported recycle_grad_mode.",
@@ -6694,7 +7709,7 @@ def validate_persisted_schedule_state_strict(
             f"{field}.rep_params must be a mapping.",
         )
     for rk in rp_raw.keys():
-        if not _is_plain_str_v9(rk) or rk not in _SCHEDULE_REP_PARAMS_REQUIRED_KEYS:
+        if not _is_plain_str(rk) or rk not in _SCHEDULE_REP_PARAMS_REQUIRED_KEYS:
             raise _err(
                 f"{field}.rep_params",
                 "Persisted schedule_state rep_params contains unknown or non-string keys.",
@@ -6702,7 +7717,7 @@ def validate_persisted_schedule_state_strict(
             )
 
     rp_mode = rp_raw.get("mode")
-    if not _is_plain_str_v9(rp_mode) or rp_mode not in _VALID_SEQ_REP_MODES:
+    if not _is_plain_str(rp_mode) or rp_mode not in _VALID_SEQ_REP_MODES:
         raise _err(
             f"{field}.rep_params.mode",
             "Persisted schedule_state rep_params.mode is missing or unsupported.",
@@ -6710,7 +7725,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rp_alpha = rp_raw.get("alpha")
-    if not _is_strict_finite_real_v9(rp_alpha) or float(rp_alpha) <= 0.0:
+    if not _is_strict_finite_real(rp_alpha) or float(rp_alpha) <= 0.0:
         raise _err(
             f"{field}.rep_params.alpha",
             "Persisted schedule_state rep_params.alpha must be a finite positive real number.",
@@ -6718,7 +7733,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rp_temp = rp_raw.get("temperature")
-    if not _is_strict_finite_real_v9(rp_temp) or float(rp_temp) <= 0.0:
+    if not _is_strict_finite_real(rp_temp) or float(rp_temp) <= 0.0:
         raise _err(
             f"{field}.rep_params.temperature",
             "Persisted schedule_state rep_params.temperature must be a finite positive real number.",
@@ -6726,7 +7741,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rp_soft = rp_raw.get("soft_weight")
-    if not _is_strict_finite_real_v9(rp_soft) or not (0.0 <= float(rp_soft) <= 1.0):
+    if not _is_strict_finite_real(rp_soft) or not (0.0 <= float(rp_soft) <= 1.0):
         raise _err(
             f"{field}.rep_params.soft_weight",
             "Persisted schedule_state rep_params.soft_weight must be a finite real number in [0, 1].",
@@ -6734,7 +7749,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rp_hard = rp_raw.get("hard_weight")
-    if not _is_strict_finite_real_v9(rp_hard) or not (0.0 <= float(rp_hard) <= 1.0):
+    if not _is_strict_finite_real(rp_hard) or not (0.0 <= float(rp_hard) <= 1.0):
         raise _err(
             f"{field}.rep_params.hard_weight",
             "Persisted schedule_state rep_params.hard_weight must be a finite real number in [0, 1].",
@@ -6763,7 +7778,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rp_bias = rp_raw.get("bias_placement")
-    if not _is_plain_str_v9(rp_bias) or rp_bias not in _VALID_BIAS_PLACEMENTS:
+    if not _is_plain_str(rp_bias) or rp_bias not in _VALID_BIAS_PLACEMENTS:
         raise _err(
             f"{field}.rep_params.bias_placement",
             "Persisted schedule_state rep_params.bias_placement is invalid.",
@@ -6771,7 +7786,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rp_proj = rp_raw.get("discrete_projection_mode")
-    if not _is_plain_str_v9(rp_proj) or rp_proj not in _VALID_PROJECTION_MODES:
+    if not _is_plain_str(rp_proj) or rp_proj not in _VALID_PROJECTION_MODES:
         raise _err(
             f"{field}.rep_params.discrete_projection_mode",
             "Persisted schedule_state rep_params.discrete_projection_mode is invalid.",
@@ -6779,7 +7794,7 @@ def validate_persisted_schedule_state_strict(
         )
 
     rp_ste = rp_raw.get("ste_backend")
-    if not _is_plain_str_v9(rp_ste) or rp_ste not in _VALID_STE_BACKENDS:
+    if not _is_plain_str(rp_ste) or rp_ste not in _VALID_STE_BACKENDS:
         raise _err(
             f"{field}.rep_params.ste_backend",
             "Persisted schedule_state rep_params.ste_backend is invalid.",
@@ -6796,7 +7811,7 @@ def validate_persisted_schedule_state_strict(
 
     for src_key in ("token_seq_source", "msa_query_source", "profile_source"):
         sval = rp_raw.get(src_key)
-        if not _is_plain_str_v9(sval) or sval not in _VALID_SEQ_CHANNEL_SOURCES:
+        if not _is_plain_str(sval) or sval not in _VALID_SEQ_CHANNEL_SOURCES:
             raise _err(
                 f"{field}.rep_params.{src_key}",
                 f"Persisted schedule_state rep_params.{src_key} is invalid.",
@@ -6847,7 +7862,7 @@ def validate_persisted_schedule_state_strict(
 
     if "terminal_rule" in plain_internal_state:
         tr = plain_internal_state["terminal_rule"]
-        if not _is_plain_str_v9(tr) or tr not in _VALID_TERMINAL_RULES:
+        if not _is_plain_str(tr) or tr not in _VALID_TERMINAL_RULES:
             raise _err(
                 f"{field}.internal_state.terminal_rule",
                 "Persisted schedule_state internal_state.terminal_rule is invalid.",
@@ -6863,21 +7878,21 @@ def validate_persisted_schedule_state_strict(
                 f"{field}.internal_state.adaptive_plateau must contain exact v1 adaptive plateau keys.",
             )
         best_opt_loss = ap["best_opt_loss"]
-        if best_opt_loss is not None and not _is_strict_finite_real_v9(best_opt_loss):
+        if best_opt_loss is not None and not _is_strict_finite_real(best_opt_loss):
             raise _err(
                 f"{field}.internal_state.adaptive_plateau.best_opt_loss",
                 "Persisted adaptive_plateau best_opt_loss must be null or a finite number.",
                 f"{field}.internal_state.adaptive_plateau.best_opt_loss must be null or finite real.",
             )
         pcount = ap["plateau_count"]
-        if not _is_strict_int_v9(pcount) or pcount < 0:
+        if not _is_strict_int(pcount) or pcount < 0:
             raise _err(
                 f"{field}.internal_state.adaptive_plateau.plateau_count",
                 "Persisted adaptive_plateau plateau_count must be a non-negative integer.",
                 f"{field}.internal_state.adaptive_plateau.plateau_count must be a non-negative integer.",
             )
         lrm = ap["lr_multiplier"]
-        if not _is_strict_finite_real_v9(lrm) or float(lrm) <= 0.0 or float(lrm) > 1.0 + 1e-12:
+        if not _is_strict_finite_real(lrm) or float(lrm) <= 0.0 or float(lrm) > 1.0 + 1e-12:
             raise _err(
                 f"{field}.internal_state.adaptive_plateau.lr_multiplier",
                 "Persisted adaptive_plateau lr_multiplier must be a finite number in (0, 1].",
@@ -6885,7 +7900,7 @@ def validate_persisted_schedule_state_strict(
             )
         last_obs = ap["last_obs_step"]
         if last_obs is not None and (
-            not _is_strict_int_v9(last_obs) or step_index == 0 or not (0 <= last_obs < step_index)
+            not _is_strict_int(last_obs) or step_index == 0 or not (0 <= last_obs < step_index)
         ):
             raise _err(
                 f"{field}.internal_state.adaptive_plateau.last_obs_step",
@@ -6989,18 +8004,9 @@ def validate_commit_and_opt_prefix(
     and ``storage.load_and_verify_snapshot`` / ``storage.verify_confirmed_snapshot_files``.
     Never performs I/O and never uses ordinary Python ``dict ==`` (uses ``canonical_typed_json_equal``).
     """
-    def _err(field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
-    if not _is_nonbool_int_strict(expected_last_commit_seq) or expected_last_commit_seq < 0:
+    if not _is_nonbool_int(expected_last_commit_seq) or expected_last_commit_seq < 0:
         raise _err("history", "Invalid expected_last_commit_seq.", f"Invalid expected_last_commit_seq ({expected_last_commit_seq!r}).")
 
     expected_num_commits = expected_last_commit_seq + 1
@@ -7106,7 +8112,7 @@ def validate_commit_and_opt_prefix(
 
 
 # ---------------------------------------------------------------------------
-# M4 v9 Shared Pure-Contract Strict JSON & Persisted-Record Validators (Stdlib Only)
+# Typed JSON and persisted record validation
 # ---------------------------------------------------------------------------
 
 def _strict_json_object_pairs_hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -7219,7 +8225,7 @@ def validate_candidate_version_contract(
         raw_ver = cand_raw["version"]
     else:
         return SCHEMA_VERSION
-    if not _is_strict_int_v9(raw_ver) or raw_ver != SCHEMA_VERSION:
+    if not _is_strict_int(raw_ver) or raw_ver != SCHEMA_VERSION:
         raise HallucinationLabError(
             Diagnostic(
                 code=error_code,
@@ -7268,7 +8274,7 @@ def validate_candidate_input_contract(
             raise _err(field, f"Candidate field {field} must be a string-to-string mapping.")
         out: dict[str, str] = {}
         for k, v in raw.items():
-            if not _is_plain_str_v9(k) or not _is_plain_str_v9(v):
+            if not _is_plain_str(k) or not _is_plain_str(v):
                 raise _err(field, f"Candidate field {field} must map string keys to string values.")
             out[k] = v
         return out
@@ -7278,11 +8284,11 @@ def validate_candidate_input_contract(
             raise _err(field, f"Candidate field {field} must be a nested state-to-chain string mapping.")
         out: dict[str, dict[str, str]] = {}
         for s_id, inner in raw.items():
-            if not _is_plain_str_v9(s_id) or not isinstance(inner, Mapping):
+            if not _is_plain_str(s_id) or not isinstance(inner, Mapping):
                 raise _err(field, f"Candidate field {field} must map string state_id to chain string mapping.")
             inner_out: dict[str, str] = {}
             for c_id, val in inner.items():
-                if not _is_plain_str_v9(c_id) or not _is_plain_str_v9(val):
+                if not _is_plain_str(c_id) or not _is_plain_str(val):
                     raise _err(field, f"Candidate field {field} inner entries must map string chain_id to string value.")
                 inner_out[c_id] = val
             out[s_id] = inner_out
@@ -7297,11 +8303,11 @@ def validate_candidate_input_contract(
         )
         # Strict alphabetical multi-field order matching mapping path
         alpha_dig = cand_raw.alphabet_digest
-        if not _is_nonempty_plain_str_v9(alpha_dig):
+        if not _is_nonempty_plain_str(alpha_dig):
             raise _err(f"{field_prefix}.alphabet_digest", "Candidate alphabet_digest must be a non-empty string.")
         ligand_digests = _val_nested_str_map(cand_raw.ligand_digests, f"{field_prefix}.ligand_digests")
         seq_dig = cand_raw.seq_digest
-        if not _is_nonempty_plain_str_v9(seq_dig):
+        if not _is_nonempty_plain_str(seq_dig):
             raise _err(f"{field_prefix}.seq_digest", "Candidate seq_digest must be a non-empty string.")
         state_chain_seqs = _val_nested_str_map(cand_raw.state_chain_seqs, f"{field_prefix}.state_chain_seqs")
         var_seqs = _val_str_map(cand_raw.var_seqs, f"{field_prefix}.var_seqs")
@@ -7318,7 +8324,7 @@ def validate_candidate_input_contract(
 
     if not isinstance(cand_raw, Mapping):
         raise _err(field_prefix, "Candidate must be a DiscreteCandidate or mapping containing 'var_seqs'.")
-    if any(not _is_plain_str_v9(k) for k in cand_raw.keys()):
+    if any(not _is_plain_str(k) for k in cand_raw.keys()):
         raise _err(field_prefix, "Candidate mapping keys must be strings.")
 
     if require_version_key and "version" not in cand_raw:
@@ -7353,11 +8359,11 @@ def validate_candidate_input_contract(
 
     # Strict alphabetical multi-field order: alphabet_digest < ligand_digests < seq_digest < state_chain_seqs < var_seqs
     alpha_dig = cand_raw["alphabet_digest"]
-    if not _is_nonempty_plain_str_v9(alpha_dig):
+    if not _is_nonempty_plain_str(alpha_dig):
         raise _err(f"{field_prefix}.alphabet_digest", "Candidate alphabet_digest must be a non-empty string.")
     ligand_digests = _val_nested_str_map(cand_raw["ligand_digests"], f"{field_prefix}.ligand_digests")
     seq_dig = cand_raw["seq_digest"]
-    if not _is_nonempty_plain_str_v9(seq_dig):
+    if not _is_nonempty_plain_str(seq_dig):
         raise _err(f"{field_prefix}.seq_digest", "Candidate seq_digest must be a non-empty string.")
     state_chain_seqs = _val_nested_str_map(cand_raw["state_chain_seqs"], f"{field_prefix}.state_chain_seqs")
     var_seqs = _val_str_map(cand_raw["var_seqs"], f"{field_prefix}.var_seqs")
@@ -7395,11 +8401,11 @@ def reconstruct_hard_decision_strict(
         raise _err(field, f"{field} must be a JSON object.")
 
     ver = doc.get("version")
-    if not _is_strict_int_v9(ver) or ver != SCHEMA_VERSION:
+    if not _is_strict_int(ver) or ver != SCHEMA_VERSION:
         raise _err(f"{field}.version", f"Invalid {field}.version ({ver!r}); expected integer {SCHEMA_VERSION}.")
 
     step_idx = doc.get("step_index")
-    if not _is_strict_int_v9(step_idx) or step_idx < 0:
+    if not _is_strict_int(step_idx) or step_idx < 0:
         raise _err(f"{field}.step_index", f"Invalid {field}.step_index ({step_idx!r}); expected non-negative integer.")
 
     raw_ids = doc.get("var_hard_aa_ids")
@@ -7407,7 +8413,7 @@ def reconstruct_hard_decision_strict(
         raise _err(f"{field}.var_hard_aa_ids", f"{field}.var_hard_aa_ids must be a mapping.")
     parsed_ids: dict[str, tuple[int, ...]] = {}
     for k, v in raw_ids.items():
-        if not _is_nonempty_plain_str_v9(k):
+        if not _is_nonempty_plain_str(k):
             raise _err(f"{field}.var_hard_aa_ids", f"{field}.var_hard_aa_ids keys must be non-empty strings.")
         try:
             parsed_ids[k] = _validate_hard_aa_ids_sequence(v, var_id=k, allow_array_like=False)
@@ -7443,17 +8449,17 @@ def reconstruct_hard_decision_strict(
         ) from exc
 
     proj_mode = doc.get("projection_mode")
-    if not _is_plain_str_v9(proj_mode) or proj_mode not in ("logits_argmax", "probs_argmax"):
+    if not _is_plain_str(proj_mode) or proj_mode not in ("logits_argmax", "probs_argmax"):
         raise _err(f"{field}.projection_mode", f"Invalid {field}.projection_mode.")
 
     sched_dig = doc.get("schedule_digest")
-    if not _is_nonempty_plain_str_v9(sched_dig):
+    if not _is_nonempty_plain_str(sched_dig):
         raise _err(f"{field}.schedule_digest", f"{field}.schedule_digest must be a non-empty string.")
     rng_dig = doc.get("rng_key_digest")
-    if not _is_nonempty_plain_str_v9(rng_dig):
+    if not _is_nonempty_plain_str(rng_dig):
         raise _err(f"{field}.rng_key_digest", f"{field}.rng_key_digest must be a non-empty string.")
     dec_dig = doc.get("decision_digest")
-    if not _is_nonempty_plain_str_v9(dec_dig):
+    if not _is_nonempty_plain_str(dec_dig):
         raise _err(f"{field}.decision_digest", f"{field}.decision_digest must be a non-empty string.")
 
     try:
@@ -7485,23 +8491,14 @@ def validate_compatibility_scalars_strict(
     as legal JSON numeric equality for scientific fields and therefore must not replace declared
     integer-domain checks).
     """
-    def _err(field: str, impact: str, message: str) -> HallucinationLabError:
-        return HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field=field,
-                impact=impact,
-                message=message,
-            )
-        )
+    _err = partial(_integrity_error, phase)
 
     if not isinstance(compat, Mapping):
         raise _err(field_prefix, "Compatibility metadata must be a mapping.", f"{field_prefix} must be a mapping.")
 
     for int_key in ("schema_version", "total_steps", "root_seed", "eval_seed"):
         val = compat.get(int_key)
-        if not _is_strict_int_v9(val):
+        if not _is_strict_int(val):
             raise _err(
                 f"{field_prefix}.{int_key}",
                 "Declared integer compatibility field has non-integer type.",
@@ -7531,7 +8528,7 @@ def validate_compatibility_scalars_strict(
         "eval_protocol_digest",
         "schedule_spec_digest",
     ):
-        if not _is_nonempty_plain_str_v9(compat.get(str_key)):
+        if not _is_nonempty_plain_str(compat.get(str_key)):
             raise _err(
                 f"{field_prefix}.{str_key}",
                 "Required compatibility identity field is missing or empty.",
@@ -7552,7 +8549,7 @@ def validate_compatibility_scalars_strict(
             "Compatibility environment.jax_enable_x64 must be bool.",
         )
     for ek in ("python_major_minor", "jax_version", "numpy_version", "device_platform"):
-        if not _is_nonempty_plain_str_v9(env.get(ek)):
+        if not _is_nonempty_plain_str(env.get(ek)):
             raise _err(
                 f"{field_prefix}.environment.{ek}",
                 "Required environment identity field is missing or empty.",
@@ -7567,14 +8564,14 @@ def validate_compatibility_scalars_strict(
             "Missing required model identity block.",
         )
     for mk in ("backend", "model_digest", "weights_digest"):
-        if not _is_nonempty_plain_str_v9(model.get(mk)):
+        if not _is_nonempty_plain_str(model.get(mk)):
             raise _err(
                 f"{field_prefix}.model.{mk}",
                 "Model or weights identity is missing or empty.",
                 f"Missing or invalid model.{mk}.",
             )
     m_name = model.get("model_name")
-    if m_name is not None and not _is_plain_str_v9(m_name):
+    if m_name is not None and not _is_plain_str(m_name):
         raise _err(
             f"{field_prefix}.model.model_name",
             "Compatibility model.model_name must be a string or null.",
@@ -7582,7 +8579,7 @@ def validate_compatibility_scalars_strict(
         )
     if "msa_sampling" in model:
         m_msa = model.get("msa_sampling")
-        if not _is_plain_str_v9(m_msa) or m_msa not in VALID_MSA_SAMPLING_MODES:
+        if not _is_plain_str(m_msa) or m_msa not in VALID_MSA_SAMPLING_MODES:
             raise _err(
                 f"{field_prefix}.model.msa_sampling",
                 "Compatibility model.msa_sampling must be 'af3' or 'fixed'.",
@@ -7590,7 +8587,7 @@ def validate_compatibility_scalars_strict(
             )
     if "num_msa" in model:
         m_nmsa = model.get("num_msa")
-        if not _is_strict_int_v9(m_nmsa) or m_nmsa < 1:
+        if not _is_strict_int(m_nmsa) or m_nmsa < 1:
             raise _err(
                 f"{field_prefix}.model.num_msa",
                 "Compatibility model.num_msa must be a positive integer.",
@@ -7599,7 +8596,7 @@ def validate_compatibility_scalars_strict(
     if "msa_selection_digests" in model:
         m_seld = model.get("msa_selection_digests")
         if not isinstance(m_seld, Mapping) or any(
-            not _is_nonempty_plain_str_v9(sk)
+            not _is_nonempty_plain_str(sk)
             or (sv is not None and not _is_valid_sha256_hex_str(sv))
             for sk, sv in m_seld.items()
         ):
@@ -7624,7 +8621,7 @@ def validate_compatibility_scalars_strict(
                 ) from exc
 
     exts = compat.get("extensions")
-    if not isinstance(exts, Mapping) or any(not _is_plain_str_v9(k) for k in exts.keys()):
+    if not isinstance(exts, Mapping) or any(not _is_plain_str(k) for k in exts.keys()):
         raise _err(
             f"{field_prefix}.extensions",
             "Compatibility extensions block must be a string-keyed mapping.",
@@ -7660,19 +8657,19 @@ def validate_commit_index_entry_against_doc(
     if not isinstance(entry, Mapping) or not isinstance(commit_doc, Mapping):
         raise _err(field_prefix, f"{field_prefix} and commit record must be mappings.")
     cseq = entry.get("commit_seq")
-    if not _is_strict_int_v9(cseq) or cseq != expected_seq:
+    if not _is_strict_int(cseq) or cseq != expected_seq:
         raise _err(f"{field_prefix}.commit_seq", f"{field_prefix}.commit_seq must equal {expected_seq}.")
     if "source_step" in entry:
         sstep = entry.get("source_step")
-        if not _is_strict_int_v9(sstep) or sstep != expected_seq:
+        if not _is_strict_int(sstep) or sstep != expected_seq:
             raise _err(f"{field_prefix}.source_step", f"{field_prefix}.source_step must equal {expected_seq}.")
 
     if "eval_score" in entry:
         idx_score = entry.get("eval_score")
         doc_score = commit_doc.get("eval_score")
-        if not _is_strict_finite_real_v9(idx_score):
+        if not _is_strict_finite_real(idx_score):
             raise _err(f"{field_prefix}.eval_score", f"{field_prefix}.eval_score must be a finite real number.")
-        if not _is_strict_finite_real_v9(doc_score) or float(idx_score) != float(doc_score):
+        if not _is_strict_finite_real(doc_score) or float(idx_score) != float(doc_score):
             raise _err(
                 f"{field_prefix}.eval_score",
                 f"Manifest commit index eval_score disagrees with committed record {expected_seq}.",
@@ -7694,3 +8691,117 @@ def validate_commit_index_entry_against_doc(
                 f"{field_prefix}.distogram_refs",
                 f"Manifest commit index distogram_refs disagrees with committed record {expected_seq}.",
             )
+
+
+def _max_schedule_int(val: Any) -> int:
+    if isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)):
+        return int(val)
+    if isinstance(val, Mapping):
+        cands: list[int] = []
+        for k in ("value", "start", "end", "min", "max"):
+            v = val.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                cands.append(int(v))
+        vals = val.get("values")
+        if isinstance(vals, Sequence) and not isinstance(vals, (str, bytes)):
+            for item in vals:
+                if isinstance(item, (int, float)) and not isinstance(item, bool):
+                    cands.append(int(item))
+        return max(cands) if cands else 0
+    return 0
+
+
+def find_fast_cuda_config_incompatibility(effective_cfg: Mapping[str, Any] | None) -> str | None:
+    """Return an explicit fallback reason when a resolved config cannot run on native CUDA.
+
+    Pure-host deterministic check shared by preflight check, adapter construction, and
+    no-weights resume probe so effective_kernel_policy and resume compatibility always
+    reflect the true backend without faking unsupported semantics.
+    """
+    if not isinstance(effective_cfg, Mapping):
+        return None
+    model_cfg = effective_cfg.get("model") if isinstance(effective_cfg.get("model"), Mapping) else {}
+    num_msa = int(model_cfg.get("num_msa", 1024))
+    msa_sampling = str(model_cfg.get("msa_sampling", "af3"))
+    if num_msa > 1024:
+        return f"num_msa_{num_msa}_exceeds_fast_cuda_cap_1024"
+
+    run_cfg = effective_cfg.get("run") if isinstance(effective_cfg.get("run"), Mapping) else {}
+    if bool(run_cfg.get("return_aux_embeddings", False)):
+        return "return_aux_embeddings_unsupported_by_fast_cuda"
+
+    max_any_recycles = 0
+    eval_cfg = effective_cfg.get("eval") if isinstance(effective_cfg.get("eval"), Mapping) else {}
+    if eval_cfg:
+        max_any_recycles = max(max_any_recycles, _max_schedule_int(eval_cfg.get("recycle_count", 0)))
+
+    sched_cfg = effective_cfg.get("schedule") if isinstance(effective_cfg.get("schedule"), Mapping) else {}
+    if sched_cfg:
+        top_rec = _max_schedule_int(sched_cfg.get("recycle_count", 0))
+        top_rgm = str(sched_cfg.get("recycle_grad_mode", "last_only"))
+        if top_rec > 0 and top_rgm != "last_only":
+            return "recycle_grad_mode_full_with_recycles_unsupported_by_fast_cuda"
+        max_any_recycles = max(max_any_recycles, top_rec)
+        phases = sched_cfg.get("phases")
+        if isinstance(phases, Sequence) and not isinstance(phases, (str, bytes)):
+            for ph in phases:
+                if not isinstance(ph, Mapping):
+                    continue
+                ph_rec = _max_schedule_int(ph.get("recycle_count", top_rec))
+                ph_rgm = str(ph.get("recycle_grad_mode", top_rgm))
+                if ph_rec > 0 and ph_rgm != "last_only":
+                    return "recycle_grad_mode_full_with_recycles_unsupported_by_fast_cuda"
+                max_any_recycles = max(max_any_recycles, ph_rec)
+
+    if max_any_recycles > 0 and msa_sampling == "af3" and num_msa > 1:
+        return "af3_random_msa_multirecycle_unsupported_by_fast_cuda"
+    return None
+
+
+def build_execution_backend_preview(effective_cfg: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Summarize requested implementation, MSA strategy support, and planned runtime backend."""
+    model_cfg = (
+        effective_cfg.get("model")
+        if isinstance(effective_cfg, Mapping) and isinstance(effective_cfg.get("model"), Mapping)
+        else {}
+    )
+    impl = str(model_cfg.get("implementation", DEFAULT_IMPLEMENTATION))
+    cgp = model_cfg.get("cuda_grad_precision")
+    msa_sampling = str(model_cfg.get("msa_sampling", "af3"))
+    num_msa = int(model_cfg.get("num_msa", 1024))
+
+    max_any_recycles = 0
+    if isinstance(effective_cfg, Mapping):
+        eval_cfg = effective_cfg.get("eval")
+        if isinstance(eval_cfg, Mapping):
+            max_any_recycles = max(max_any_recycles, _max_schedule_int(eval_cfg.get("recycle_count", 0)))
+        sched_cfg = effective_cfg.get("schedule")
+        if isinstance(sched_cfg, Mapping):
+            top_rec = _max_schedule_int(sched_cfg.get("recycle_count", 0))
+            max_any_recycles = max(max_any_recycles, top_rec)
+            phases = sched_cfg.get("phases")
+            if isinstance(phases, Sequence) and not isinstance(phases, (str, bytes)):
+                for ph in phases:
+                    if isinstance(ph, Mapping):
+                        max_any_recycles = max(max_any_recycles, _max_schedule_int(ph.get("recycle_count", top_rec)))
+
+    if impl in CUDA_IMPLEMENTATIONS:
+        incompat = find_fast_cuda_config_incompatibility(effective_cfg)
+        planned_backend = "jax_fallback" if incompat is not None else "sbp_cuda_r10"
+        supported_msa = ["fixed"] if (max_any_recycles > 0 and num_msa > 1) else ["af3", "fixed"]
+    else:
+        incompat = None
+        planned_backend = "jax"
+        supported_msa = ["af3", "fixed"]
+
+    return {
+        "requested_implementation": impl,
+        "requested_cuda_grad_precision": cgp if impl in CUDA_IMPLEMENTATIONS else None,
+        "msa_sampling": msa_sampling,
+        "num_msa": num_msa,
+        "supported_msa_sampling_for_backend": supported_msa,
+        "planned_backend": planned_backend,
+        "config_fallback_reason": incompat,
+    }

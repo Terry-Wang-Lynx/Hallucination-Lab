@@ -1,29 +1,8 @@
-"""Independent CLI adapter for Hallucination Lab (``hallucination-lab``).
+"""Translate command-line arguments to a Request and print one JSON Receipt.
 
-Strict architectural boundaries (M1 §1, §3, §5):
-- Depends ONLY on Python standard library, ``hallucination_lab.contracts``, and
-  ``hallucination_lab.api`` (zero business rule duplication, zero JAX/NumPy
-  imports at module load time).
-- Subcommands map 1:1 to the 8 public operations:
-  ``check``, ``score``, ``run``, ``status``, ``checkpoint``, ``resume``,
-  ``stop``, ``export``.
-- Collects ALL Stage 1 ``USAGE`` errors across the full invocation—merging
-  CLI syntax/flag errors (unknown/positional arguments, missing option values,
-  duplicate single-valued options, missing required options, ``--candidate``/
-  ``--var-seq`` mutual exclusion, ``--var-seq`` syntax/duplicates, and ``--set``
-  syntax/collisions) with ``api.collect_request_usage_errors`` (empty paths,
-  invalid ``check --operation``, unsupported/conflicting operation inputs, and
-  extension locator syntax/conflicts)—and deterministically selects the
-  lexicographically smallest real field, eliminating flag-order dependence.
-- Defers ``--set`` TOML value literal decoding to ``config.resolve_config``
-  Phase 3c via ``api.parse_override_assignment(..., defer_value_parse=True)``
-  so broken literals never pre-empt USAGE/READ/version/base-config errors.
-- Default ``Diagnostic`` and ``Receipt`` summaries never echo raw ``argparse``
-  error strings, full paths, sensitive option values, or unapproved ``argv[0]``.
-- On success (exit 0): ``stdout`` contains ONLY one JSON ``Receipt``; logs,
-  ``--help``, and ``--version`` go to ``stderr``.
-- On error (exit 1–5): ``stdout`` is empty; ``stderr`` contains one JSON error
-  ``Receipt`` with a safe diagnostic summary.
+Check syntax and request usage together, in field order. Leave TOML literal
+decoding to config so a malformed override cannot hide a missing input file.
+Success receipts go to stdout. Errors, help and version go to stderr.
 """
 
 from __future__ import annotations
@@ -57,12 +36,17 @@ from hallucination_lab.contracts import (
 
 
 # ---------------------------------------------------------------------------
-# Safe static CLI metadata & option specifications (M1 §5: never echo raw input)
+# Safe static CLI metadata & option specifications
 # ---------------------------------------------------------------------------
 
 _FLAG_TO_FIELD: dict[str, str] = {
     "--operation": "inputs.target_operation",
+    "--batch-config": "inputs.batch_config_path",
     "--config": "inputs.config_path",
+    "--seeds": "inputs.seeds",
+    "--resume-mode": "inputs.resume_mode",
+    "--continue-on-error": "inputs.continue_on_error",
+    "--retry-failed": "inputs.retry_failed",
     "--set": "overrides",
     "--output": "inputs.output_dir",
     "--run-dir": "inputs.run_dir",
@@ -71,9 +55,16 @@ _FLAG_TO_FIELD: dict[str, str] = {
     "--candidate": "inputs.candidate_path",
     "--var-seq": "inputs.candidate",
     "--format": "inputs.format",
+    "--precision": "inputs.precision_tier",
+    "--implementation": "inputs.implementation",
+    "--execution-mode": "inputs.execution_mode",
+    "--cuda-grad-precision": "inputs.cuda_grad_precision",
     "--loss-impl": "inputs.loss_impl",
     "--eval-loss-impl": "inputs.eval_loss_impl",
     "--optimizer-impl": "inputs.optimizer_impl",
+    "--bind-loss": "inputs.loss_bindings",
+    "--bind-eval-loss": "inputs.eval_loss_bindings",
+    "--bind-optimizer": "inputs.optimizer_bindings",
     "-h": "cli",
     "--help": "cli",
     "-V": "cli",
@@ -82,13 +73,22 @@ _FLAG_TO_FIELD: dict[str, str] = {
 
 _FLAG_TO_INPUT_KEY: dict[str, str] = {
     "--operation": "target_operation",
+    "--batch-config": "batch_config_path",
     "--config": "config_path",
+    "--seeds": "seeds",
+    "--resume-mode": "resume_mode",
+    "--continue-on-error": "continue_on_error",
+    "--retry-failed": "retry_failed",
     "--output": "output_dir",
     "--run-dir": "run_dir",
     "--snapshot": "snapshot_ref",
     "--snapshot-id": "snapshot_id",
     "--candidate": "candidate_path",
     "--format": "format",
+    "--precision": "precision_tier",
+    "--implementation": "implementation",
+    "--execution-mode": "execution_mode",
+    "--cuda-grad-precision": "cuda_grad_precision",
     "--loss-impl": "loss_impl",
     "--eval-loss-impl": "eval_loss_impl",
     "--optimizer-impl": "optimizer_impl",
@@ -111,24 +111,37 @@ _SUBCOMMAND_SPECS: dict[str, _SubcommandSpec] = {
     "check": _SubcommandSpec(
         single_flags=frozenset({
             "--operation",
+            "--batch-config",
             "--config",
+            "--seeds",
+            "--resume-mode",
+            "--continue-on-error",
+            "--retry-failed",
             "--output",
             "--run-dir",
             "--snapshot",
             "--snapshot-id",
             "--candidate",
             "--format",
+            "--precision",
+            "--implementation",
+            "--execution-mode",
+            "--cuda-grad-precision",
             "--loss-impl",
             "--eval-loss-impl",
             "--optimizer-impl",
         }),
-        multi_flags=frozenset({"--set", "--var-seq"}),
+        multi_flags=frozenset({"--set", "--var-seq", "--bind-loss", "--bind-eval-loss", "--bind-optimizer"}),
         required_flags=frozenset({"--operation"}),
     ),
     "score": _SubcommandSpec(
         single_flags=frozenset({
             "--config",
             "--candidate",
+            "--precision",
+            "--implementation",
+            "--execution-mode",
+            "--cuda-grad-precision",
             "--loss-impl",
             "--eval-loss-impl",
         }),
@@ -139,6 +152,10 @@ _SUBCOMMAND_SPECS: dict[str, _SubcommandSpec] = {
         single_flags=frozenset({
             "--config",
             "--output",
+            "--precision",
+            "--implementation",
+            "--execution-mode",
+            "--cuda-grad-precision",
             "--loss-impl",
             "--eval-loss-impl",
             "--optimizer-impl",
@@ -179,6 +196,26 @@ _SUBCOMMAND_SPECS: dict[str, _SubcommandSpec] = {
         multi_flags=frozenset(),
         required_flags=frozenset({"--run-dir", "--output"}),
     ),
+    "batch": _SubcommandSpec(
+        single_flags=frozenset({
+            "--batch-config",
+            "--config",
+            "--seeds",
+            "--output",
+            "--resume-mode",
+            "--continue-on-error",
+            "--retry-failed",
+            "--precision",
+            "--implementation",
+            "--execution-mode",
+            "--cuda-grad-precision",
+            "--loss-impl",
+            "--eval-loss-impl",
+            "--optimizer-impl",
+        }),
+        multi_flags=frozenset({"--set", "--bind-loss", "--bind-eval-loss", "--bind-optimizer"}),
+        required_flags=frozenset({"--output"}),
+    ),
 }
 
 
@@ -186,7 +223,7 @@ def _package_version() -> str:
     try:
         return _distribution_version("hallucination-lab")
     except PackageNotFoundError:
-        return "0.1.0.dev0"
+        return "0.2.0.dev0"
 
 
 def _extract_allowlisted_flag(segment: str) -> str | None:
@@ -211,7 +248,7 @@ def _sanitize_argparse_error(message: str) -> tuple[str, str]:
         if "<operation>" in raw_parts:
             return (
                 "operation",
-                "Missing required CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export.",
+                "Missing required CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export, batch.",
             )
         safe_flags = sorted(
             (tok for tok in raw_parts if tok in _FLAG_TO_FIELD),
@@ -227,7 +264,7 @@ def _sanitize_argparse_error(message: str) -> tuple[str, str]:
     if "invalid choice:" in msg:
         return (
             "operation",
-            "Unsupported CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export.",
+            "Unsupported CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export, batch.",
         )
 
     if "unrecognized arguments:" in msg or "ambiguous option:" in msg:
@@ -260,7 +297,7 @@ class _CliUsageError(Exception):
 
 
 class _SingleValueAction(argparse.Action):
-    """Reject duplicate occurrences of any single-valued CLI flag (M1 §5 USAGE)."""
+    """Reject duplicate occurrences of any single-valued CLI flag."""
 
     def __call__(
         self,
@@ -319,6 +356,66 @@ def _add_single(parser: argparse.ArgumentParser, *flags: str, dest: str, help_te
     )
 
 
+def _add_compute_options(parser: argparse.ArgumentParser) -> None:
+    """Keep check, run, score and batch in sync on compute defaults."""
+    _add_single(
+        parser, "--precision", dest="precision_tier",
+        help_text="Precision tier. Choose balanced (default), native or fast.",
+    )
+    _add_single(
+        parser, "--implementation", dest="implementation",
+        help_text=(
+            "Choose balanced_cuda (default), native, balanced_jax or fast. "
+            "CUDA defaults to last_only gradients. With recycling and num_msa > 1, "
+            "set model.msa_sampling=fixed for CUDA."
+        ),
+    )
+    _add_single(
+        parser, "--execution-mode", dest="execution_mode",
+        help_text="Choose auto (default), speed or memory.",
+    )
+    _add_single(
+        parser, "--cuda-grad-precision", dest="cuda_grad_precision",
+        help_text=(
+            "Precision for both forward and backward on the final CUDA pass. "
+            "Choose tf32 (balanced_cuda default), bf16 (fast default) or fp32."
+        ),
+    )
+
+
+def _add_extensions(parser: argparse.ArgumentParser, *, optimizer: bool = True) -> None:
+    _add_single(parser, "--loss-impl", dest="loss_impl", help_text="Load the optimization loss from pkg.mod:attr.")
+    _add_single(parser, "--eval-loss-impl", dest="eval_loss_impl", help_text="Load the evaluation loss from pkg.mod:attr.")
+    if optimizer:
+        _add_single(parser, "--optimizer-impl", dest="optimizer_impl", help_text="Load the optimizer from pkg.mod:attr.")
+
+
+def _add_batch_bindings(parser: argparse.ArgumentParser) -> None:
+    for role in ("loss", "eval-loss", "optimizer"):
+        parser.add_argument(
+            f"--bind-{role}", action="append", default=[], metavar="NAME=pkg.mod:attr",
+            help=f"Bind the {role.replace('-', ' ')} for a task ID or named reference. Repeat for other names.",
+        )
+
+
+def _add_batch_options(parser: argparse.ArgumentParser) -> None:
+    _add_single(
+        parser, "--resume-mode", dest="resume_mode",
+        help_text=(
+            "Use fresh (default) for a new queue. Both auto and skip_completed skip verified results. "
+            "Only auto resumes interrupted or stopped tasks from a confirmed snapshot."
+        ),
+    )
+    _add_single(
+        parser, "--continue-on-error", dest="continue_on_error",
+        help_text="Continue after a task fails. Defaults to true. Set false to stop on the first error.",
+    )
+    _add_single(
+        parser, "--retry-failed", dest="retry_failed",
+        help_text="Set true to retry failed tasks when resuming. Defaults to false.",
+    )
+
+
 def _build_parser(
     *,
     help_stream: TextIO | None = None,
@@ -327,7 +424,7 @@ def _build_parser(
     """Build root and subcommand parsers (authoritative help text)."""
     root = _StrictArgumentParser(
         prog="hallucination-lab",
-        description="AlphaFold 3 Distogram Hallucination core reference engine CLI.",
+        description="Optimize and evaluate sequences with AlphaFold 3 distograms.",
         allow_abbrev=False,
         add_help=include_meta_flags,
         help_stream=help_stream,
@@ -356,11 +453,13 @@ def _build_parser(
         subparsers[name] = p  # type: ignore[assignment]
         return p  # type: ignore[return-value]
 
-    # 1. check
     p_check = _mk_sub("check", "Read-only preflight check for any operation.")
-    _add_single(p_check, "--operation", dest="target_operation", required=True, help_text="Target operation to preflight.")
+    _add_single(p_check, "--operation", dest="target_operation", required=True, help_text="Target operation to preflight (run|score|resume|status|checkpoint|stop|export|batch).")
+    _add_single(p_check, "--batch-config", dest="batch_config_path", help_text="Path to a UTF-8 TOML or JSON batch file.")
     _add_single(p_check, "--config", dest="config_path", help_text="Path to UTF-8 TOML config file.")
-    p_check.add_argument("--set", dest="set_overrides", action="append", default=[], help="Explicit KEY=TOML_VAL override.")
+    _add_single(p_check, "--seeds", dest="seeds", help_text="Comma-separated integer seeds for single-config batch expansion.")
+    _add_batch_options(p_check)
+    p_check.add_argument("--set", dest="set_overrides", action="append", default=[], help="Override KEY=VALUE using TOML syntax. Repeat to set more fields.")
     _add_single(p_check, "--output", dest="output_dir", help_text="Target output directory to check read-only.")
     _add_single(p_check, "--run-dir", dest="run_dir", help_text="Existing job directory.")
     _add_single(p_check, "--snapshot", dest="snapshot_ref", help_text="Snapshot directory or snapshot.json path.")
@@ -368,55 +467,56 @@ def _build_parser(
     _add_single(p_check, "--candidate", dest="candidate_path", help_text="Candidate JSON/TOML file path.")
     p_check.add_argument("--var-seq", dest="var_seqs", action="append", default=[], help="Inline candidate VAR=SEQ.")
     _add_single(p_check, "--format", dest="export_format", help_text="Export format (json|markdown).")
-    _add_single(p_check, "--loss-impl", dest="loss_impl", help_text="Explicit local loss implementation pkg.mod:attr.")
-    _add_single(p_check, "--eval-loss-impl", dest="eval_loss_impl", help_text="Explicit local eval loss pkg.mod:attr.")
-    _add_single(p_check, "--optimizer-impl", dest="optimizer_impl", help_text="Explicit local optimizer pkg.mod:attr.")
+    _add_compute_options(p_check)
+    _add_extensions(p_check)
+    _add_batch_bindings(p_check)
 
-    # 2. score
-    p_score = _mk_sub("score", "Standalone pure-hard candidate scoring.")
+    p_score = _mk_sub("score", "Score a discrete sequence without updating it.")
     _add_single(p_score, "--config", dest="config_path", required=True, help_text="Path to UTF-8 TOML config file.")
-    p_score.add_argument("--set", dest="set_overrides", action="append", default=[], help="Explicit KEY=TOML_VAL override.")
+    p_score.add_argument("--set", dest="set_overrides", action="append", default=[], help="Override KEY=VALUE using TOML syntax. Repeat to set more fields.")
     _add_single(p_score, "--candidate", dest="candidate_path", help_text="Candidate JSON/TOML file path.")
     p_score.add_argument("--var-seq", dest="var_seqs", action="append", default=[], help="Inline candidate VAR=SEQ.")
-    _add_single(p_score, "--loss-impl", dest="loss_impl", help_text="Explicit local loss implementation pkg.mod:attr.")
-    _add_single(p_score, "--eval-loss-impl", dest="eval_loss_impl", help_text="Explicit local eval loss pkg.mod:attr.")
+    _add_compute_options(p_score)
+    _add_extensions(p_score, optimizer=False)
 
-    # 3. run
     p_run = _mk_sub("run", "Run a persistent optimization job in an exclusive new directory.")
     _add_single(p_run, "--config", dest="config_path", required=True, help_text="Path to UTF-8 TOML config file.")
-    _add_single(p_run, "--output", dest="output_dir", required=True, help_text="New exclusive job output directory.")
-    p_run.add_argument("--set", dest="set_overrides", action="append", default=[], help="Explicit KEY=TOML_VAL override.")
-    _add_single(p_run, "--loss-impl", dest="loss_impl", help_text="Explicit local loss implementation pkg.mod:attr.")
-    _add_single(p_run, "--eval-loss-impl", dest="eval_loss_impl", help_text="Explicit local eval loss pkg.mod:attr.")
-    _add_single(p_run, "--optimizer-impl", dest="optimizer_impl", help_text="Explicit local optimizer pkg.mod:attr.")
+    _add_single(p_run, "--output", dest="output_dir", required=True, help_text="New directory for this run. The path must not already exist.")
+    p_run.add_argument("--set", dest="set_overrides", action="append", default=[], help="Override KEY=VALUE using TOML syntax. Repeat to set more fields.")
+    _add_compute_options(p_run)
+    _add_extensions(p_run)
 
-    # 4. status
     p_status = _mk_sub("status", "Inspect verified job state, digests, and confirmed snapshots.")
     _add_single(p_status, "--run-dir", dest="run_dir", required=True, help_text="Existing job directory.")
 
-    # 5. checkpoint
     p_ckpt = _mk_sub("checkpoint", "Request a confirmed snapshot at the next safe step boundary.")
     _add_single(p_ckpt, "--run-dir", dest="run_dir", required=True, help_text="Job directory.")
 
-    # 6. resume
     p_resume = _mk_sub("resume", "Resume optimization from a confirmed snapshot into a new directory.")
     _add_single(p_resume, "--snapshot", dest="snapshot_ref", help_text="Snapshot directory or snapshot.json path.")
     _add_single(p_resume, "--run-dir", dest="run_dir", help_text="Parent job directory (with --snapshot-id).")
     _add_single(p_resume, "--snapshot-id", dest="snapshot_id", help_text="Snapshot ID inside parent --run-dir.")
     _add_single(p_resume, "--output", dest="output_dir", required=True, help_text="New exclusive child job directory.")
-    _add_single(p_resume, "--loss-impl", dest="loss_impl", help_text="Explicit local loss implementation pkg.mod:attr.")
-    _add_single(p_resume, "--eval-loss-impl", dest="eval_loss_impl", help_text="Explicit local eval loss pkg.mod:attr.")
-    _add_single(p_resume, "--optimizer-impl", dest="optimizer_impl", help_text="Explicit local optimizer pkg.mod:attr.")
+    _add_extensions(p_resume)
 
-    # 7. stop
     p_stop = _mk_sub("stop", "Request graceful early stop on an active job.")
     _add_single(p_stop, "--run-dir", dest="run_dir", required=True, help_text="Job directory.")
 
-    # 8. export
     p_export = _mk_sub("export", "Read-only verified export of a complete run bundle.")
     _add_single(p_export, "--run-dir", dest="run_dir", required=True, help_text="Completed or complete stopped job directory.")
     _add_single(p_export, "--output", dest="output_dir", required=True, help_text="New exclusive export output directory.")
     _add_single(p_export, "--format", dest="export_format", help_text="Export format (json or markdown).")
+
+    p_batch = _mk_sub("batch", "Run tasks in order on one GPU. Each task has its own outputs and checkpoints.")
+    _add_single(p_batch, "--batch-config", dest="batch_config_path", help_text="Path to a UTF-8 TOML or JSON batch file.")
+    _add_single(p_batch, "--config", dest="config_path", help_text="Base TOML config for a batch with --seeds.")
+    _add_single(p_batch, "--seeds", dest="seeds", help_text="Comma-separated integer seeds for single-config batch mode.")
+    _add_single(p_batch, "--output", dest="output_dir", required=True, help_text="Batch output directory (holds manifest, state, summary, and tasks/).")
+    _add_batch_options(p_batch)
+    p_batch.add_argument("--set", dest="set_overrides", action="append", default=[], help="Override KEY=VALUE for every task using TOML syntax. Repeat to set more fields.")
+    _add_compute_options(p_batch)
+    _add_extensions(p_batch)
+    _add_batch_bindings(p_batch)
 
     return root, subparsers
 
@@ -481,6 +581,27 @@ def _collect_var_seqs(raw_var_seqs: Sequence[str]) -> tuple[dict[str, str], list
             continue
         var_seqs[vid] = seq.strip()
     return var_seqs, errs
+
+
+def _collect_named_bindings(raw_items: Sequence[str], flag_name: str) -> tuple[dict[str, str], list[str]]:
+    """Parse repeatable ``--bind-* NAME=pkg.mod:attr`` flags without echoing untrusted values."""
+    out: dict[str, str] = {}
+    errs: list[str] = []
+    for item in raw_items:
+        if "=" not in item:
+            errs.append(f"Invalid {flag_name} argument; expected NAME=pkg.mod:attr.")
+            continue
+        name, spec_val = item.split("=", 1)
+        name = name.strip()
+        spec_val = spec_val.strip()
+        if not name or not spec_val or ":" not in spec_val:
+            errs.append(f"Invalid {flag_name} argument; expected non-empty NAME=pkg.mod:attr.")
+            continue
+        if name in out:
+            errs.append(f"Duplicate binding name in {flag_name}.")
+            continue
+        out[name] = spec_val
+    return out, errs
 
 
 def _parse_var_seqs(raw_var_seqs: Sequence[str]) -> dict[str, str]:
@@ -555,7 +676,7 @@ def _parse_argv_to_request(
         if cmd.startswith("-"):
             raise _CliUsageError("Unrecognized CLI option or positional argument.", field="cli")
         raise _CliUsageError(
-            "Unsupported CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export.",
+            "Unsupported CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export, batch.",
             field="operation",
         )
 
@@ -674,10 +795,28 @@ def _parse_argv_to_request(
             ov_sort = "overrides" if ov_field == "overrides" else f"overrides.{ov_field}"
             usage_errs.append((ov_sort, exc.diagnostic))
 
+    # 4b. --bind-loss / --bind-eval-loss / --bind-optimizer repeatable explicit bindings
+    parsed_bindings: dict[str, dict[str, str]] = {}
+    for b_flag, b_key in (
+        ("--bind-loss", "loss_bindings"),
+        ("--bind-eval-loss", "eval_loss_bindings"),
+        ("--bind-optimizer", "optimizer_bindings"),
+    ):
+        raw_b = parsed_multi.get(b_flag, [])
+        if raw_b:
+            b_map, b_errs = _collect_named_bindings(raw_b, b_flag)
+            f_field = _FLAG_TO_FIELD[b_flag]
+            for b_msg in b_errs:
+                usage_errs.append((f_field, _cli_usage_diag(f_field, b_msg)))
+            if b_map:
+                parsed_bindings[b_key] = b_map
+
     # 5. Merge shared API Stage 1 USAGE rules (single source of truth; no business logic duplication)
     candidate_inputs: dict[str, Any] = {
         _FLAG_TO_INPUT_KEY[flag]: val for flag, val in parsed_single.items()
     }
+    for b_key, b_map in parsed_bindings.items():
+        candidate_inputs[b_key] = b_map
     if var_seqs_dict:
         candidate_inputs["candidate"] = {"var_seqs": var_seqs_dict}
     elif "--var-seq" in seen_multi:
@@ -715,6 +854,8 @@ def _parse_argv_to_request(
         inputs[_FLAG_TO_INPUT_KEY[flag]] = val
     if var_seqs_dict:
         inputs["candidate"] = {"var_seqs": var_seqs_dict}
+    for b_key, b_map in parsed_bindings.items():
+        inputs[b_key] = b_map
 
     return Request(
         operation=cmd,
@@ -738,7 +879,7 @@ def main(
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> int:
-    """Execute the Hallucination Lab CLI and return an M1 §5 exit code (0–5)."""
+    """Execute the Hallucination Lab CLI and return an exit code (0–5)."""
     out_stream = sys.stdout if stdout is None else stdout
     err_stream = sys.stderr if stderr is None else stderr
     raw_argv = list(sys.argv[1:] if argv is None else argv)

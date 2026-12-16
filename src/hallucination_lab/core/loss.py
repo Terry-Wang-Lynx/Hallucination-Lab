@@ -1,11 +1,9 @@
-"""User-replaceable Loss protocol validation, execution, and pure-hard boundary helpers.
+"""Validate and evaluate a caller-supplied loss.
 
-Per PR1 4.9, M1 §6, and M1-core-contracts §3 & D6:
-- Core engine is strictly decoupled from application-specific loss implementations.
-- Supports arbitrary user ``LossProtocol`` implementations without modifying core code,
-  including direct dependencies on ``design_vars``, ``seq_rep``, and ``seq_binding``,
-  as well as arbitrary nonlinear cross-state objectives.
-- Enforces strict metadata/term declarations and pure-hard evaluation isolation.
+A training loss may read variables, bound representations and outputs
+from multiple states. Discrete evaluation only sees the candidate under
+its fixed evaluation protocol. Check declared terms and metadata at both
+boundaries so comparisons across steps have a consistent meaning.
 """
 
 from __future__ import annotations
@@ -31,14 +29,28 @@ from hallucination_lab.contracts import (
     StateForwardOutput,
     StateId,
     StateLossView,
+    CUDA_IMPLEMENTATIONS,
+    ComputeBackend,
+    CudaGradPrecision,
+    DEFAULT_CUDA_GRAD_PRECISION,
+    ExecutionMode,
+    Implementation,
+    VALID_COMPUTE_BACKENDS,
+    VALID_CUDA_GRAD_PRECISIONS,
+    VALID_EXECUTION_MODES,
+    VALID_IMPLEMENTATIONS,
     VALID_MSA_SAMPLING_MODES,
+    default_cuda_grad_precision_for_implementation,
+    default_implementation_for_tier,
+    normalize_cuda_grad_precision,
+    resolve_adapter_cuda_grad_precision,
     canonical_typed_json_equal,
     validate_canonical_json_mapping,
 )
 
 
 def validate_loss_metadata(metadata: LossMetadata) -> None:
-    """Validate mandatory Loss extension identity and comparability metadata (M1 §6)."""
+    """Validate mandatory Loss extension identity and comparability metadata."""
     if not isinstance(metadata, LossMetadata):
         raise HallucinationLabError(
             Diagnostic(
@@ -347,9 +359,9 @@ def build_pure_hard_loss_input(
 ) -> LossInput:
     """Construct a pure-hard ``LossInput`` for ``EvalProtocol`` / standalone ``score``.
 
-    Strictly sets ``design_vars=None``, ``seq_rep=None``, and ``sched_params={}`` so
-    pure-hard evaluation can NEVER read continuous optimization variables, soft
-    probabilities, or stage schedule parameters (M1-core-contracts §4 & r1a).
+    Leave out continuous variables, soft probabilities and schedule
+    parameters so ranking depends only on the discrete candidate and
+    the evaluation protocol.
     """
     return LossInput(
         states=states,
@@ -366,6 +378,7 @@ def build_pure_hard_loss_input(
 
 _PRECISION_POLICY_COMPARE_FIELDS: tuple[str, ...] = (
     "version",
+    "tier",
     "param_dtype",
     "model_weights_storage_dtype",
     "model_compute_dtype",
@@ -570,6 +583,198 @@ def validate_adapter_msa_config(
                 _fail_msa(ErrorCode.CONTRACT, phase, "adapter.num_msa", f"Adapter num_msa must be int >= 1, got {raw_num!r}.")
             if int(raw_num) != int(expected_num_msa):
                 _fail_msa(mismatch_code, phase, "adapter.num_msa", f"Adapter num_msa={raw_num} disagrees with configured budget {expected_num_msa}.")
+
+
+def validate_adapter_compute_backend(
+    adapter: Any,
+    *,
+    expected_compute_backend: ComputeBackend,
+    phase: str = "backend",
+    mismatch_code: ErrorCode = ErrorCode.CONTRACT,
+    check_match: bool = True,
+) -> ComputeBackend:
+    """Validate adapter ``compute_backend`` against expected backend (never silent fallback)."""
+    if not isinstance(expected_compute_backend, str) or expected_compute_backend not in VALID_COMPUTE_BACKENDS:
+        _fail_msa(
+            ErrorCode.CONTRACT,
+            phase,
+            "model.compute_backend",
+            f"compute_backend must be in {sorted(VALID_COMPUTE_BACKENDS)}, got {expected_compute_backend!r}.",
+        )
+    raw_cb = getattr(adapter, "compute_backend", None)
+    if raw_cb is not None and (not isinstance(raw_cb, str) or raw_cb not in VALID_COMPUTE_BACKENDS):
+        _fail_msa(
+            ErrorCode.CONTRACT,
+            phase,
+            "adapter.compute_backend",
+            f"Adapter compute_backend must be in {sorted(VALID_COMPUTE_BACKENDS)}, got {raw_cb!r}.",
+        )
+    if not check_match:
+        return "native" if raw_cb is None else raw_cb  # type: ignore[return-value]
+    if expected_compute_backend != "native":
+        if raw_cb != expected_compute_backend:
+            _fail_msa(
+                mismatch_code,
+                phase,
+                "adapter.compute_backend",
+                f"Configured compute_backend={expected_compute_backend!r} requires adapter.compute_backend="
+                f"{expected_compute_backend!r}, got {raw_cb!r}; silent fallback to native is forbidden.",
+            )
+    elif raw_cb not in (None, "native"):
+        _fail_msa(
+            mismatch_code,
+            phase,
+            "adapter.compute_backend",
+            f"Adapter compute_backend={raw_cb!r} disagrees with expected 'native'.",
+        )
+    return "native" if raw_cb is None else raw_cb  # type: ignore[return-value]
+
+
+def validate_adapter_execution_mode(
+    adapter: Any,
+    *,
+    expected_execution_mode: ExecutionMode,
+    phase: str = "backend",
+    mismatch_code: ErrorCode = ErrorCode.CONTRACT,
+    check_match: bool = True,
+) -> ExecutionMode:
+    """Validate adapter ``execution_mode`` against configured expectation (no silent switch)."""
+    if not isinstance(expected_execution_mode, str) or expected_execution_mode not in VALID_EXECUTION_MODES:
+        _fail_msa(
+            ErrorCode.CONTRACT,
+            phase,
+            "model.execution_mode",
+            f"execution_mode must be in {sorted(VALID_EXECUTION_MODES)}, got {expected_execution_mode!r}.",
+        )
+    raw_em = getattr(adapter, "execution_mode", None)
+    if raw_em is not None and (not isinstance(raw_em, str) or raw_em not in VALID_EXECUTION_MODES):
+        _fail_msa(
+            ErrorCode.CONTRACT,
+            phase,
+            "adapter.execution_mode",
+            f"Adapter execution_mode must be in {sorted(VALID_EXECUTION_MODES)}, got {raw_em!r}.",
+        )
+    if not check_match:
+        return "auto" if raw_em is None else raw_em  # type: ignore[return-value]
+    if expected_execution_mode != "auto":
+        if raw_em != expected_execution_mode:
+            _fail_msa(
+                mismatch_code,
+                phase,
+                "adapter.execution_mode",
+                f"Configured execution_mode={expected_execution_mode!r} requires adapter.execution_mode="
+                f"{expected_execution_mode!r}, got {raw_em!r}; refusing silent execution_mode mismatch.",
+            )
+    elif raw_em not in (None, "auto"):
+        _fail_msa(
+            mismatch_code,
+            phase,
+            "adapter.execution_mode",
+            f"Adapter execution_mode={raw_em!r} disagrees with expected 'auto'.",
+        )
+    return "auto" if raw_em is None else raw_em  # type: ignore[return-value]
+
+
+def validate_adapter_implementation(
+    adapter: Any,
+    *,
+    expected_implementation: Implementation,
+    phase: str = "backend",
+    mismatch_code: ErrorCode = ErrorCode.CONTRACT,
+    check_match: bool = True,
+) -> Implementation:
+    """Validate adapter ``implementation`` against configured expectation (no silent switch)."""
+    if not isinstance(expected_implementation, str) or expected_implementation not in VALID_IMPLEMENTATIONS:
+        _fail_msa(
+            ErrorCode.CONTRACT,
+            phase,
+            "adapter.implementation",
+            f"expected_implementation must be one of {sorted(VALID_IMPLEMENTATIONS)}, got {expected_implementation!r}.",
+        )
+    raw_impl = getattr(adapter, "implementation", None)
+    if raw_impl is not None and (not isinstance(raw_impl, str) or raw_impl not in VALID_IMPLEMENTATIONS):
+        _fail_msa(
+            ErrorCode.CONTRACT,
+            phase,
+            "adapter.implementation",
+            f"Adapter implementation must be one of {sorted(VALID_IMPLEMENTATIONS)}, got {raw_impl!r}.",
+        )
+    if raw_impl is None:
+        raw_tier = getattr(adapter, "precision_tier", None)
+        if raw_tier is None:
+            raw_pol = getattr(adapter, "precision_policy", None)
+            raw_tier = getattr(raw_pol, "tier", None)
+        inferred: Implementation = (
+            default_implementation_for_tier(raw_tier)  # type: ignore[arg-type]
+            if isinstance(raw_tier, str) and raw_tier in ("native", "balanced", "fast")
+            else "native"
+        )
+    else:
+        inferred = raw_impl  # type: ignore[assignment]
+    if not check_match:
+        return inferred
+    if inferred != expected_implementation:
+        _fail_msa(
+            mismatch_code,
+            phase,
+            "adapter.implementation",
+            f"Adapter implementation={inferred!r} disagrees with expected {expected_implementation!r}.",
+        )
+    return inferred
+
+
+def validate_adapter_cuda_grad_precision(
+    adapter: Any,
+    *,
+    expected_implementation: Implementation,
+    expected_cuda_grad_precision: CudaGradPrecision | None,
+    phase: str = "backend",
+    mismatch_code: ErrorCode = ErrorCode.CONTRACT,
+    check_match: bool = True,
+) -> CudaGradPrecision | None:
+    """Validate adapter ``cuda_grad_precision`` against configured expectation (no silent switch)."""
+    try:
+        expected_norm = normalize_cuda_grad_precision(
+            expected_cuda_grad_precision,
+            implementation=expected_implementation,
+        )
+    except ValueError:
+        _fail_msa(
+            ErrorCode.CONTRACT,
+            phase,
+            "adapter.cuda_grad_precision",
+            "Expected cuda_grad_precision must be one of ['bf16', 'fp32', 'tf32'] or None for CUDA implementations.",
+        )
+    try:
+        inferred = resolve_adapter_cuda_grad_precision(
+            adapter,
+            implementation=expected_implementation,
+        )
+    except ValueError:
+        _fail_msa(
+            ErrorCode.CONTRACT,
+            phase,
+            "adapter.cuda_grad_precision",
+            "Adapter exposed invalid or inconsistent cuda_grad_precision metadata.",
+        )
+    if expected_implementation not in CUDA_IMPLEMENTATIONS:
+        if check_match and inferred is not None:
+            _fail_msa(
+                mismatch_code,
+                phase,
+                "adapter.cuda_grad_precision",
+                "Adapter cuda_grad_precision is incompatible with non-CUDA implementation.",
+            )
+        return None
+    eff_expected = expected_norm or default_cuda_grad_precision_for_implementation(expected_implementation)
+    if check_match and inferred != eff_expected:
+        _fail_msa(
+            mismatch_code,
+            phase,
+            "adapter.cuda_grad_precision",
+            "Adapter cuda_grad_precision disagrees with configured expectation.",
+        )
+    return inferred
 
 
 def validate_adapter_msa_sampling(

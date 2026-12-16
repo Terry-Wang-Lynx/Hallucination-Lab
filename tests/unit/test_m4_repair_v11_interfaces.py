@@ -38,7 +38,7 @@ from hallucination_lab.contracts import (
 
 
 _EXAMPLE_CONFIG_PATH = (
-    Path(__file__).resolve().parents[2] / "examples" / "m4_example_config.toml"
+    Path(__file__).resolve().parents[2] / "examples" / "custom_extensions.toml"
 )
 
 

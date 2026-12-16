@@ -1,18 +1,32 @@
-# Hallucination Lab Source Repository Rules
+# Hallucination Lab
 
-This repository implements the PR1 AlphaFold 3 Distogram Hallucination core reference engine (`hallucination-lab`).
+Start with the guide for your task. Open the parameter reference and source files as needed.
 
-## Architectural Boundaries
+## Navigation
 
-1. **One-way package dependencies**:
-   - `contracts.py` and `core/alphabet.py` MUST depend only on the Python standard library.
-   - Importing `hallucination_lab`, `hallucination_lab.contracts`, `hallucination_lab.core`, `hallucination_lab.core.alphabet`, `config`, `results`, `storage`, `reports`, or `cli` MUST NOT import `jax` or initialize accelerators.
-   - `core/` modules may import only `contracts.py` and sibling `core/` modules. Never import `api`, `cli`, `runtime`, `storage`, `reports`, or external applications from `core/`.
-2. **PR1 Engine Scope**:
-   - Reference AF3 Trunk + Distogram only; PR1 design engine MUST NOT call Diffusion (`DiffusionHead`) or `ConfidenceHead`.
-   - Protein standard 20 amino acids plus given ligands (CCD, SMILES, userCCD) as supported by AF3. Reject unsupported nucleic acids, non-standard amino acids, and PTMs explicitly.
-   - Open research parameters and fully customizable user `Loss` and `Optimizer` interfaces; do not hardcode application-specific loss libraries in `core/`.
-3. **Correctness & Cleanliness**:
-   - Never fabricate or relax pre-registered numerical tolerances post hoc.
-   - Keep this repository public-safe: never commit private review archives, local host paths, credentials, weights, or scratch artifacts.
-   - Keep all caches and temporary outputs inside local project directories; never write to `/tmp` or mutate external read-only environments.
+- **Install & CUDA** [docs/getting-started.md](docs/getting-started.md) [cuda/README.md](cuda/README.md)
+- **Examples** [examples/README.md](examples/README.md)
+- **CLI & API** [docs/api-and-cli.md](docs/api-and-cli.md)
+- **Batch** [docs/batch-runtime.md](docs/batch-runtime.md)
+- **Parameters (as needed)** [docs/parameter-reference.md](docs/parameter-reference.md)
+- **Math** [docs/core-math.md](docs/core-math.md)
+- **Contributing, tests & troubleshooting** [docs/contributing.md](docs/contributing.md) [docs/known-limitations.md](docs/known-limitations.md)
+
+## CLI requests vs. task status
+
+- For CLI operations, read one JSON `Receipt` from `stdout` on exit `0` or from `stderr` on exits `1`–`5`. The help and version flags print plain text.
+- Check `request_status` for `DONE`, `ACCEPTED` or `REJECTED`. Read `run_status` for the actual outcome.
+- In `batch` mode, `continue_on_error` defaults to `true`. A partial failure can return exit `0` with `run_status="FAILED"` and `payload.batch_status="COMPLETED_WITH_FAILURES"`.
+- After an accepted `checkpoint` or `stop` request, use `status` to confirm the snapshot or the terminal state.
+
+## Repository rules
+
+- **Scope:** AlphaFold 3 Trunk and Distogram head only (never `DiffusionHead` or `ConfidenceHead`). Support only the 20 standard unmodified amino acids plus given AF3-supported ligands (CCD, SMILES, `user_ccd`). Explicitly reject nucleic acids, non-standard amino acids, and chemical modifications.
+- **Open core:** Keep research parameters open via user-supplied `LossProtocol` and `OptimizerProtocol`. Never hardcode application-specific loss libraries in `src/hallucination_lab/core/`.
+- **Stdlib & lazy imports:** `contracts.py` and `core/alphabet.py` are stdlib-only. Non-compute modules (`hallucination_lab`, `contracts`, `core`, `core.alphabet`, `config`, `results`, `storage`, `reports`, `runtime`, `api`, `cli`, `_batch`) must not eagerly import `jax`, `numpy`, or `alphafold3`, or initialize accelerators.
+- **One-way `core/`:** `core/` imports only `contracts.py` and sibling `core/` modules—never `api`, `cli`, `runtime`, `_batch`, `storage`, `reports`, or external apps.
+- **Static configs:** Keep `version = 1` TOML/JSON configs non-executable. Bind extensions explicitly via CLI flags or `ExtensionBindings`.
+- **Compute defaults:** Default to `balanced_cuda` (FP16/BF16 non-differentiable recycle prefix, TF32 differentiable final recycle, FP32 design variables, loss, and optimizer, `auto` execution mode). Keep `native` as reference and preserve `balanced_jax`, `fast`, `speed`/`memory`, and `bf16`/`tf32`/`fp32` overrides.
+- **Fallbacks, NaNs & CUDA:** Disclose JAX fallbacks in preflight previews, manifests, and reports. Never suppress NaNs or relax tolerances after failures. Keep `cuda/` rebuildable from source without weights or host paths.
+- **Test isolation:** Run FP64 core unit tests and default-precision tests in separate Python processes so `jax_enable_x64` never leaks across suites.
+- **Hygiene:** Keep caches and temporary test outputs in project-local `.tmp/`. Never write to `/tmp`, mutate external read-only environments, or commit private archives, local host paths, credentials, model weights, or scratch artifacts.

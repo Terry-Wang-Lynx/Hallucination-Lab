@@ -1,34 +1,9 @@
-"""Read-only report formatting and verified result bundle export (M1 §1–§5).
+"""Verify a saved run and export its results without rerunning the model.
 
-Strict architectural boundaries:
-- Depends ONLY on Python standard library and ``hallucination_lab.contracts``.
-- ZERO imports of ``storage``, ``config``, ``results``, ``core``, ``numpy``,
-  ``jax``, or ``alphafold3``.
-- Strictly read-only with respect to the source job directory (never mutates
-  source records, manifests, or artifacts) and rejects any export destination
-  equal to or inside the resolved source job tree via the shared
-  ``contracts.validate_destination_outside_sources`` constraint.
-- Never re-scores candidates or invents a second ranking algorithm; verifies
-  ``final`` and ``best`` directly against the authoritative
-  ``contracts.select_final_and_best`` over the full SHA-verified commit history
-  and enforces full role/candidate/terms/distogram-ref binding against the
-  corresponding committed record.
-- Refuses non-exportable states (``RUNNING``, ``INTERRUPTED``, ``FAILED``, or
-  ``STOPPED`` with missing/incomplete ``final`` or ``best``) with ``CONTRACT``.
-- Verifies ALL confirmed manifest-indexed artifacts (every ``static_files``
-  entry including ``problem_spec.json`` / ``schedule_spec.json`` /
-  ``artifacts/problem_blobs/*``, every commit ``[0..final.commit_seq]``, every
-  ``opt_step``, every entry in ``artifacts.distograms`` including non-role
-  history Distograms and sidecars, and every ``artifacts.snapshots`` manifest)
-  — ZERO fallback to guessed filenames or unverified ``expected_sha=None``.
-- Copies all Distograms referenced across the full confirmed commit history
-  (content-deduplicated by state + SHA-256) and maps every ``distogram_refs``
-  entry in both ``summary.json`` and ``history.json`` to resolvable
-  export-bundle paths (``relpath`` under ``distograms/``) while preserving
-  ``source_relpath`` for full provenance.
-- Enforces M1 §5 precedence: ``CONFIG (format) -> CONTRACT -> INTEGRITY -> DESTINATION``.
-- Preserves early-stop markers (``stopped_early``, ``stop_reason``,
-  ``valid_scope``) in both JSON and optional Markdown export copies.
+verify_exportable_run checks the indexed files and reconstructs final and
+best from the confirmed evaluations. export_run_bundle writes a separate
+directory only after verification. Source files stay read-only. Reports
+are available for completed runs and stopped runs with complete results.
 """
 
 from __future__ import annotations
@@ -511,7 +486,7 @@ def _load_and_verify_full_history(
     expected_state_ids: Sequence[str],
     bytes_cache: dict[str, tuple[bytes, str]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Load, SHA-verify, and rank-verify full commit and opt_step history (M1-core §4)."""
+    """Verify hashes and ranking across all commits and optimizer steps."""
     raw_final_cseq = final_res.get("commit_seq")
     raw_best_cseq = best_res.get("commit_seq")
     if not _is_nonbool_int(raw_final_cseq) or raw_final_cseq < 0:
@@ -617,7 +592,7 @@ def _load_and_verify_full_history(
         commits.append(commit_obj)
         commit_fields.append(rel)
 
-    # Strictly verify manifest-indexed opt_steps (M1-core §4: zero exceptions)
+    # Strictly verify manifest-indexed opt_steps
     raw_num_opt = manifest.get("num_opt_steps")
     if not _is_nonbool_int(raw_num_opt) or raw_num_opt < 0:
         raise _integrity_error("num_opt_steps", "Manifest is missing valid non-negative integer num_opt_steps.")
@@ -718,7 +693,7 @@ def verify_exportable_run(
     """Strictly read-only verification of export format, contract, indexed artifacts, history, and Distograms.
 
     Shared by ``check(target_operation="export")`` and ``export_run_bundle(...)``.
-    Enforces M1 §5 order: ``CONFIG (format) -> CONTRACT (exportability) -> INTEGRITY (all indexed artifacts + history)``.
+    Enforces order: ``CONFIG (format) -> CONTRACT (exportability) -> INTEGRITY (all indexed artifacts + history)``.
     Consumes the single authoritative ``contracts.iter_manifest_indexed_artifacts`` rule
     shared with ``storage._verify_manifest_artifacts`` (``status``), then runs export-specific
     config/protocol digest, full-history ``contracts.select_final_and_best`` ranking,
@@ -1134,6 +1109,20 @@ def render_markdown_report(
                         f"`{info['selected_num_alignments']}/{info['source_num_alignments']}` "
                         f"(budget `{info['msa_budget']}`, digest `{info['msa_selection_digest']}`)"
                     )
+    prov_fce = prov.get("fast_cuda_execution") if isinstance(prov, Mapping) else None
+    if isinstance(prov_fce, Mapping):
+        act_impl = prov_fce.get("actual_implementation")
+        eff_be = prov_fce.get("effective_runtime_backend")
+        act_cgp = prov_fce.get("actual_cuda_grad_precision")
+        fb_flag = bool(prov_fce.get("fallback_occurred", False))
+        fb_reason = prov_fce.get("init_fallback_reason")
+        if fb_reason is None and prov_fce.get("runtime_fallback_reasons"):
+            fb_reason = ",".join(str(r) for r in prov_fce["runtime_fallback_reasons"])
+        fb_suffix = f", reason=`{fb_reason}`" if fb_reason else ""
+        lines.append(
+            f"- **Execution Backend**: `{act_impl}` (`{eff_be}`, "
+            f"cuda_grad_precision=`{act_cgp}`, fallback=`{str(fb_flag).lower()}`{fb_suffix})"
+        )
     lines.append(f"- **Confirmed Commits**: `{summary['num_commits']}`")
     lines.append(f"- **Optimization Steps**: `{summary['num_opt_steps']}`")
     if summary.get("parent_ref"):
@@ -1244,7 +1233,7 @@ def export_run_bundle(
 ) -> dict[str, Any]:
     """Verify a confirmed run read-only and write an immutable export bundle.
 
-    Enforces M1 §5 error ordering:
+    Enforces error ordering:
     ``CONFIG (format) -> CONTRACT (exportability) -> INTEGRITY (all indexed artifacts & history) -> DESTINATION``.
     """
     verified = verify_exportable_run(

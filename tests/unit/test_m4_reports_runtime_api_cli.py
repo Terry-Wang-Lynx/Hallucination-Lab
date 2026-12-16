@@ -244,6 +244,7 @@ def _make_base_config(
             "remat_recycle": True,
         },
         "precision": {
+            "tier": "native",
             "param_dtype": param_dtype,
             "model_weights_storage_dtype": "native_mixed_bf16_fp32",
             "model_compute_dtype": "bfloat16",
@@ -353,6 +354,9 @@ retain_distograms = true
 backend = "af3"
 num_msa = 1024
 
+[precision]
+tier = "native"
+
 [eval]
 atomic_feature_mode = "dynamic_argmax"
 recycle_count = 0
@@ -434,8 +438,8 @@ def _dir_snapshot_hashes(root: Path) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 def test_one_way_dependency_dag_and_stdlib_ast() -> None:
-    """Verify M1 §1 one-way dependency rules across all package modules."""
-    allowed_in_pkg: dict[str, set[str]] = {
+    """Verify M1 §1 one-way dependency rules dynamically across ALL package modules (including core/)."""
+    allowed_top_level: dict[str, set[str]] = {
         "__init__.py": set(),
         "contracts.py": set(),
         "config.py": {"contracts"},
@@ -443,25 +447,44 @@ def test_one_way_dependency_dag_and_stdlib_ast() -> None:
         "storage.py": {"contracts"},
         "reports.py": {"contracts"},
         "runtime.py": {"contracts", "results", "storage", "core"},
-        "api.py": {"contracts", "config", "results", "storage", "reports", "runtime", "core"},
+        "_batch.py": {"contracts", "config", "results", "storage", "runtime", "core"},
+        "api.py": {"contracts", "config", "results", "storage", "reports", "runtime", "core", "_batch"},
         "cli.py": {"contracts", "api"},
         "__main__.py": {"cli"},
     }
-    for fname, allowed in allowed_in_pkg.items():
-        tree = ast.parse((SRC_PKG / fname).read_text(encoding="utf-8"))
+    actual_top_level = {p.name for p in SRC_PKG.glob("*.py")}
+    assert actual_top_level == set(allowed_top_level.keys()), (
+        f"Unregistered top-level package modules detected: extra={actual_top_level - set(allowed_top_level.keys())}, "
+        f"missing={set(allowed_top_level.keys()) - actual_top_level}"
+    )
+
+    def _check_file(py_path: Path, allowed: set[str], label: str) -> None:
+        tree = ast.parse(py_path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name.startswith("hallucination_lab"):
                         parts = alias.name.split(".")
-                        assert len(parts) >= 2 and parts[1] in allowed, f"{fname} illegal import {alias.name}"
+                        assert len(parts) >= 2 and parts[1] in allowed, f"{label} illegal import {alias.name}"
             elif isinstance(node, ast.ImportFrom) and node.module:
                 if node.module == "hallucination_lab":
                     for alias in node.names:
-                        assert alias.name in allowed, f"{fname} illegal from-import {alias.name}"
+                        assert alias.name in allowed, f"{label} illegal from-import {alias.name}"
                 elif node.module.startswith("hallucination_lab."):
                     sub = node.module.split(".")[1]
-                    assert sub in allowed, f"{fname} illegal from-import {node.module}"
+                    assert sub in allowed, f"{label} illegal from-import {node.module}"
+
+    for fname, allowed in allowed_top_level.items():
+        _check_file(SRC_PKG / fname, allowed, fname)
+
+    # Every module under core/ may ONLY import contracts or sibling core modules (zero reverse deps).
+    core_dir = SRC_PKG / "core"
+    core_files = sorted(core_dir.rglob("*.py"))
+    assert core_files, "Expected core/ modules"
+    for cpath in core_files:
+        rel = cpath.relative_to(SRC_PKG).as_posix()
+        allowed_core = set() if rel == "core/alphabet.py" else {"contracts", "core"}
+        _check_file(cpath, allowed_core, rel)
 
 
 def test_fresh_subprocess_zero_jax_numpy_eager_import() -> None:
@@ -475,6 +498,8 @@ import hallucination_lab.results
 import hallucination_lab.storage
 import hallucination_lab.reports
 import hallucination_lab.runtime
+import hallucination_lab.core.resident_runtime
+import hallucination_lab._batch
 import hallucination_lab.api
 import hallucination_lab.cli
 for name in hl.__all__:

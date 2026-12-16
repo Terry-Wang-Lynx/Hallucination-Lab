@@ -1,0 +1,39 @@
+# Single-GPU Resident Batch Example (non-executable TOML, schema version = 1)
+#
+# Preflight check (read-only, zero GPU allocation):
+#   PYTHONPATH="$PWD" hallucination-lab check --operation batch \
+#     --batch-config examples/batch_example.toml \
+#     --output ./batch_out \
+#     --set 'model.weights_path="/path/to/af3.bin"' \
+#     --bind-loss probe=examples.probe_loss:build_distogram_bin_probe \
+#     --bind-loss contact=examples.custom_extensions:build_contact_loss \
+#     --bind-optimizer rmsprop=examples.custom_extensions:build_clipped_rmsprop
+#
+# Run or resume on GPU (change `check --operation batch` to `batch` above).
+version = 1
+
+[defaults]
+config_path = "vhh_alfa_probe.toml"
+loss_ref = "probe"
+
+[batch]
+continue_on_error = true
+resume_mode = "auto"
+
+# Multi-seed expansion from the default single-task config (expands to vhh_demo_s101, vhh_demo_s102)
+[[tasks]]
+task_id = "vhh_demo"
+seeds = [101, 102]
+
+# Same base config with a per-task parameter override
+[[tasks]]
+task_id = "vhh_lr005"
+overrides = { "run.root_seed" = 103, "optimizer.params.learning_rate" = 0.05 }
+
+# Heterogeneous task with its own config and custom Loss/Optimizer aliases
+[[tasks]]
+task_id = "custom_ext_s104"
+config_path = "custom_extensions.toml"
+loss_ref = "contact"
+optimizer_ref = "rmsprop"
+overrides = { "run.root_seed" = 104 }

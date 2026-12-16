@@ -1,37 +1,54 @@
 <h1 align="center">Hallucination Lab</h1>
 
-<p align="center">基于 AlphaFold 3 距离分布的蛋白质序列设计</p>
+<p align="center">基于 AlphaFold 3 Hallucination 的蛋白质设计工具</p>
 
-<p align="center">
-  <a href="docs/getting-started.md">快速开始</a> ·
-  <a href="examples/README.md">示例</a> ·
-  <a href="docs/M4-config-and-cli.md">API 参考</a> ·
-  <a href="README.md">English</a>
-</p>
+<p align="center"><a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#示例">示例</a> · <a href="docs/core-math.md">方法原理</a> · <a href="https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html">文档</a> · <a href="README.md">English</a></p>
 
-<p align="center"><img src="docs/assets/overview.svg" width="100%" alt="参考 AlphaFold 3 架构重绘的 Hallucination Lab 流程图。主干网络预测距离分布图，经反向传播更新序列，扩散与置信度模块不运行。"></p>
-<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="两行四列公开参考结构图。实线框展示已有示例或引擎支持的 Binder、抗体、口袋改造、多链和多态，灰色虚线框展示规划中的小分子结合蛋白、小分子生成和从头设计。"></p>
+<p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab 基于 AlphaFold 3 预测的距离分布优化蛋白质序列。"></p>
 
-Hallucination Lab 根据 AlphaFold 3 预测的距离分布优化蛋白质序列。你可以自定义[损失函数和优化器](docs/M4-config-and-cli.md)。每次运行都会保留最终序列 `final` 和[全程最优序列](docs/core-math.md) `best`。
+<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="参考结构展示 Binder、抗体、口袋改造、多链和多态设计等功能。灰色虚线框表示规划中的功能。"></p>
 
-<details>
-<summary>图示来源</summary>
+## 安装
 
-- 架构图参考 [Abramson et al., Nature (2024), Fig. 1d](https://www.nature.com/articles/s41586-024-07487-w) 重绘，并加入序列反向传播回路。
-- 分子图示采用 PyMOL 绘制的公开 PDB 参考结构，与运行示例相互独立。Small molecules 格使用 RDKit 绘制的咖啡因二维键线式。
-- 第 1 行依次为 Binder [9O8L](https://www.rcsb.org/structure/9O8L)（GPCR 靶点 MRGPRX1 与三螺旋结合蛋白 mM1_060）、Antibodies [3OGO](https://www.rcsb.org/structure/3OGO)（仅单个纳米抗体 VHH）、Pocket redesign [8UQF](https://www.rcsb.org/structure/8UQF)（原始 NTF2 骨架与皮质醇）和 Ligand binders [1STP](https://www.rcsb.org/structure/1STP)（链霉亲和素与生物素）。
-- 第 2 行依次为 Multi-chain [4HHB](https://www.rcsb.org/structure/4HHB)（仅蛋白）、Multi-state [1URP](https://www.rcsb.org/structure/1URP) 与 [2DRI](https://www.rcsb.org/structure/2DRI)（RbsB 开放态与闭合态）、Small molecules 咖啡因 [CFF](https://www.rcsb.org/ligand/CFF) 和 De novo design [1QYS](https://www.rcsb.org/structure/1QYS)（Top7）。
+运行 Hallucination Lab 需要 Linux x86-64、NVIDIA GPU、Python 3.12 和官方 AlphaFold 3。模型权重需另行获取并获准使用。
 
-</details>
+安装步骤见[安装指南](docs/getting-started.md#install)。使用 CUDA 加速请参阅 [CUDA 配置指南](cuda/README.md)。
 
-## 快速开始
+## 使用
 
-运行模型需要 Linux、Python 3.12、NVIDIA GPU，以及单独安装的 AlphaFold 3 和获准使用的权重。详见[安装与入门](docs/getting-started.md)、[测试](docs/getting-started.md#testing-source-checkout)和[性能基准](docs/performance-baseline.md)。
+Hallucination Lab 提供[命令行和 Python 接口](docs/api-and-cli.md)，两者使用相同的配置项。
 
-## 可复现性
+安装后，运行以下命令查看版本和可用操作。
 
-重新编译可能改变设计结果，详见[已知限制](docs/known-limitations.md)。
+```bash
+hallucination-lab --version
+hallucination-lab --help
+```
+
+[快速入门](docs/getting-started.md#run-your-first-job)演示了一次完整运行。没有 GPU 或模型权重时，也可以用[离线 Python 示例](examples/in_memory_reference.py)中的模拟后端试用接口。
+
+## 示例
+
+| 示例 | 内容 |
+|---|---|
+| [Binder](examples/gfp_binder_probe.toml) | 针对给定的蛋白质靶点设计结合蛋白 |
+| [抗体](examples/vhh_alfa_probe.toml) | 编辑纳米抗体（VHH）的指定位置 |
+| [口袋改造](examples/pocket_redesign_probe.toml) | 给定小分子，改造蛋白质结合口袋 |
+| [自定义损失函数和优化器](examples/custom_extensions.py) | Python 实现及对应的[配置文件](examples/custom_extensions.toml) |
+| [批量运行](examples/batch_example.toml) | 在单张 GPU 上依次运行独立任务，支持[断点续跑](docs/batch-runtime.md) |
+
+前三个示例使用简单的测试目标演示设计流程。各文件的用途见[示例指南](examples/README.md)。
+
+## 输出
+
+任务完成后会保存两条序列。`final` 是最后一步得到的序列，`best` 是整个过程中评分最好的序列。
+
+[导出结果](docs/getting-started.md#inspect-results)后，可在 `summary.json` 中查看结果摘要，在 `history.json` 中查看每一步的记录。
+
+## 引用与许可
+
+在研究中使用 Hallucination Lab 时，请注明[所用的软件版本](CITATION.cff)，并引用 AlphaFold 3。项目代码采用 [Apache 2.0 许可](LICENSE)，第三方贡献见 [NOTICE](NOTICE)。
 
 ---
 
-[参数配置](docs/parameter-reference.md) · [数学原理](docs/core-math.md) · [引用](CITATION.cff) · [Apache 2.0](LICENSE) · [署名](NOTICE)
+[参数参考](docs/parameter-reference.md) · [常见问题](docs/known-limitations.md) · [参与开发](docs/contributing.md) · [Agent 指南](AGENTS.md)

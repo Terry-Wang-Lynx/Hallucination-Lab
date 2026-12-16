@@ -1,9 +1,10 @@
-# M5 Case 1: GFP Binder (RCSB PDB 9F22, fixed eGFP chain A + short random-start editable chain B)
-# Citation: Commun Biol (2025), DOI 10.1038/s42003-025-08352-w, revision 2025-11-12
-# Chromophore conversion: 9F22 entity 1 _entity_poly_seq pos 68 (auth_seq 66, CRO) expanded to standard
-#   linear precursor TYG at 1-based positions 68..70 (0-based 67..69, len 241) per _entity_poly.pdbx_seq_one_letter_code_can.
-# Chain B is a 15-aa random-start non-antibody demo chain (full chain editable; 9F22 DARPin is NOT used).
-# Supply official AF3 weights at runtime via: --set 'model.weights_path="/path/to/af3.bin"'
+# Workflow Probe Example 1: Fixed eGFP + Editable Short Chain (RCSB PDB 9F22)
+# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature binder protocol).
+# Reference: Commun Biol (2025), DOI 10.1038/s42003-025-08352-w, revision 2025-11-12.
+# Chromophore conversion: 9F22 entity 1 _entity_poly_seq pos 68 (auth_seq 66, CRO) is represented as its
+#   standard linear precursor TYG at 1-based positions 68..70 (0-based 67..69, length 241).
+# Chain B is a 15-aa random-start editable demo chain (9F22 DARPin chain B is not used).
+# Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
 [run]

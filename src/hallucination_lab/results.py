@@ -1,13 +1,8 @@
-"""Result semantics, trajectory tracking, final/best selection, and hard-eval dedup cache.
+"""Track a run's confirmed history and assemble its final and best results.
 
-Strict architectural boundaries (M1 §1, M1-core-contracts §1/§4):
-- Depends ONLY on Python standard library and ``hallucination_lab.contracts``.
-- ZERO JAX, NumPy, or AF3 imports.
-- Single source of truth for result validation, comparison, contiguous history reduction,
-  resume parent-history verification, and hard-evaluation dedup caching: delegates directly
-  to and re-exports the pure-stdlib implementations in ``hallucination_lab.contracts``.
-- Keeps ``OptStepRecord`` and ``ResultTracker`` (public result/state assembly) here while
-  preserving backward compatibility for existing callers.
+ResultTracker associates an update with its source step and a discrete
+evaluation with its commit. It shares comparison, cache and resume rules
+with core.engine through contracts, which also keeps old imports working.
 """
 
 from __future__ import annotations
@@ -300,7 +295,7 @@ class ResultTracker:
         has_pending_evals: bool = False,
         expected_last_commit_seq: int | None = None,
     ) -> tuple[Result | None, Result | None, Diagnostic | None]:
-        """Construct ``(final_result, best_result, diagnostic)`` obeying M1 §4–§5 rules."""
+        """Construct ``(final_result, best_result, diagnostic)`` from confirmed evaluations."""
         missing_expected = (
             expected_last_commit_seq is not None
             and not self.has_complete_coverage(expected_last_commit_seq)

@@ -77,6 +77,7 @@ def _bf16_policy() -> PrecisionPolicy:
 
 def _policy_dict(pol: PrecisionPolicy) -> dict[str, Any]:
     return {
+        "tier": pol.tier,
         "param_dtype": pol.param_dtype,
         "model_weights_storage_dtype": pol.model_weights_storage_dtype,
         "model_compute_dtype": pol.model_compute_dtype,
