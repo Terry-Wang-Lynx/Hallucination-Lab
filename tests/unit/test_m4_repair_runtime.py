@@ -563,7 +563,7 @@ def test_n3_zero_design_vars_rejected_contract_before_destination_and_weights_wh
             "--output",
             str(existing_dir),
             "--loss-impl",
-            "examples.m4_custom_extensions:build_contact_loss",
+            "examples.custom_extensions:build_contact_loss",
         ]
     )
     assert rc_zero == 4 and out_zero == "", f"rc={rc_zero}, err={err_zero}"

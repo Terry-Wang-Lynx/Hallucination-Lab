@@ -485,7 +485,7 @@ def test_v11_legitimate_boundaries_phased_explicit_adaptive_extras_custom_opt_an
         "params": {"lr": 0.05},
     }
     exts = ExtensionBindings(
-        opt_loss=ExtensionRef("examples.m4_custom_extensions:build_contact_loss"),
+        opt_loss=ExtensionRef("examples.custom_extensions:build_contact_loss"),
         optimizer=ExtensionRef("tests.m4_fixtures.extensions:make_nested_array_state_optimizer"),
     )
 

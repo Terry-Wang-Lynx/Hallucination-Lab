@@ -749,7 +749,7 @@ def test_v7_astra4_main_stdin_locatability_typed_param_identity_and_metadata_str
                 "extension_version": "1.0.0",
                 "params": {"flag": True},
                 "cross_process_locatable": True,
-                "locator": "examples.m4_custom_extensions:build_clipped_rmsprop",
+                "locator": "examples.custom_extensions:build_clipped_rmsprop",
                 "direction": None,
                 "comparability_scope": None,
                 "term_descriptions": None,

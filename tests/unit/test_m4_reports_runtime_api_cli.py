@@ -416,9 +416,9 @@ entropy_weight = 0.05
 
 def _example_extensions(*, custom_opt: bool = False) -> ExtensionBindings:
     return ExtensionBindings(
-        opt_loss=ExtensionRef("examples.m4_custom_extensions:build_contact_loss"),
+        opt_loss=ExtensionRef("examples.custom_extensions:build_contact_loss"),
         optimizer=(
-            ExtensionRef("examples.m4_custom_extensions:build_clipped_rmsprop")
+            ExtensionRef("examples.custom_extensions:build_clipped_rmsprop")
             if custom_opt
             else None
         ),
@@ -939,8 +939,8 @@ def test_python_vs_cli_parity_and_readonly_check_and_cli_errors(tmp_path: Path) 
                 "target_operation": "run",
                 "config_path": str(cfg_path),
                 "output_dir": str(check_out_dir),
-                "loss_impl": "examples.m4_custom_extensions:build_contact_loss",
-                "optimizer_impl": "examples.m4_custom_extensions:build_clipped_rmsprop",
+                "loss_impl": "examples.custom_extensions:build_contact_loss",
+                "optimizer_impl": "examples.custom_extensions:build_clipped_rmsprop",
             },
         ),
         adapter=_LoadedParamsOnlyAdapter(),
@@ -952,8 +952,8 @@ def test_python_vs_cli_parity_and_readonly_check_and_cli_errors(tmp_path: Path) 
             "--operation", "run",
             "--config", str(cfg_path),
             "--output", str(check_out_dir),
-            "--loss-impl", "examples.m4_custom_extensions:build_contact_loss",
-            "--optimizer-impl", "examples.m4_custom_extensions:build_clipped_rmsprop",
+            "--loss-impl", "examples.custom_extensions:build_contact_loss",
+            "--optimizer-impl", "examples.custom_extensions:build_clipped_rmsprop",
         ],
         adapter=_LoadedParamsOnlyAdapter(),
         stdout=out_buf,
@@ -973,7 +973,7 @@ def test_python_vs_cli_parity_and_readonly_check_and_cli_errors(tmp_path: Path) 
             inputs={
                 "config_path": str(cfg_path),
                 "candidate": {"var_seqs": {"binder": "AAAA"}},
-                "loss_impl": "examples.m4_custom_extensions:build_contact_loss",
+                "loss_impl": "examples.custom_extensions:build_contact_loss",
             },
         ),
         adapter=_LoadedParamsOnlyAdapter(),
@@ -984,7 +984,7 @@ def test_python_vs_cli_parity_and_readonly_check_and_cli_errors(tmp_path: Path) 
             "score",
             "--config", str(cfg_path),
             "--var-seq", "binder=AAAA",
-            "--loss-impl", "examples.m4_custom_extensions:build_contact_loss",
+            "--loss-impl", "examples.custom_extensions:build_contact_loss",
         ],
         adapter=_LoadedParamsOnlyAdapter(),
         stdout=out_sc,
@@ -1005,8 +1005,8 @@ def test_python_vs_cli_parity_and_readonly_check_and_cli_errors(tmp_path: Path) 
             inputs={
                 "config_path": str(cfg_path),
                 "output_dir": str(py_run_dir),
-                "loss_impl": "examples.m4_custom_extensions:build_contact_loss",
-                "optimizer_impl": "examples.m4_custom_extensions:build_clipped_rmsprop",
+                "loss_impl": "examples.custom_extensions:build_contact_loss",
+                "optimizer_impl": "examples.custom_extensions:build_clipped_rmsprop",
             },
         ),
         adapter=_LoadedParamsOnlyAdapter(),
@@ -1017,8 +1017,8 @@ def test_python_vs_cli_parity_and_readonly_check_and_cli_errors(tmp_path: Path) 
             "run",
             "--config", str(cfg_path),
             "--output", str(cli_run_dir),
-            "--loss-impl", "examples.m4_custom_extensions:build_contact_loss",
-            "--optimizer-impl", "examples.m4_custom_extensions:build_clipped_rmsprop",
+            "--loss-impl", "examples.custom_extensions:build_contact_loss",
+            "--optimizer-impl", "examples.custom_extensions:build_clipped_rmsprop",
         ],
         adapter=_LoadedParamsOnlyAdapter(),
         stdout=out_r,

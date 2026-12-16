@@ -80,7 +80,7 @@ SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 TESTS_ROOT = Path(__file__).resolve().parents[1]
 REPO_SRC_PARENT = Path(__file__).resolve().parents[2]
 PURE_HARD_LOSS_REF = "tests.m4_fixtures.extensions:make_pure_hard_loss"
-EXAMPLE_LOSS_REF = "examples.m4_custom_extensions:build_contact_loss"
+EXAMPLE_LOSS_REF = "examples.custom_extensions:build_contact_loss"
 
 
 def _dir_tree_hashes(root: Path) -> dict[str, str]:
@@ -328,11 +328,11 @@ def test_v8_b1_independent_cross_process_locatability(tmp_path: Path, monkeypatc
 
     shadow_file = tmp_path / "shadow_ext.py"
     shadow_file.write_text("X = 1\n", encoding="utf-8")
-    shadow_spec = importlib.util.spec_from_file_location("examples.m4_custom_extensions", str(shadow_file))
+    shadow_spec = importlib.util.spec_from_file_location("examples.custom_extensions", str(shadow_file))
     assert shadow_spec is not None and shadow_spec.loader is not None
     shadow_mod = importlib.util.module_from_spec(shadow_spec)
     shadow_spec.loader.exec_module(shadow_mod)
-    assert api._is_module_cross_process_locatable("examples.m4_custom_extensions", shadow_mod) is False
+    assert api._is_module_cross_process_locatable("examples.custom_extensions", shadow_mod) is False
 
 
 # ---------------------------------------------------------------------------

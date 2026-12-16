@@ -1323,7 +1323,7 @@ def test_resume_compute_backend_compatibility_without_effective_kernel_policy(tm
     from hallucination_lab import api, runtime  # noqa: PLC0415
     from hallucination_lab.contracts import ExtensionBindings, ExtensionRef, Request, RunStatus  # noqa: PLC0415
 
-    ext = ExtensionBindings(opt_loss=ExtensionRef("examples.m5_probe_loss:build_distogram_bin_probe"))
+    ext = ExtensionBindings(opt_loss=ExtensionRef("examples.probe_loss:build_distogram_bin_probe"))
 
     def _mk_cfg(compute_backend: str) -> dict[str, Any]:
         return {

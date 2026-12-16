@@ -309,8 +309,8 @@ def test_resume_compatibility_and_custom_optimizer_pr2_m2(tmp_path: Path) -> Non
     import test_pr2_m1_compute_backend as m1t
 
     ext = ExtensionBindings(
-        opt_loss=ExtensionRef("examples.m5_probe_loss:build_distogram_bin_probe"),
-        optimizer=ExtensionRef("examples.m4_custom_extensions:build_clipped_rmsprop"),
+        opt_loss=ExtensionRef("examples.probe_loss:build_distogram_bin_probe"),
+        optimizer=ExtensionRef("examples.custom_extensions:build_clipped_rmsprop"),
     )
 
     def _mk_cfg(compute_backend: str, steps: int = 2) -> dict[str, Any]:

@@ -76,8 +76,8 @@ TESTS_ROOT = Path(__file__).resolve().parents[1]
 REPO_SRC_PARENT = Path(__file__).resolve().parents[2]
 PURE_HARD_LOSS_REF = "tests.m4_fixtures.extensions:make_pure_hard_loss"
 OBS_MOMENTUM_REF = "tests.m4_fixtures.extensions:make_obs_momentum_optimizer"
-EXAMPLE_LOSS_REF = "examples.m4_custom_extensions:build_contact_loss"
-EXAMPLE_OPT_REF = "examples.m4_custom_extensions:build_clipped_rmsprop"
+EXAMPLE_LOSS_REF = "examples.custom_extensions:build_contact_loss"
+EXAMPLE_OPT_REF = "examples.custom_extensions:build_clipped_rmsprop"
 
 
 def _assert_done(rec: Any) -> None:

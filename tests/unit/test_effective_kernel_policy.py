@@ -601,7 +601,7 @@ def test_api_check_resume_and_preload_resume_derive_effective_kernel_policy(
     dummy_weights.write_bytes(b"placeholder-weights-for-cpu-resume-probe")
 
     exts = ExtensionBindings(
-        opt_loss=ExtensionRef("examples.m4_custom_extensions:build_contact_loss")
+        opt_loss=ExtensionRef("examples.custom_extensions:build_contact_loss")
     )
     ekp = build_af3_effective_kernel_policy_from_precision(policy)
     parent_dir = tmp_path / "parent_run"
@@ -790,7 +790,7 @@ def test_api_check_resume_fp64_unit_no_weights_probe_rejects_declared_ekp(tmp_pa
     dummy_weights.write_bytes(b"placeholder-weights")
     policy = PrecisionPolicy.fp64_unit()
     exts = ExtensionBindings(
-        opt_loss=ExtensionRef("examples.m4_custom_extensions:build_contact_loss")
+        opt_loss=ExtensionRef("examples.custom_extensions:build_contact_loss")
     )
     parent_dir = tmp_path / "parent_fp64"
 

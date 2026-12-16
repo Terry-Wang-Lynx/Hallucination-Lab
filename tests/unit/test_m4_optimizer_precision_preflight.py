@@ -595,8 +595,8 @@ def test_normal_profiles_score_and_custom_optimizers_unaffected(tmp_path: Path) 
     ck_custom = api.check(
         Request(operation="check", inputs={"target_operation": "run"}, config=cfg_custom_bf),
         extensions=ExtensionBindings(
-            opt_loss=ExtensionRef("examples.m4_custom_extensions:build_contact_loss"),
-            optimizer=ExtensionRef("examples.m4_custom_extensions:build_clipped_rmsprop"),
+            opt_loss=ExtensionRef("examples.custom_extensions:build_contact_loss"),
+            optimizer=ExtensionRef("examples.custom_extensions:build_clipped_rmsprop"),
         ),
         adapter=_LoadedParamsOnlyAdapter(precision_policy=pol_bf),
     )

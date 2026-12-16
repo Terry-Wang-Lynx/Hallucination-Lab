@@ -4366,7 +4366,7 @@ def test_v7_repair_backend_only_compat_and_balanced_jax_m1_end_to_end_vjp(tmp_pa
     from hallucination_lab.core.inputs import prepare_problem
     from hallucination_lab.core.optimizer import SGDOptimizer
     from hallucination_lab.core.schedule import constant_schedule
-    from examples.m4_custom_extensions import build_contact_loss
+    from examples.custom_extensions import build_contact_loss
 
     rc_bj_low = cfg_mod.RunConfig(
         implementation="balanced_jax",
@@ -4424,7 +4424,7 @@ def test_v7_repair_backend_only_compat_and_balanced_jax_m1_end_to_end_vjp(tmp_pa
             "--output", str(cli_bj_dir),
             "--implementation", "balanced_jax",
             "--set", "model.compute_backend=\"pr2_m1\"",
-            "--loss-impl", "examples.m4_custom_extensions:build_contact_loss",
+            "--loss-impl", "examples.custom_extensions:build_contact_loss",
         ],
         adapter=ad_bj,
         stdout=out_bj,
@@ -4442,7 +4442,7 @@ def test_v7_repair_backend_only_compat_and_balanced_jax_m1_end_to_end_vjp(tmp_pa
             "--config", str(toml_cli_bj),
             "--output", str(cli_leg_dir),
             "--set", "model.compute_backend=\"pr2_m1\"",
-            "--loss-impl", "examples.m4_custom_extensions:build_contact_loss",
+            "--loss-impl", "examples.custom_extensions:build_contact_loss",
         ],
         adapter=ad_nat_m1,
         stdout=out_leg,
@@ -4460,7 +4460,7 @@ def test_v7_repair_backend_only_compat_and_balanced_jax_m1_end_to_end_vjp(tmp_pa
             "--run-dir", str(parent_dir),
             "--snapshot-id", snap_id,
             "--output", str(cli_res_dir),
-            "--loss-impl", "examples.m4_custom_extensions:build_contact_loss",
+            "--loss-impl", "examples.custom_extensions:build_contact_loss",
         ],
         adapter=ad_bj,
         stdout=out_res,
@@ -4480,7 +4480,7 @@ def test_v7_p2_1_legacy_resume_provenance_requested_fields() -> None:
     )
     from hallucination_lab.core.inputs import prepare_problem
     import hallucination_lab.runtime as rt
-    from examples.m4_custom_extensions import build_contact_loss
+    from examples.custom_extensions import build_contact_loss
     from tests.unit.test_m4_reports_runtime_api_cli import _LoadedParamsOnlyAdapter, _make_base_config
 
     cfg_base = _make_base_config(steps=1)

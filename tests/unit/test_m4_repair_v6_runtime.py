@@ -386,7 +386,7 @@ def test_v6_astra2_extension_conflict_beats_read_and_config_api_and_cli(tmp_path
     assert Path(example_cfg).is_file()
 
     conflict_exts = ExtensionBindings(
-        opt_loss=ExtensionRef("examples.m4_custom_extensions:build_contact_loss"),
+        opt_loss=ExtensionRef("examples.custom_extensions:build_contact_loss"),
     )
 
     # 1. API check(run): missing config + conflicting opt_loss/loss_impl -> USAGE (not READ!)
@@ -521,7 +521,7 @@ def test_v6_astra2_extension_conflict_beats_read_and_config_api_and_cli(tmp_path
     # 7. Positive case: identical spec across inputs.loss_impl and extensions.opt_loss is NOT a conflict
     cfg = _make_base_config(steps=1)
     toml_path = _write_minimal_toml_config(tmp_path / "valid_same_ext.toml", cfg)
-    same_spec = "examples.m4_custom_extensions:build_contact_loss"
+    same_spec = "examples.custom_extensions:build_contact_loss"
     rec = api.check(
         Request(
             operation="check",
@@ -789,7 +789,7 @@ def test_v6_astra4_check_stop_and_public_paths_share_integrity_truth(tmp_path: P
 def test_v6_optimizer_host_tuple_list_keys_public_checkpoint_resume(tmp_path: Path) -> None:
     """Public custom optimizer checkpoint/resume MUST preserve tuple vs list, escaped keys, 0-D & bf16 arrays."""
     opt_ref = ExtensionRef("tests.unit.test_m4_repair_v6_runtime:build_strict_tuple_list_opt")
-    loss_ref = ExtensionRef("examples.m4_custom_extensions:build_contact_loss")
+    loss_ref = ExtensionRef("examples.custom_extensions:build_contact_loss")
     exts = ExtensionBindings(opt_loss=loss_ref, optimizer=opt_ref)
 
     cfg = _make_base_config(steps=3)
@@ -911,7 +911,7 @@ def test_v6_optimizer_host_rejects_bad_keys_and_unsupported_values_before_publis
         assert ei.value.diagnostic.code == exp_code, f"payload={bad_payload!r} got {ei.value.diagnostic}"
 
     # End-to-end public run + checkpoint with bad custom optimizer payloads -> fails BEFORE publishing any snapshot
-    loss_ref = ExtensionRef("examples.m4_custom_extensions:build_contact_loss")
+    loss_ref = ExtensionRef("examples.custom_extensions:build_contact_loss")
     opt_ref = ExtensionRef("tests.unit.test_m4_repair_v6_runtime:build_bad_host_opt")
 
     for mode, exp_code in [
@@ -1037,7 +1037,7 @@ def test_v6_bf16_init_vars_npz_exhaustive_and_end_to_end_run_resume(tmp_path: Pa
             "--config",
             str(toml_cfg),
             "--loss-impl",
-            "examples.m4_custom_extensions:build_contact_loss",
+            "examples.custom_extensions:build_contact_loss",
         ],
         adapter=_LoadedParamsOnlyAdapter(precision_policy=bf_policy),
     )
@@ -1127,7 +1127,7 @@ def test_v6_bf16_raw_void_and_invalid_npz_rejected_at_config_stage_api_and_cli(t
             "--config",
             str(toml_cfg),
             "--loss-impl",
-            "examples.m4_custom_extensions:build_contact_loss",
+            "examples.custom_extensions:build_contact_loss",
         ],
         adapter=_LoadedParamsOnlyAdapter(),
     )
