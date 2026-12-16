@@ -1,16 +1,41 @@
-# Hallucination Lab · Complete Configuration Parameter Reference (`version = 1`)
+# Configuration Parameter Reference (`version = 1`)
 
-This reference is generated directly from the single authoritative schema
-`hallucination_lab.config.CONFIG_SCHEMA` (220 registered v1 parameters). All
-business configuration files use UTF-8 TOML (`version = 1`) or equivalent typed
-Python mappings. Precedence is strictly: explicit `overrides` (`--set KEY=TOML_VAL`)
-> base source > v1 defaults (zero implicit environment overrides). Relative paths
-inside a TOML file resolve relative to the TOML file's parent directory; relative
-paths in direct mappings or overrides resolve relative to invocation `cwd` (or
-`inputs["base_dir"]`).
+[Back to README](../README.md) · [Getting Started](getting-started.md) · [API & CLI](api-and-cli.md) · [Batch Runtime](batch-runtime.md)
 
-See [M4-config-and-cli.md](M4-config-and-cli.md) for operation contracts, error
-precedence, extension identity verification, and snapshot persistence semantics.
+This reference covers the 225 entries in `hallucination_lab.config.CONFIG_SCHEMA` for `version = 1`. Use a UTF-8 TOML file or a Python dictionary.
+
+Sections: [`eval`](#eval-9-parameters) (9) · [`loss`](#loss-5-parameters) (5) · [`model`](#model-11-parameters) (11) · [`optimizer`](#optimizer-21-parameters) (21) · [`precision`](#precision-11-parameters) (11) · [`problem`](#problem-61-parameters) (61) · [`run`](#run-5-parameters) (5) · [`schedule`](#schedule-101-parameters) (101) · [`version`](#version-1-parameter) (1)
+
+## Schema keys vs. config paths
+
+Several schema entries describe grouped variants or nested shapes rather than literal `--set` keys:
+
+- `optimizer.<id>.params.*` → write under `[optimizer.params]`: built-in defaults live under `optimizer.hallucination_lab.adam.params.*` and `optimizer.hallucination_lab.sgd.params.*`. Select the optimizer with `optimizer.id`, then set parameters under `[optimizer.params]` or `--set optimizer.params.<key>=...`.
+- `schedule.constant.*` and presets (`schedule.colabdesign_3stage.*`, `schedule.bindcraft2_3stage.*`, `schedule.switchcraft_4stage.*`) → write under `[schedule]`: choose the schedule with `schedule.kind` and place fields directly under `[schedule]` or `schedule.<key>` (for example `schedule.total_steps = 40` or `--set 'schedule.recycle_count=2'`), not `schedule.constant.total_steps`.
+- `schedule.curve.*` → `ParamCurve` value shape: not a `[schedule.curve]` section. Write `{ curve = "linear", start = 1.0, end = 0.01 }` (or a sub-table) in any phase field that accepts a curve (`temperature`, `alpha`, `soft_weight`, `hard_weight`, `learning_rate`, `step_scale`, `recycle_count`).
+- `[]` → TOML array-of-tables elements: paths such as `problem.states[].chains[]` or `schedule.phases[]` refer to fields inside `[[problem.states]]`, `[[problem.states.chains]]`, or `[[schedule.phases]]`. CLI `--set` does not accept `[]` subscripts; edit elements in TOML or replace the full list.
+
+```toml
+[optimizer]
+id = "hallucination_lab.adam"
+[optimizer.params]        # schema: optimizer.hallucination_lab.adam.params.*
+learning_rate = 0.05      # CLI: --set 'optimizer.params.learning_rate=0.05'
+
+[schedule]
+kind = "constant"
+total_steps = 20          # schema: schedule.constant.total_steps
+recycle_count = 0         # CLI: --set 'schedule.recycle_count=0'
+```
+
+## Resolution rules
+
+- Precedence: explicit overrides (`--set KEY=TOML_VAL` or `Request.overrides`) > base config file > schema defaults. Environment variables do not implicitly override config parameters.
+- Relative paths: paths in a TOML file resolve relative to that file's parent directory. Inline mappings and single-task overrides resolve relative to `cwd` (or `inputs["base_dir"]`). In `batch` queues, request-level overrides resolve against each task's `base_dir` (see [batch-runtime.md](batch-runtime.md)).
+- Resolved defaults vs. raw schema defaults:
+  - When `precision.tier`, `model.implementation`, and `model.cuda_grad_precision` are all omitted, runs default to `precision.tier = "balanced"` (`balanced_cuda`, FP16/BF16 non-differentiable recycle prefix, TF32 differentiable final recycle, `model.execution_mode = "auto"`, `model.compute_backend = "pr2_m2"`).
+  - With those three selectors omitted, resolution keeps the legacy `native` tier only when the config explicitly sets `model.compute_backend` (`native`, `pr2_m1`, or `pr2_m2`), sets `precision.model_compute_dtype` to a value other than `bfloat16`, or sets `precision.model_weights_storage_dtype` to `float64`.
+  - The raw schema default for `recycle_grad_mode` in `schedule.*` is `'full'`. When `model.implementation` resolves to CUDA (`balanced_cuda` or `fast`) and `recycle_grad_mode` is omitted, resolution sets it to `'last_only'` across `phased` (`phases[]` and `terminal_spec`), `constant`, and preset schedules; non-CUDA implementations keep `'full'`.
+- Immutability: parameters with `Immut. Override = yes` (such as `version`, `model.backend`, `problem.aa_alphabet`, and extension identity fields) cannot be changed by overrides.
 
 ## `eval` (9 parameters)
 
@@ -36,11 +61,15 @@ precedence, extension identity verification, and snapshot persistence semantics.
 | `loss.params` | `table` | no | no | `mappingproxy({})` | — | no | finite JSON-serializable parameter mapping | Explicit Loss parameters verified against LossMetadata.params. |
 | `loss.version` | `str` | yes | no | *(none)* | — | yes | non-empty string | Explicit optimization Loss implementation version. |
 
-## `model` (7 parameters)
+## `model` (11 parameters)
 
 | Parameter | Type | Req | Nullable | Default | Unit | Immut. Override | Constraints | Description |
 |---|---|---|---|---|---|---|---|---|
-| `model.backend` | `str` | no | no | `'af3'` | — | yes | == 'af3' | Model backend identifier (PR1 supports unmodified AF3 Trunk+Distogram only). |
+| `model.backend` | `str` | no | no | `'af3'` | — | yes | == 'af3' | Model backend. This engine uses the AF3 trunk and distogram head. |
+| `model.compute_backend` | `str` | no | no | `'pr2_m2'` | — | no | one of {'native', 'pr2_m1', 'pr2_m2'} | Advanced execution backend. native uses the reference path. pr2_m1 compiles feature preparation and postprocessing and caches static inputs. pr2_m2 also saves memory by recomputing MSA and template intermediates. Leave unset to derive the backend from the execution plan. |
+| `model.cuda_grad_precision` | `str` | no | yes | `None` | — | no | one of {'bf16', 'tf32', 'fp32'} or null (CUDA implementations only) | Set both forward and backward precision on the differentiable final CUDA pass. Defaults to tf32 for balanced_cuda and bf16 for fast. Omit this option for native or balanced_jax. |
+| `model.execution_mode` | `str` | no | no | `'auto'` | — | no | one of {'auto', 'speed', 'memory'} | For accelerated runs, auto uses a joint backward pass for up to two states and two_pass for three or more. Speed mode favors a joint pass. Memory mode uses two_pass for multiple states. Native records the setting without changing computation. |
+| `model.implementation` | `str` | no | no | `'balanced_cuda'` | — | no | one of {'native', 'balanced_jax', 'balanced_cuda', 'fast'} | Choose the model implementation independently of execution_mode. By default the balanced tier uses balanced_cuda, with FP16/BF16 for prefix passes and TF32 on the final pass. Other options are native (AF3 reference), balanced_jax (JAX/XLA) and fast (FP8 prefix, BF16 final pass). |
 | `model.model_name` | `str` | no | yes | `None` | — | yes | non-empty string or null | Optional AF3 model name when weights_path is a directory. |
 | `model.msa_sampling` | `str` | no | no | `'af3'` | — | no | one of {'af3', 'fixed'} | Background MSA row selection strategy: official per-recycle AF3 sampling ('af3') or deterministic fixed per-state selection ('fixed'). |
 | `model.num_msa` | `int` | no | no | `1024` | `sequences` | no | int >= 1 | AF3 Evoformer MSA sampling budget (must satisfy msa_bucket >= num_msa). |
@@ -74,7 +103,7 @@ precedence, extension identity verification, and snapshot persistence semantics.
 | `optimizer.state_version` | `int` | no | yes | `None` | — | yes | int >= 1 or null | Optional declared Optimizer state_version verified against OptimizerMetadata. |
 | `optimizer.version` | `str` | no | no | `'1.0.0'` | — | yes | non-empty string | Explicit Optimizer implementation version. |
 
-## `precision` (10 parameters)
+## `precision` (11 parameters)
 
 | Parameter | Type | Req | Nullable | Default | Unit | Immut. Override | Constraints | Description |
 |---|---|---|---|---|---|---|---|---|
@@ -87,6 +116,7 @@ precedence, extension identity verification, and snapshot persistence semantics.
 | `precision.model_weights_storage_dtype` | `str` | no | no | `'native_mixed_bf16_fp32'` | — | no | one of {'native_mixed_bf16_fp32', 'float32', 'float64'} | On-device AF3 parameter storage dtype. |
 | `precision.output_dtype` | `str` | no | no | `'float32'` | — | no | one of {'float32', 'float64', 'bfloat16'} | Distogram and auxiliary output floating-point dtype. |
 | `precision.param_dtype` | `str` | no | no | `'float32'` | — | no | one of {'float32', 'float64', 'bfloat16'} | DesignVars and gradient storage floating-point dtype. |
+| `precision.tier` | `str` | no | no | `'balanced'` | — | no | one of {'native', 'balanced', 'fast'} | Select balanced (default), native or fast. Balanced uses balanced_cuda by default and stores design variables, losses and optimizer state in FP32. Native keeps the AF3 reference path. Fast uses an FP8 prefix and defaults to BF16 for the final pass. |
 | `precision.use_glu_kernel` | `bool` | no | no | `True` | — | no | bool | Enable AF3 Evoformer.Config exposed fused GLU kernel switches (pairformer/msa_stack/template; does not alter official atom_cross_att_encoder transition_block fixed use_glu_kernel=True with tokamax default dispatch, independent of model_compute_dtype). |
 
 ## `problem` (61 parameters)
@@ -111,12 +141,12 @@ precedence, extension identity verification, and snapshot persistence semantics.
 | `problem.states[].chains[].description` | `str` | no | yes | `None` | — | no | non-empty string or null | Optional human-readable ligand description. |
 | `problem.states[].chains[].fixed_residues` | `table` | no | yes | `None` | — | no | mapping 0-based residue index -> standard 20-AA letter, or null | Explicit fixed residue identities for partially designed chains. |
 | `problem.states[].chains[].homolog_site_mask` | `list[bool]` | no | yes | `None` | — | no | list[bool] of chain length, or null | Per-residue boolean mask controlling homolog MSA site coverage independently of editability. |
-| `problem.states[].chains[].kind` | `str` | yes | no | *(none)* | — | no | one of {'protein', 'ligand'} | Chain molecular kind (PR1 supports protein and given ligand only). |
+| `problem.states[].chains[].kind` | `str` | yes | no | *(none)* | — | no | one of {'protein', 'ligand'} | Specify a protein chain or a supplied ligand. |
 | `problem.states[].chains[].length` | `int` | no | yes | `None` | `residues` | no | int >= 1 or null (must match len(sequence) if both provided) | Protein chain length in residues. |
 | `problem.states[].chains[].ligand_kind` | `str` | yes | no | *(none)* | — | no | one of {'ccd', 'smiles', 'user_ccd'} (required for ligand chains) | Ligand definition kind. |
 | `problem.states[].chains[].paired_msa` | `str` | no | no | `''` | — | no | A3M text (mutually exclusive with paired_msa_path) | Inline paired MSA in A3M format. |
 | `problem.states[].chains[].paired_msa_path` | `path` | no | yes | `None` | — | no | readable path or null (mutually exclusive with paired_msa) | Path to paired MSA A3M file. *(path)* |
-| `problem.states[].chains[].ptms` | `list` | no | no | `()` | — | no | must be empty list in PR1 (PTMs/modifications unsupported) | Post-translational modifications (rejected if non-empty in PR1). |
+| `problem.states[].chains[].ptms` | `list` | no | no | `()` | — | no | must be an empty list | Post-translational modifications are unsupported. |
 | `problem.states[].chains[].sequence` | `str` | no | yes | `None` | — | no | standard 20-AA string or null (protein requires sequence or length) | Protein chain sequence (standard 20 amino acids). |
 | `problem.states[].chains[].smiles` | `str` | no | yes | `None` | — | no | non-empty SMILES string for ligand_kind='smiles'; null for ccd | SMILES definition for a ligand chain. |
 | `problem.states[].chains[].templates` | `list[table]` | no | no | `()` | — | no | list of TemplateInputSpec tables | Custom structural templates for this protein chain. |
@@ -247,7 +277,7 @@ precedence, extension identity verification, and snapshot persistence semantics.
 | `schedule.phases[].profile_grad` | `bool` | no | no | `True` | — | no | bool | Allow gradient flow through MSA profile channel. |
 | `schedule.phases[].profile_source` | `str` | no | no | `'pseudo'` | — | no | one of {'pseudo', 'soft', 'pssm', 'hard_ste', 'hard_stop'} | Sequence tensor source injected into MSA profile channel. |
 | `schedule.phases[].recycle_count` | `int\|curve` | no | no | `0` | `recycles` | no | int >= 0 or ParamCurve table with values >= 0 | Number of AF3 recycles in this phase. |
-| `schedule.phases[].recycle_grad_mode` | `str` | no | no | `'full'` | — | no | one of {'full', 'last_only'} | Differentiation strategy across AF3 recycles. |
+| `schedule.phases[].recycle_grad_mode` | `str` | no | no | `'full'` | — | no | one of {'full', 'last_only'} | Differentiation strategy across AF3 recycles (CUDA implementations resolve omitted default to 'last_only'; non-CUDA keeps 'full'). |
 | `schedule.phases[].soft_weight` | `float\|curve` | no | no | `1.0` | — | no | finite float in [0, 1] or ParamCurve table | Soft sequence interpolation weight. |
 | `schedule.phases[].ste_backend` | `str` | no | no | `'softmax'` | — | no | one of {'softmax', 'identity', 'none'} | Straight-through estimator gradient backend for hard mode. |
 | `schedule.phases[].step_scale` | `float\|curve` | no | no | `1.0` | — | no | finite float >= 0 or ParamCurve table | Multiplicative learning-rate step scale. |
@@ -271,7 +301,7 @@ precedence, extension identity verification, and snapshot persistence semantics.
 | `schedule.terminal_rule` | `str` | no | no | `'last_phase_end'` | — | no | one of {'last_phase_end', 'explicit'} | Closed-interval [0, N] terminal state rule for phased schedules. |
 | `schedule.terminal_spec` | `table` | no | yes | `None` | — | no | SchedulePhaseSpec table (required if terminal_rule='explicit' or phases empty) | Explicit terminal state specification at step k=N. |
 
-## `version` (1 parameters)
+## `version` (1 parameter)
 
 | Parameter | Type | Req | Nullable | Default | Unit | Immut. Override | Constraints | Description |
 |---|---|---|---|---|---|---|---|---|

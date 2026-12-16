@@ -1,8 +1,8 @@
-"""Standalone stdlib timing and M6 performance-baseline summary/comparison tool.
+"""Standalone stdlib timing and benchmark metrics JSON summary/comparison tool.
 
-Pure Python standard library (zero AF3, JAX, or model imports). Recomputes M6
-baseline metrics from sanitized numeric JSON, compares same-schema datasets,
-and provides lightweight generic process and stage timing helpers.
+Pure Python standard library (zero AF3, JAX, or model imports). Summarizes
+benchmark metrics JSON files, compares same-schema datasets, and provides
+lightweight generic process and stage timing helpers.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ import sys
 import time
 from typing import Any
 
-DEFAULT_METRICS = Path(__file__).with_name("m6_baseline_metrics.json")
 _GB = 1_000_000_000.0
 _MIB = 1024.0
 
@@ -380,11 +379,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         cmd_args = []
 
     parser = argparse.ArgumentParser(
-        description="Stdlib M6 baseline summary, comparison, and generic command timer."
+        description="Stdlib timing and benchmark metrics JSON summary/comparison tool."
     )
-    parser.add_argument("metrics", nargs="?", type=Path, default=DEFAULT_METRICS)
-    parser.add_argument("--compare", type=Path)
-    parser.add_argument("--time-cmd", action="store_true")
+    parser.add_argument(
+        "metrics",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Path to a benchmark metrics JSON file.",
+    )
+    parser.add_argument(
+        "--compare",
+        type=Path,
+        help="Candidate metrics JSON file to compare against metrics.",
+    )
+    parser.add_argument(
+        "--time-cmd",
+        action="store_true",
+        help="Time a command passed after `--`.",
+    )
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(raw)
@@ -407,6 +420,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"rss={rss} ok={res['all_zero_exit']}"
             )
         return 0 if res["all_zero_exit"] else 1
+
+    if args.metrics is None:
+        if args.compare is not None:
+            parser.error("Provide a baseline metrics JSON file when using --compare.")
+        parser.print_help()
+        return 0
 
     base = json.loads(args.metrics.read_text(encoding="utf-8"))
     if args.compare is not None:

@@ -1,14 +1,9 @@
-# M5 Case 2: VHH + Small Target (RCSB PDB 6I2G Biological Assembly 1: NbALFA VHH chain A + ALFA-tag chain B)
-# Citation: Gotzke et al., Nat Commun (2019), DOI 10.1038/s41467-019-12301-7, revision 2024-01-24
-# Chain A: complete NbALFA VHH (entity 1, 124 standard aa). Reuses an arbitrary 4-position local editable slice
-#   (1-based A101-A104, 0-based [100, 101, 102, 103], WT "HVLE") strictly as a software test; remaining 120/124
-#   residues of chain A are fixed. No functional/binding site targeting is intended.
-# Chain B: fixed linear unmodified ALFA-tag (entity 2, 15 positions). In 6I2G.cif, positions 1 and 15 are
-#   chemically modified terminal prolines N7P (1-acetyl-L-proline) and LPD (L-prolinamide); per PR1's
-#   standard-20-AA-only contract (matching _entity_poly.pdbx_seq_one_letter_code_can "PSRLEEELRRRLTEP"), both
-#   are represented as unmodified standard parent Pro (P). This does NOT claim to reproduce the chemical modifications.
-# Non-polymers (SO4, HOH) are excluded.
-# Supply official AF3 weights at runtime via: --set 'model.weights_path="/path/to/af3.bin"'
+# Workflow Probe Example 2: NbALFA VHH + ALFA-tag Local Edit (RCSB PDB 6I2G)
+# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature antibody protocol).
+# Reference: Nat Commun (2019), DOI 10.1038/s41467-019-12301-7, revision 2024-01-24.
+# Chain A (124 aa) edits a 4-residue slice (0-based 100..103, WT HVLE); remaining 120 residues are fixed.
+# Chain B (15 aa, PSRLEEELRRRLTEP) represents terminal modified prolines (N7P/LPD) as unmodified Pro (P).
+# Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
 [run]

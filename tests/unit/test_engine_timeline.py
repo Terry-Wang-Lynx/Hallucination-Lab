@@ -2829,28 +2829,148 @@ def test_hard_eval_cache_adapter_provenance_num_msa_and_policy_noncollision() ->
     assert ev_f32.cache_hit is False
     assert abs(ev_f32.eval_score - ev_64.eval_score) > 1e-3
 
-    # 3) AF3-like loaded_params provenance keys MUST distinguish num_msa, policy, remat, weights
-    def _af3_stub(*, num_msa: int, pol: PrecisionPolicy, remat_pf: bool = True, remat_rec: bool = True, wdig: str = "w1"):
+    # 3) AF3-like loaded_params provenance keys MUST distinguish num_msa, policy, remat, weights, compute_backend
+    def _af3_stub(
+        *,
+        num_msa: int,
+        pol: PrecisionPolicy,
+        remat_pf: bool = True,
+        remat_rec: bool = True,
+        wdig: str = "w1",
+        compute_backend: str | None = None,
+        remat_msa_stack: bool | None = None,
+        remat_template: bool | None = None,
+    ):
         loaded = SimpleNamespace(
             model_digest="af3_trunk_v1",
             weights_digest=wdig,
             precision_policy=pol,
         )
-        return SimpleNamespace(
+        attrs = dict(
             loaded_params=loaded,
             precision_policy=pol,
             num_msa=num_msa,
             remat_pairformer=remat_pf,
             remat_recycle=remat_rec,
         )
+        if compute_backend is not None:
+            attrs["compute_backend"] = compute_backend
+        if remat_msa_stack is not None:
+            attrs["remat_msa_stack"] = remat_msa_stack
+        if remat_template is not None:
+            attrs["remat_template"] = remat_template
+        return SimpleNamespace(**attrs)
 
     k_base = sha256_canonical_json(_adapter_provenance_key(_af3_stub(num_msa=1024, pol=policy_native)))
+    k_nat_explicit = sha256_canonical_json(
+        _adapter_provenance_key(
+            _af3_stub(
+                num_msa=1024,
+                pol=policy_native,
+                compute_backend="native",
+                remat_msa_stack=False,
+                remat_template=False,
+            )
+        )
+    )
+    # Legacy adapters lacking compute_backend/remat_msa_stack/remat_template preserve native default key
+    assert k_base == k_nat_explicit
     k_msa64 = sha256_canonical_json(_adapter_provenance_key(_af3_stub(num_msa=64, pol=policy_native)))
     k_fp32 = sha256_canonical_json(_adapter_provenance_key(_af3_stub(num_msa=1024, pol=policy_f32)))
     k_rpf = sha256_canonical_json(_adapter_provenance_key(_af3_stub(num_msa=1024, pol=policy_native, remat_pf=False)))
     k_rrec = sha256_canonical_json(_adapter_provenance_key(_af3_stub(num_msa=1024, pol=policy_native, remat_rec=False)))
     k_w2 = sha256_canonical_json(_adapter_provenance_key(_af3_stub(num_msa=1024, pol=policy_native, wdig="w2")))
-    assert len({k_base, k_msa64, k_fp32, k_rpf, k_rrec, k_w2}) == 6
+    k_m1 = sha256_canonical_json(
+        _adapter_provenance_key(
+            _af3_stub(num_msa=1024, pol=policy_native, compute_backend="pr2_m1", remat_msa_stack=False, remat_template=False)
+        )
+    )
+    k_m2_both = sha256_canonical_json(
+        _adapter_provenance_key(
+            _af3_stub(num_msa=1024, pol=policy_native, compute_backend="pr2_m2", remat_msa_stack=True, remat_template=True)
+        )
+    )
+    k_m2_msa = sha256_canonical_json(
+        _adapter_provenance_key(
+            _af3_stub(num_msa=1024, pol=policy_native, compute_backend="pr2_m2", remat_msa_stack=True, remat_template=False)
+        )
+    )
+    k_m2_tpl = sha256_canonical_json(
+        _adapter_provenance_key(
+            _af3_stub(num_msa=1024, pol=policy_native, compute_backend="pr2_m2", remat_msa_stack=False, remat_template=True)
+        )
+    )
+    k_m2_none = sha256_canonical_json(
+        _adapter_provenance_key(
+            _af3_stub(num_msa=1024, pol=policy_native, compute_backend="pr2_m2", remat_msa_stack=False, remat_template=False)
+        )
+    )
+    assert len({k_base, k_msa64, k_fp32, k_rpf, k_rrec, k_w2, k_m1, k_m2_both, k_m2_msa, k_m2_tpl, k_m2_none}) == 11
+
+    # 4) Shared HardEvalDedupCache MUST NOT cross-hit across compute_backend / remat_msa_stack / remat_template
+    class _TaggedToyAdapter(_ToyDistogramAdapter):
+        def __init__(self, pol: PrecisionPolicy, bias: float, *, compute_backend: str, remat_msa_stack: bool, remat_template: bool):
+            super().__init__(precision_policy=pol, num_msa=64, score_bias=bias)
+            self.compute_backend = compute_backend
+            self.remat_msa_stack = remat_msa_stack
+            self.remat_template = remat_template
+
+    shared_cb_cache = HardEvalDedupCache()
+    ev_nat = evaluate_hard_candidate(
+        prepared=prepared,
+        candidate=cand,
+        eval_protocol=proto_f64,
+        eval_loss_fn=eval_loss,
+        binder=MultistateBinder(),
+        feature_strategy=_ToyFeatureStrategy(),
+        adapter=_TaggedToyAdapter(policy_f64, 0.0, compute_backend="native", remat_msa_stack=False, remat_template=False),
+        commit_seq=10,
+        source_step=10,
+        eval_seed=42,
+        hard_eval_cache=shared_cb_cache,
+    )
+    assert ev_nat.cache_hit is False
+    for idx, (cb_name, rmsa, rtpl, bias_val) in enumerate(
+        [
+            ("pr2_m1", False, False, 0.25),
+            ("pr2_m2", True, True, 0.50),
+            ("pr2_m2", True, False, 0.75),
+            ("pr2_m2", False, True, 1.00),
+        ],
+        start=11,
+    ):
+        ad_x = _TaggedToyAdapter(policy_f64, bias_val, compute_backend=cb_name, remat_msa_stack=rmsa, remat_template=rtpl)
+        ev_x = evaluate_hard_candidate(
+            prepared=prepared,
+            candidate=cand,
+            eval_protocol=proto_f64,
+            eval_loss_fn=eval_loss,
+            binder=MultistateBinder(),
+            feature_strategy=_ToyFeatureStrategy(),
+            adapter=ad_x,
+            commit_seq=idx,
+            source_step=idx,
+            eval_seed=42,
+            hard_eval_cache=shared_cb_cache,
+        )
+        assert ev_x.cache_hit is False
+        assert abs(ev_x.eval_score - ev_nat.eval_score) > 1e-3
+        # Same backend + remat tuple MUST hit the cache on repeat
+        ev_x2 = evaluate_hard_candidate(
+            prepared=prepared,
+            candidate=cand,
+            eval_protocol=proto_f64,
+            eval_loss_fn=eval_loss,
+            binder=MultistateBinder(),
+            feature_strategy=_ToyFeatureStrategy(),
+            adapter=ad_x,
+            commit_seq=idx + 100,
+            source_step=idx + 100,
+            eval_seed=42,
+            hard_eval_cache=shared_cb_cache,
+        )
+        assert ev_x2.cache_hit is True
+        assert ev_x2.eval_score == ev_x.eval_score
 def test_zero_step_terminal_commit_keeps_completed_when_stop_hook_fires() -> None:
     """N=0 terminal commit MUST stay COMPLETED even if poll_control returns 'stop' (consistent with N>0)."""
     policy = PrecisionPolicy.fp64_unit()

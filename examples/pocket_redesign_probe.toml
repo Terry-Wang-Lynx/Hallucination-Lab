@@ -1,12 +1,10 @@
-# M5 Case 3: Small-Molecule Pocket Redesign (RCSB PDB 8UQF hcy129_mpnn5 chain A + given ligand CFF)
-# Citation: Nat Commun (2026), DOI 10.1038/s41467-026-70953-8, revision 2026-07-08
-# Biological Assembly 1 protein chain A (hcy129_mpnn5, 135 standard aa). Original ligand HCY (cortisol,
-#   label_asym_id C) and waters (HOH) are NOT retained.
-# Given ligand: CCD CFF (caffeine, C8H10N4O2, 14 heavy atoms in AF3 CCD) on fixed ligand chain C.
-# Local editable pocket: all 18 chain A residues with heavy-atom minimum distance <= 4.5 A to original
-#   Assembly 1 HCY (label_asym_id C) in 8UQF.cif (0-based 19,20,23,55,58,59,62,67,69,93,95,104,106,108,
-#   110,124,126,128; WT "WYMFMIALVAMFVDYLSI"); remaining 117/135 residues of chain A and ligand CFF are fixed.
-# Supply official AF3 weights at runtime via: --set 'model.weights_path="/path/to/af3.bin"'
+# Workflow Probe Example 3: Protein Pocket + Given Caffeine Ligand (RCSB PDB 8UQF + CCD CFF)
+# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature pocket protocol).
+# Reference: Nat Commun (2026), DOI 10.1038/s41467-026-70953-8, revision 2026-07-08.
+# Chain A (hcy129_mpnn5, 135 aa) edits 18 original pocket positions (0-based 19,20,23,55,58,59,62,67,69,
+#   93,95,104,106,108,110,124,126,128; WT WYMFMIALVAMFVDYLSI); remaining 117 residues and ligand CFF are fixed.
+# Original cortisol (HCY) and waters are omitted; fixed ligand chain C uses CCD CFF (caffeine, 14 heavy atoms).
+# Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
 [run]

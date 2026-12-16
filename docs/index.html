@@ -3,71 +3,109 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hallucination Lab · Documentation</title>
+  <title>Hallucination Lab — Documentation</title>
+  <meta name="description" content="Hallucination-based protein design with AlphaFold 3">
   <link rel="stylesheet" href="site.css">
-  <link rel="alternate" hreflang="en" href="index.html">
-  <link rel="alternate" hreflang="zh-CN" href="index.zh-CN.html">
-  <link rel="alternate" hreflang="x-default" href="index.html">
+  <link rel="canonical" href="https://terry-wang-lynx.github.io/Hallucination-Lab/">
+  <link rel="alternate" hreflang="en" href="https://terry-wang-lynx.github.io/Hallucination-Lab/">
+  <link rel="alternate" hreflang="zh-CN" href="https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html">
+  <link rel="alternate" hreflang="x-default" href="https://terry-wang-lynx.github.io/Hallucination-Lab/">
 </head>
 <body>
-  <main>
-    <nav aria-label="Language">
-      <a href="index.html" lang="en" hreflang="en" aria-current="page">English</a>
-      <span aria-hidden="true">|</span>
-      <a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a>
+  <a class="skip-link" href="#content">Skip to content</a>
+
+  <div class="page">
+    <nav class="topbar" aria-label="Site navigation">
+      <div class="lang-switch">
+        <a href="index.html" lang="en" hreflang="en" aria-current="page">English</a>
+        <span class="sep" aria-hidden="true">/</span>
+        <a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a>
+      </div>
+      <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab">GitHub</a>
     </nav>
 
-    <header>
-      <p class="meta">Hallucination Lab · <code>0.1.0.dev0</code> · PR1 Reference Engine</p>
-      <h1>Hallucination Lab</h1>
-      <p>Documentation entry for the PR1 AlphaFold 3 Distogram Hallucination core reference engine (<code>hallucination-lab</code>).</p>
-    </header>
+    <main id="content">
+      <header class="hero">
+        <h1>Hallucination Lab</h1>
+        <p class="lead">Hallucination-based protein design with AlphaFold 3</p>
+        <p class="entry-links">
+          <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md">Install and quick start<span class="arrow" aria-hidden="true"> →</span></a>
+          <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/README.md">Runnable examples<span class="arrow" aria-hidden="true"> →</span></a>
+        </p>
+      </header>
 
-    <section aria-labelledby="scope">
-      <h2 id="scope">Scope and Boundaries</h2>
-      <p>Targets unmodified official AlphaFold 3 (commit <code>b2f3d45fbfcacc5183bd5345d15df93571b8437f</code>) Trunk and Distogram paths only, with zero <code>DiffusionHead</code> and zero <code>ConfidenceHead</code> invocations.</p>
-      <div class="notice">
-        <p><strong>External prerequisites and limits:</strong> Official AlphaFold 3 and legally obtained <code>af3.bin</code> weights are separate external prerequisites and are not bundled. Distogram outputs are reflection-invariant distance distributions and do not prove 3D chirality, binding affinity, or experimental biological function.</p>
+      <figure class="overview-figure">
+        <img src="assets/overview.svg" width="1500" height="568" alt="Hallucination Lab optimizes protein sequences using AlphaFold 3 distograms.">
+        <img src="assets/capabilities.png" width="3600" height="1425" alt="Reference structures illustrate binder design, antibodies, pocket redesign, and multi-chain and multi-state design. Dashed frames indicate planned features.">
+      </figure>
+
+      <div class="toc">
+        <section class="toc-group" aria-labelledby="getting-started">
+          <h2 id="getting-started">Getting started</h2>
+          <ul class="toc-list">
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md">Install and quick start</a>
+              <p class="toc-desc">Check your environment, install the package and inspect the output of a first run.</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/cuda/README.md">Building the CUDA backend</a>
+              <p class="toc-desc">Build the CUDA libraries and check that the runtime can find them.</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/README.md">Examples</a>
+              <p class="toc-desc">Explore the Python API on a CPU or compare three example configurations.</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/README.md">Project overview</a>
+              <p class="toc-desc">Installation, examples and output files.</p>
+            </li>
+          </ul>
+        </section>
+
+        <section class="toc-group" aria-labelledby="method">
+          <h2 id="method">Understanding the method</h2>
+          <ul class="toc-list">
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/core-math.md">Core math and architecture</a>
+              <p class="toc-desc">Sequence representation, the AlphaFold 3 distogram and gradient updates.</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/parameter-reference.md">Parameter reference</a>
+              <p class="toc-desc">Look up a setting, its default value and which overrides take precedence.</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/known-limitations.md">Troubleshooting</a>
+              <p class="toc-desc">Find out why a run used JAX, ran out of GPU memory or failed to resume.</p>
+            </li>
+          </ul>
+        </section>
+
+        <section class="toc-group" aria-labelledby="development">
+          <h2 id="development">Development and extension</h2>
+          <ul class="toc-list">
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/api-and-cli.md">API and CLI</a>
+              <p class="toc-desc">Match Python calls to CLI commands and learn how to read JSON responses.</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/batch-runtime.md">Batch runtime</a>
+              <p class="toc-desc">Run independent tasks on one GPU and resume an interrupted queue.</p>
+            </li>
+            <li class="toc-item">
+              <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/contributing.md">Contributing and testing</a>
+              <p class="toc-desc">Find the relevant module and run the tests for your change.</p>
+            </li>
+          </ul>
+        </section>
       </div>
-    </section>
+    </main>
 
-    <section aria-labelledby="docs">
-      <h2 id="docs">Current Source Usage and Limitations</h2>
-      <ul>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/README.md">README (Overview)</a> · <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md">Getting Started (Installation, Quick Start, API, Testing)</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/known-limitations.md">Known Limitations and PR1 Scope Boundaries</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/core-math.md">Core Mathematical Specification</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/parameter-reference.md">Parameter Reference</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/M4-config-and-cli.md">Configuration, Python API, and CLI Contract</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/performance-baseline.md">Performance Baseline</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/README.md">Minimal Probe and Extension Examples</a></li>
-      </ul>
-    </section>
-
-    <section aria-labelledby="history">
-      <h2 id="history">Historical Documentation (Pinned Archive)</h2>
-      <p>The legacy <code>0.3.0rc4</code> multi-page site (<code>install.html</code>, <code>guide.html</code>, <code>api.html</code>, <code>numerics.html</code>, <code>migration.html</code>, <code>provenance.html</code>, <code>contributing.html</code>) is archived at pinned commit <code>c9a92537a3132085cc67f3e39b841c33256b9b0e</code>:</p>
-      <ul>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/tree/c9a92537a3132085cc67f3e39b841c33256b9b0e/docs">Historical HTML docs directory (<code>0.3.0rc4</code>)</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/c9a92537a3132085cc67f3e39b841c33256b9b0e/README.md">Historical English README (<code>0.3.0rc4</code>)</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/c9a92537a3132085cc67f3e39b841c33256b9b0e/README.zh-CN.md">Historical Chinese README (<code>0.3.0rc4</code>)</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/tree/c9a92537a3132085cc67f3e39b841c33256b9b0e">Historical repository tree (<code>c9a92537</code>)</a></li>
-      </ul>
-    </section>
-
-    <section aria-labelledby="repo">
-      <h2 id="repo">Repository, License, and Attribution</h2>
-      <ul>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab">GitHub Repository</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/LICENSE">LICENSE (Apache-2.0)</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/NOTICE">NOTICE (Attribution and Historical Notices)</a></li>
-        <li><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/CITATION.cff">CITATION.cff</a></li>
-      </ul>
-    </section>
-
-    <footer>
-      <p>Independent research software licensed under Apache-2.0. Not affiliated with Google DeepMind. External runtimes, model parameters, and outputs remain subject to their own terms.</p>
+    <footer class="site-footer">
+      <p>
+        <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab">GitHub</a><span class="sep" aria-hidden="true">·</span><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/CITATION.cff">Citation</a><span class="sep" aria-hidden="true">·</span><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/LICENSE">License (Apache-2.0)</a><span class="sep" aria-hidden="true">·</span><a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/NOTICE">Notices</a>
+      </p>
+      <p><a href="index.zh-CN.html" lang="zh-CN" hreflang="zh-CN">简体中文</a></p>
     </footer>
-  </main>
+  </div>
 </body>
 </html>

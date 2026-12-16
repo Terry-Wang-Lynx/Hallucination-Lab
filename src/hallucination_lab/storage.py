@@ -1,27 +1,15 @@
-"""Atomic job storage, immutable revisions, snapshots, control requests, and integrity verification.
+"""Store the history of one run and read only its confirmed revisions.
 
-Strict architectural boundaries (M1 §1, §4, §5):
-- In-package dependency: ONLY ``hallucination_lab.contracts`` (plus Python stdlib).
-- ZERO JAX or AF3 imports anywhere in this module.
-- ZERO eager NumPy import at module load; numeric tensor archives use mature
-  ``numpy.savez`` / ``numpy.load(..., allow_pickle=False)`` imported lazily
-  inside array serialization helpers only (zero ``pickle``, zero ``eval``).
-- Enforces:
-  - Exclusive job directory claim via atomic ``os.mkdir`` + ``.owner.lock`` (``flock``).
-  - Immutable revision manifests ``revisions/manifest_rXXXXXX.json`` atomically
-    referenced by ``current.json`` (write -> fsync -> ``os.replace`` -> dir fsync).
-  - Owner-only publication of commits, snapshots, and a single terminal transition.
-  - Content-addressed Distogram persistence (keyed by actual tensor content + full
-    evaluation identity so ``per_step`` distinct outputs for the same sequence never alias).
-  - Lossless pickle-free tensor codec preserving 0-D ``shape=()``, ``bfloat16``
-    finiteness + dtype restoration (without importing JAX), arbitrary valid keys
-    (including ``'file'``), and reversible custom optimizer host state trees.
-  - Strictly read-only ``load_run_state`` and ``load_and_verify_snapshot`` (never
-    mutates source directories; verifies exact confirmed ``manifest_relpath`` and all
-    artifacts; detects lost/dead owners via non-blocking ``LOCK_SH``).
-  - Linearized control requests (``control/requests.json`` protected by ``control/.control.lock``)
-    with strict ``version``/``run_id`` validation, idempotent duplicate reuse,
-    checkpoint-before-stop support, and committed-manifest binding for ``DONE``.
+JobStore.create_exclusive acquires ownership. The owner writes inputs,
+results and snapshots first. publish_revision then writes an immutable
+manifest and atomically points current.json at it. A file staged before
+a crash is not part of the confirmed history until that pointer changes.
+Control requests use a separate lock, so another process can request a
+checkpoint or stop without taking ownership of the run.
+
+Readers start at load_run_state or load_and_verify_snapshot. They check
+the recorded hashes without rewriting the source. Numeric arrays use
+pickle-free NPZ files. The serializer imports NumPy on demand.
 """
 
 from __future__ import annotations
@@ -1124,7 +1112,7 @@ def decode_schedule_extra_arrays(
 
 
 # ---------------------------------------------------------------------------
-# Serialization of core M1/M3 records to/from canonical JSON dicts
+# Serialization of core records to/from canonical JSON dicts
 # ---------------------------------------------------------------------------
 
 def candidate_to_dict(candidate: DiscreteCandidate) -> dict[str, Any]:
@@ -1194,26 +1182,29 @@ def eval_protocol_to_dict(proto: EvalProtocol) -> dict[str, Any]:
     proto.verify_digest()
     p = proto.precision_policy
     p.verify_digest()
+    pp_doc: dict[str, Any] = {
+        "version": p.version,
+        "param_dtype": p.param_dtype,
+        "model_weights_storage_dtype": p.model_weights_storage_dtype,
+        "model_compute_dtype": p.model_compute_dtype,
+        "output_dtype": p.output_dtype,
+        "loss_dtype": p.loss_dtype,
+        "matmul_precision": p.matmul_precision,
+        "flash_attention_implementation": p.flash_attention_implementation,
+        "use_glu_kernel": p.use_glu_kernel,
+        "index_dtype": p.index_dtype,
+        "mask_dtype": p.mask_dtype,
+        "policy_digest": p.policy_digest,
+    }
+    if p.tier != "native":
+        pp_doc["tier"] = p.tier
     return {
         "version": proto.version,
         "atomic_feature_mode": proto.atomic_feature_mode,
         "recycle_count": proto.recycle_count,
         "eval_rng_policy": proto.eval_rng_policy,
         "eval_direction": proto.eval_direction,
-        "precision_policy": {
-            "version": p.version,
-            "param_dtype": p.param_dtype,
-            "model_weights_storage_dtype": p.model_weights_storage_dtype,
-            "model_compute_dtype": p.model_compute_dtype,
-            "output_dtype": p.output_dtype,
-            "loss_dtype": p.loss_dtype,
-            "matmul_precision": p.matmul_precision,
-            "flash_attention_implementation": p.flash_attention_implementation,
-            "use_glu_kernel": p.use_glu_kernel,
-            "index_dtype": p.index_dtype,
-            "mask_dtype": p.mask_dtype,
-            "policy_digest": p.policy_digest,
-        },
+        "precision_policy": pp_doc,
         "loss_id": proto.loss_id,
         "loss_version": proto.loss_version,
         "loss_params": _thaw_json_value(proto.loss_params, field="eval_protocol.loss_params"),
@@ -4164,10 +4155,10 @@ def submit_control_request(
     run_dir: str | os.PathLike[str],
     kind: Literal["checkpoint", "stop"],
 ) -> dict[str, Any]:
-    """Atomically enqueue or deduplicate a ``checkpoint`` or ``stop`` control request (M1 §3).
+    """Atomically enqueue or deduplicate a ``checkpoint`` or ``stop`` control request.
 
     Linearized via ``control/.control.lock`` with the owner's terminal commit.
-    Preserves M1 §5 CONTRACT > INTEGRITY precedence and verifies all manifest + confirmed
+    Preserves CONTRACT > INTEGRITY precedence and verifies all manifest + confirmed
     snapshot artifacts before claiming terminal DONE or accepting a new control request.
     """
     # Step 1: Read-only existence/readability & manifest verification BEFORE touching lock.

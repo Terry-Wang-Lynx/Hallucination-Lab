@@ -100,7 +100,7 @@ def encode_sequence(sequence: str, aa_alphabet: Sequence[str] = AA_ALPHABET_AF3)
         if ch not in mapping:
             raise ValueError(
                 f"Unsupported amino acid {ch!r} at position {pos}; "
-                "PR1 supports only the 20 standard amino acids."
+                "The engine supports only the 20 standard amino acids."
             )
         out.append(mapping[ch])
     return tuple(out)

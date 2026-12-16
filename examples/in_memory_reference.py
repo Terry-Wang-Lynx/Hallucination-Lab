@@ -1,19 +1,18 @@
-"""M3 Reference Runnable Example: check_problem -> score_candidate -> run_in_memory.
+"""In-Memory Python API Example: check_problem -> score_candidate -> run_in_memory.
 
-Demonstrates the complete PR1 core hallucination pipeline without modifying any
-core module:
-- Real ``InputPrepare`` (protein + given CCD ligand, fixed + editable region)
-- Real ``FeatureStrategy`` (selectable ``dynamic_argmax`` or ``fixed_x``)
-- Real ``SequenceRepresentation``, ``MultistateBinder``, ``BackwardEngine``,
-  ``PhasedSchedule`` (logits -> soft -> hard), ``AdamOptimizer``, and ``ResultTracker``
-- Custom user ``LossProtocol`` (strictly pure-hard compatible for ``EvalProtocol``)
+Demonstrates the low-level Python API directly in memory (without writing a job
+directory):
+- Input preparation (protein + given CCD ligand, fixed + editable regions)
+- Selectable atomic feature mode (``dynamic_argmax`` or ``fixed_x``)
+- Phased schedule (logits -> soft -> hard), custom Loss, AdamOptimizer, and
+  ``final`` / ``best`` tracking
 
 Usage:
-  # Real AlphaFold 3 Trunk+Distogram run (requires user-supplied af3.bin & GPU):
-  python examples/m3_reference_run.py --weights /path/to/af3.bin --atomic-mode dynamic_argmax --steps 6
+  # Real AlphaFold 3 Trunk + Distogram run (requires authorized af3.bin & GPU):
+  python examples/in_memory_reference.py --weights /path/to/af3.bin --atomic-mode dynamic_argmax --steps 6
 
-  # Offline CPU contract walkthrough (uses an explicit toy adapter; NOT real AF3):
-  JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES="" python examples/m3_reference_run.py --cpu-contract-demo
+  # Offline CPU contract walkthrough (uses a toy adapter; NOT real AlphaFold 3):
+  JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES="" python examples/in_memory_reference.py --cpu-contract-demo
 """
 
 from __future__ import annotations
@@ -233,7 +232,7 @@ class _CpuContractDemoAdapter:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Hallucination Lab M3 reference run.")
+    parser = argparse.ArgumentParser(description="Hallucination Lab in-memory Python API walkthrough.")
     parser.add_argument("--weights", type=str, default=None, help="Path to official AF3 weights (af3.bin).")
     parser.add_argument(
         "--cpu-contract-demo",
@@ -247,18 +246,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--steps", type=int, default=6)
     parser.add_argument("--recycles", type=int, default=0)
-    parser.add_argument("--precision", choices=("native", "fp32"), default="native")
+    parser.add_argument("--precision", choices=("balanced", "native", "fp32"), default="balanced")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
 
     if not args.weights and not args.cpu_contract_demo:
         parser.error("Provide --weights /path/to/af3.bin for a real AF3 run or --cpu-contract-demo for offline CPU demo.")
 
-    policy = (
-        PrecisionPolicy.fp32_verification()
-        if args.precision == "fp32" or args.cpu_contract_demo
-        else PrecisionPolicy.native_af3()
-    )
+    if args.precision == "fp32" or args.cpu_contract_demo:
+        policy = PrecisionPolicy.fp32_verification()
+    elif args.precision == "native":
+        policy = PrecisionPolicy.native_af3()
+    else:
+        policy = PrecisionPolicy.balanced_af3()
     problem_spec = build_reference_problem(policy, args.seed)
     loss_fn = build_contact_loss()
     schedule = build_schedule(args.steps, args.atomic_mode, args.recycles)

@@ -4,8 +4,8 @@ build-backend = "uv_build"
 
 [project]
 name = "hallucination-lab"
-version = "0.1.0.dev0"
-description = "First-principles AlphaFold 3 Distogram Hallucination core reference engine."
+version = "0.2.0.dev0"
+description = "Protein sequence design engine powered by AlphaFold 3 distograms."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -30,7 +30,7 @@ dev = [
 [tool.uv.build-backend]
 module-name = "hallucination_lab"
 module-root = "src"
-source-include = ["docs/**", "examples/**", "README.zh-CN.md", "CITATION.cff"]
+source-include = ["cuda/**", "docs/**", "examples/**", "AGENTS.md", "README.zh-CN.md", "CITATION.cff"]
 source-exclude = ["**/__pycache__/**", "**/*.pyc", "**/*.pyo"]
 
 [tool.pytest.ini_options]

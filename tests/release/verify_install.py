@@ -14,12 +14,20 @@ import sys
 import sysconfig
 import zipfile
 
-DIST, PKG, VERSION, PY_VER = "hallucination-lab", "hallucination_lab", "0.1.0.dev0", "3.12.11"
+DIST, PKG, VERSION = "hallucination-lab", "hallucination_lab", "0.2.0.dev0"
+EXPECTED_PY_MAJOR_MINOR = (3, 12)
 WHEEL_NAME = f"{PKG}-{VERSION}-py3-none-any.whl"
 DIST_INFO = f"{PKG}-{VERSION}.dist-info"
-REQUIRED_DIST_INFO = (f"{DIST_INFO}/METADATA", f"{DIST_INFO}/WHEEL", f"{DIST_INFO}/entry_points.txt")
+REQUIRED_DIST_INFO = (
+    f"{DIST_INFO}/METADATA",
+    f"{DIST_INFO}/WHEEL",
+    f"{DIST_INFO}/entry_points.txt",
+    f"{DIST_INFO}/licenses/LICENSE",
+    f"{DIST_INFO}/licenses/NOTICE",
+)
 EXPECTED_SCRIPT_NAME = "hallucination-lab"
 EXPECTED_SCRIPT_VALUE = "hallucination_lab.cli:cli_entrypoint"
+FORBIDDEN_EAGER_IMPORTS = ("jax", "jaxlib", "numpy", "alphafold3")
 
 
 def check(cond: bool, msg: str) -> None:
@@ -50,10 +58,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Verify hallucination-lab wheel install.")
     parser.add_argument("--wheel", required=True)
     parser.add_argument("--sha256", required=True)
+    parser.add_argument(
+        "--expected-python",
+        default=None,
+        help="Optional exact Python patch version to enforce (default: any Python 3.12.x).",
+    )
     args = parser.parse_args()
     try:
         py_ver = platform.python_version()
-        check(py_ver == PY_VER, f"expected Python {PY_VER}, got {py_ver}")
+        if args.expected_python is not None:
+            check(py_ver == args.expected_python, f"expected Python {args.expected_python}, got {py_ver}")
+        else:
+            check(
+                sys.version_info[:2] == EXPECTED_PY_MAJOR_MINOR,
+                f"expected Python {EXPECTED_PY_MAJOR_MINOR[0]}.{EXPECTED_PY_MAJOR_MINOR[1]}.x, got {py_ver}",
+            )
         check(sys.prefix != sys.base_prefix, "must run inside a virtual environment")
         purelib = sysconfig.get_path("purelib")
         check(isinstance(purelib, str) and bool(purelib), "could not resolve site-packages")
@@ -136,6 +155,8 @@ def main() -> None:
 
         check(PKG not in sys.modules, f"{PKG} already imported")
         mod = importlib.import_module(PKG)
+        eager = [m for m in FORBIDDEN_EAGER_IMPORTS if m in sys.modules]
+        check(not eager, f"importing {PKG} eagerly imported scientific/accelerator modules: {eager}")
         ver = getattr(mod, "__version__", None)
         check(isinstance(ver, str) and ver == VERSION, f"imported __version__ mismatch: {ver!r}")
         init_resolved = (pkg_dir / "__init__.py").resolve()
@@ -158,6 +179,7 @@ def main() -> None:
             "verified_py_files": len(wheel_py_files),
             "verified_package_files": len(wheel_pkg_files),
             "console_script": f"{EXPECTED_SCRIPT_NAME}={EXPECTED_SCRIPT_VALUE}",
+            "lazy_import_clean": True,
             "site_packages": str(site_packages),
             "imported": str(init_resolved),
         }))

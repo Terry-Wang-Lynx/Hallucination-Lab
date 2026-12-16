@@ -1,7 +1,8 @@
-"""Input validation, four-axis topology, frozen background MSA, templates, and bonds.
+"""Prepare a problem once before optimization.
 
-Implements Tier 0 ``InputPrepare`` for Hallucination Lab (PR1 4.1, 4.3, 4.4;
-core contracts §1–§2 and frozen background MSA semantics).
+prepare_problem validates the inputs and builds immutable per-state
+topology, background multiple sequence alignments (MSAs), templates and
+bonds. Step-dependent sequence channels are filled later by FeatureStrategy.
 
 Upstream Attribution & License Notice:
     Selected MSA pairing/deduplication/cropping/merging, template featurization,
@@ -17,8 +18,7 @@ Upstream Attribution & License Notice:
     Licensed under the Apache License, Version 2.0
     (http://www.apache.org/licenses/LICENSE-2.0).
 
-    Upstream AlphaFold 3 source files remain strictly read-only and are NEVER
-    globally monkeypatched. All PR1-specific behavior (non-mutating scoped CCD,
+    Upstream AlphaFold 3 source files remain unchanged. Local behavior (non-mutating scoped CCD,
     zero-leakage pre-pairing MSA column masking, exact ``is_query_cell``
     provenance, per-chain isolated templates, non-dropping of short chains
     ``len <= 4``, and strict bond-endpoint validation) lives inside this package.
@@ -319,7 +319,7 @@ def merge_user_ccd_mmcifs(
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class TemplateInputSpec:
-    """Custom structural template specification for one protein chain (PR1 4.4)."""
+    """Custom structural template specification for one protein chain."""
 
     mmcif: str
     query_to_template_map: Mapping[int, int]
@@ -415,14 +415,14 @@ class ProteinChainInput:
                 ErrorCode.CONTRACT,
                 "input_prepare.chain",
                 f"Unsupported chain_type {self.chain_type!r} for chain {self.chain_id!r}; "
-                "PR1 supports only standard protein and given ligand chains.",
+                "The engine supports only standard protein and given ligand chains.",
                 related_ids={"chain_id": self.chain_id},
             )
         if self.ptms:
             _raise_error(
                 ErrorCode.CONTRACT,
                 "input_prepare.chain",
-                f"Protein modifications/PTMs are not supported in PR1 (chain {self.chain_id!r}).",
+                f"Protein modifications/PTMs are not supported (chain {self.chain_id!r}).",
                 related_ids={"chain_id": self.chain_id},
             )
         if not isinstance(self.copy_index, int) or isinstance(self.copy_index, bool) or self.copy_index < 1:
@@ -453,7 +453,7 @@ class ProteinChainInput:
                         ErrorCode.CONTRACT,
                         "input_prepare.chain",
                         f"Unsupported amino acid {ch!r} at chain {self.chain_id!r} position {pos}; "
-                        "PR1 supports only the 20 standard amino acids.",
+                        "The engine supports only the 20 standard amino acids.",
                         related_ids={"chain_id": self.chain_id},
                     )
             object.__setattr__(self, "length", len(self.sequence))
@@ -1756,7 +1756,7 @@ def _build_frozen_background_msa(
 
 
 # ---------------------------------------------------------------------------
-# Per-Chain Isolated Template Featurization (PR1 4.4)
+# Per-Chain Isolated Template Featurization
 # Adapted from AF3 model/features.py:730-860 & model/data3.py (Apache-2.0).
 # ---------------------------------------------------------------------------
 
@@ -2234,7 +2234,7 @@ class InputPrepare:
                         ErrorCode.CONTRACT,
                         "input_prepare.chain",
                         f"Unsupported chain object type {type(chain_in).__name__} in state {sid!r}; "
-                        "PR1 supports only ProteinChainInput and LigandChainInput (no DNA/RNA/PTMs).",
+                        "The engine supports only ProteinChainInput and LigandChainInput (no DNA/RNA/PTMs).",
                         related_ids={"state_id": sid},
                     )
                 cid = chain_in.chain_id
@@ -2777,7 +2777,7 @@ class InputPrepare:
             topology_maps[sid] = topo_map
             static_masks[sid] = masks
 
-        # Enforce zero unbound source slots across all states (M1-core-contracts §1).
+        # Enforce zero unbound source slots across all states.
         for var_id, L_v in design_space.vars.items():
             missing_slots = sorted(set(range(L_v)) - bound_var_slots[var_id])
             if missing_slots:

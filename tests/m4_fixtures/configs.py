@@ -15,9 +15,10 @@ M3_INPUT_FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "inpu
 
 
 def precision_dict(preset: str = "fp32_verification") -> dict[str, Any]:
-    """Return exact 10-field [precision] mapping matching PrecisionPolicy presets."""
+    """Return [precision] mapping matching explicit PR1 native PrecisionPolicy presets."""
     if preset == "fp32_verification":
         return {
+            "tier": "native",
             "param_dtype": "float32",
             "model_weights_storage_dtype": "float32",
             "model_compute_dtype": "float32",
@@ -31,6 +32,7 @@ def precision_dict(preset: str = "fp32_verification") -> dict[str, Any]:
         }
     if preset == "fp64_unit":
         return {
+            "tier": "native",
             "param_dtype": "float64",
             "model_weights_storage_dtype": "float64",
             "model_compute_dtype": "float64",
@@ -44,6 +46,7 @@ def precision_dict(preset: str = "fp32_verification") -> dict[str, Any]:
         }
     if preset == "native_af3":
         return {
+            "tier": "native",
             "param_dtype": "float32",
             "model_weights_storage_dtype": "native_mixed_bf16_fp32",
             "model_compute_dtype": "bfloat16",

@@ -448,7 +448,7 @@ def test_v10_g3_nul_and_invalid_path_classification_and_unmasked_base_config(tmp
             "--operation",
             "run",
             "--config",
-            "examples/m4_example_config.toml",
+            "examples/custom_extensions.toml",
             "--set",
             'model.weights_path="bad\\u0000path"',
         ],
@@ -513,7 +513,7 @@ def test_v10_g3_nul_and_invalid_path_classification_and_unmasked_base_config(tmp
             lambda: api.score(
                 Request(
                     operation="score",
-                    inputs={"candidate_path": "bad\x00.json", "config_path": "examples/m4_example_config.toml"},
+                    inputs={"candidate_path": "bad\x00.json", "config_path": "examples/custom_extensions.toml"},
                 )
             ),
             "inputs.candidate_path",

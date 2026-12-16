@@ -43,8 +43,8 @@ def _write_files(root: Path, files: Mapping[str, str]) -> None:
 
 def _package_files(project_name: str = "hallucination-lab") -> dict[str, str]:
     return {
-        "pyproject.toml": f'[project]\nname = "{project_name}"\nversion = "0.1.0.dev0"\n',
-        "src/hallucination_lab/__init__.py": '__version__ = "0.1.0.dev0"\n',
+        "pyproject.toml": f'[project]\nname = "{project_name}"\nversion = "0.2.0.dev0"\n',
+        "src/hallucination_lab/__init__.py": '__version__ = "0.2.0.dev0"\n',
         "src/hallucination_lab/runtime.py": "# runtime stub\n",
     }
 

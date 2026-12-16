@@ -1,12 +1,17 @@
 Hallucination Lab
 Copyright 2026 Hallucination Lab contributors
 
-Current Scope (PR1)
--------------------
+Current Scope (AlphaFold 3 Distogram Design Engine)
+---------------------------------------------------
 
-This package provides the PR1 AlphaFold 3 Distogram Hallucination core
-reference engine (Trunk + Distogram only; no DiffusionHead, ConfidenceHead,
-AF2 backend, or native CUDA wrapper).
+This package provides the AlphaFold 3 Distogram Hallucination core engine
+(Trunk + Distogram only; no DiffusionHead, ConfidenceHead, or AF2 backend),
+including the minimal rebuildable native CUDA AF3 trunk/gradient sources under
+cuda/ (building against the vendored minimal ColabFold CUDA subset under
+cuda/upstream/, revision 11f29c46747a7c20627436b85bf5c46a70245545 and
+colabfold-cpp 0356327bb18325f7c4403c9d7d4f65bb9b63bbb0; Beer-Ware License
+Revision 42 retained in cuda/upstream/LICENSE and below). No model weights are
+bundled or distributed.
 
 The AF3 Trunk + Distogram adapter (src/hallucination_lab/core/af3_adapter.py)
 interfaces with and adapts invocation and parameter-scope compatibility
@@ -23,13 +28,35 @@ included. They are obtained separately and retain their own terms. AF3
 parameters and outputs have terms separate from the Apache-2.0 code license.
 This independent project is not affiliated with Google DeepMind.
 
+Documentation Figure Credits
+----------------------------
+
+- docs/assets/overview.svg is redrawn from Abramson et al., Nature (2024),
+  Fig. 1d (https://www.nature.com/articles/s41586-024-07487-w), adapted to
+  illustrate the sequence backpropagation loop with Diffusion and Confidence
+  modules disabled.
+- docs/assets/capabilities.png uses public RCSB PDB reference structures
+  rendered in PyMOL (independent of the runnable examples) and a 2D caffeine
+  skeletal formula drawn with RDKit:
+  - Row 1: Binder 9O8L (https://www.rcsb.org/structure/9O8L; MRGPRX1 with the
+    three-helix binder mM1_060), Antibodies 3OGO
+    (https://www.rcsb.org/structure/3OGO; single VHH nanobody only), Pocket
+    redesign 8UQF (https://www.rcsb.org/structure/8UQF; NTF2 scaffold with
+    cortisol), Ligand binders 1STP (https://www.rcsb.org/structure/1STP;
+    streptavidin with biotin).
+  - Row 2: Multi-chain 4HHB (https://www.rcsb.org/structure/4HHB; protein
+    only), Multi-state 1URP (https://www.rcsb.org/structure/1URP) and 2DRI
+    (https://www.rcsb.org/structure/2DRI; open and closed states of RbsB),
+    Small molecules caffeine CFF (https://www.rcsb.org/ligand/CFF), De novo
+    design 1QYS (https://www.rcsb.org/structure/1QYS; Top7).
+
 Historical Release Notices (Preserved from Prior Releases)
 ----------------------------------------------------------
 
 The notices below are preserved from earlier repository releases (through
 commit c9a92537a3132085cc67f3e39b841c33256b9b0e / 0.3.0rc4). The former paths
 src/hallucination_lab/backends/_af3/, optional AF2 backend, and native_cuda/
-are not part of the current PR1 tree.
+are not part of the current source tree.
 
 The internal AF3 adapter includes modified code from AlphaFold3 Hallucination
 (Copyright 2026 AlphaFold3 Hallucination Contributors, Apache-2.0), formerly

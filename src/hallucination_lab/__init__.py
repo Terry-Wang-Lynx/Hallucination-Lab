@@ -1,4 +1,4 @@
-"""Hallucination Lab package entrypoint (stdlib-only AST, zero JAX/NumPy import side effects)."""
+"""Public names are loaded on first use so inspecting a request never starts JAX."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 try:
     __version__: str = _distribution_version("hallucination-lab")
 except PackageNotFoundError:
-    __version__ = "0.1.0.dev0"
+    __version__ = "0.2.0.dev0"
 
 del PackageNotFoundError
 del _distribution_version
@@ -25,7 +25,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "resume": ("hallucination_lab.api", "resume"),
     "stop": ("hallucination_lab.api", "stop"),
     "export": ("hallucination_lab.api", "export"),
+    "batch": ("hallucination_lab.api", "batch"),
     "execute": ("hallucination_lab.api", "execute"),
+    "ResidentRuntime": ("hallucination_lab.core.resident_runtime", "ResidentRuntime"),
     # Records, Enums, Errors, Extension refs (contracts)
     "Request": ("hallucination_lab.contracts", "Request"),
     "Receipt": ("hallucination_lab.contracts", "Receipt"),

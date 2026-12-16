@@ -1,29 +1,17 @@
-"""Shared core optimization loop and pure-hard evaluation engine (M3 + M4 core).
+"""Run sequence updates and evaluate the discrete candidate at each step.
 
-Strict architectural boundaries (M1 §1–§2 & M1-core-contracts §2–§4):
-- Depends ONLY on stdlib, JAX/NumPy, ``hallucination_lab.contracts``, and
-  sibling ``hallucination_lab.core.*`` modules.
-- NEVER imports ``results``, ``config``, ``api``, ``runtime``, ``storage``,
-  ``reports``, or ``cli`` (one-way dependency DAG).
-- Enforces the exact closed-interval ``k = 0..N`` unique timeline:
-  - At every logical state point ``k``: five-tuple ``(V_k, O_k, S_k, K_k, H_k)``.
-  - ``K_k`` is derived deterministically as a pure function of ``(root_seed, k)``.
-  - ``H_k = Projection(V_k, S_k, K_k)`` is computed ONCE and retained across:
-    (a) pure-hard evaluation for ``commit_seq = k``;
-    (b) update step ``t = k`` (model identity, atom map, ``Representation.apply``,
-        and ``Backward.value_and_grad`` sharing the same ``rep_key``).
-  - Update step ``t in {0, ..., N-1}`` consumes retained ``(V_t, S_t, H_t)``,
-    computes ``opt_loss_t`` (``source_step = t``) & total gradients ``g_t``,
-    updates ``(V_{t+1}, O_{t+1})``, advances ``S_{t+1} = Schedule.advance(S_t, obs_t)``,
-    projects ``H_{t+1}`` ONCE, and synchronously evaluates ``H_{t+1}`` under the
-    frozen pure-hard ``EvalProtocol`` for ``commit_seq = commit_seq + 1``.
-  - Resume from ``LoopState`` at ``k`` reuses retained ``(V_k, O_k, S_k, K_k, H_k)``
-    without re-advancing ``S_k``, re-projecting ``H_k``, or resetting global ``k``.
-- Pure-hard ``evaluate_hard_candidate`` NEVER reads continuous ``DesignVars`` or
-  optimizer ``ScheduleState`` and enforces all three sequence channels
-  (token/MSA-query/MSA-profile) from the discrete candidate only.
-- Dedup cache reuses ONLY immutable verified evaluation payloads when
-  ``eval_rng_policy == "fixed"``, NEVER reusing an earlier ``commit_seq``.
+Start at run_loop. Each LoopState holds design variables V, optimizer
+state O, schedule S, random keys K and a discrete decision H. At step t,
+derive K from the seed and t. Project H once and reuse it for evaluation,
+feature preparation and the next update. Resuming restores that decision.
+
+BackwardEngine.value_and_grad computes the optimization loss and gradients.
+The optimizer updates V and O, then the schedule advances. A separate call
+to evaluate_hard_candidate scores the new discrete candidate for ranking.
+With N updates there are N + 1 evaluations, including the initial one.
+The hooks receive each evaluation before processing checkpoint or stop
+requests. With fixed evaluation keys, a cache hit can reuse the score,
+but the new commit always has its own position in the history.
 """
 
 from __future__ import annotations
@@ -39,7 +27,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from hallucination_lab.contracts import (
+    ACCELERATED_COMPUTE_BACKENDS,
     AF3AdapterProtocol,
+    CUDA_IMPLEMENTATIONS,
+    default_cuda_grad_precision_for_implementation,
     BackwardProtocol,
     CandidateEval,
     DesignSpace,
@@ -70,6 +61,7 @@ from hallucination_lab.contracts import (
     RunStatus,
     SCHEMA_VERSION,
     ScheduleProtocol,
+    ScheduleState,
     SeqRepresentation,
     StateForwardOutput,
     StateId,
@@ -78,6 +70,7 @@ from hallucination_lab.contracts import (
     StepObs,
     VarId,
     is_better_candidate,
+    resolve_adapter_cuda_grad_precision,
     sha256_canonical_json,
     validate_candidate_eval,
     validate_resume_parent_history,
@@ -280,13 +273,7 @@ def derive_eval_rng_bundle(
     )
 
 
-# ---------------------------------------------------------------------------
-# In-core pure-hard dedup cache (payload-only; zero results.py dependency)
-# ---------------------------------------------------------------------------
-
-# Single authoritative pure-stdlib result rules & hard-eval dedup cache
-# imported from hallucination_lab.contracts (shared identically with results.py;
-# preserves the unidirectional core -> contracts DAG without duplicating logic).
+# Backwards-compatible names for the shared payload cache and comparator.
 CoreHardEvalPayload = HardEvalPayload
 CoreHardEvalCache = HardEvalDedupCache
 is_better_candidate_eval = is_better_candidate
@@ -326,17 +313,12 @@ def validate_opt_loss_for_optimization(
     *,
     phase: str = "engine.init",
 ) -> LossMetadata:
-    """Validate ``opt_loss_fn`` for the optimization role (M1-core-contracts §3).
+    """Require an optimization loss whose scalar is minimized.
 
-    ``LossMetadata.direction`` declares the evaluation direction of a loss
-    function's returned scalar. Per M1-core-contracts §3, the optimization role
-    strictly requires a minimized scalar (``direction == "minimize"``); the
-    engine never silently negates ``total_loss`` or gradients. To maximize an
-    objective ``F``, wrap ``-F`` explicitly as an optimization loss marked
-    ``direction="minimize"`` (with explicit identity, params, and term
-    descriptions), while pure-hard ``eval_loss_fn`` / ``EvalProtocol`` may
-    independently return ``F`` with ``direction="maximize"``. Custom optimizers
-    continue to receive exact raw gradients and retain arbitrary update freedom.
+    To maximize F, supply a loss that returns -F and declares its own
+    identity, parameters and terms. The independent evaluation loss can
+    return F and rank higher scores first. A custom optimizer receives
+    the raw gradient and chooses its own update rule.
     """
     meta = validate_loss_protocol(opt_loss_fn)
     if meta.direction != "minimize":
@@ -345,10 +327,7 @@ def validate_opt_loss_for_optimization(
                 code=ErrorCode.CONTRACT,
                 phase=phase,
                 field="opt_loss_fn.metadata.direction",
-                impact=(
-                    "Optimization requires a minimized scalar total_loss "
-                    "(M1-core-contracts §3); the engine never silently flips signs."
-                ),
+                impact="The optimizer receives the gradient of total_loss without a sign change.",
                 message=(
                     f"opt_loss_fn.metadata.direction must be 'minimize', got {meta.direction!r}. "
                     "To maximize an objective F, return -F as an explicit optimization loss "
@@ -741,6 +720,12 @@ def _adapter_provenance_key(adapter: Any) -> dict[str, Any]:
     policy_digest = _extract_adapter_policy_digest(adapter)
     remat_pf = getattr(adapter, "remat_pairformer", None)
     remat_rec = getattr(adapter, "remat_recycle", None)
+    raw_cb = getattr(adapter, "compute_backend", None)
+    cb_val = "native" if raw_cb is None else str(raw_cb)
+    raw_remat_msa = getattr(adapter, "remat_msa_stack", None)
+    raw_remat_tpl = getattr(adapter, "remat_template", None)
+    remat_msa_val = bool(raw_remat_msa) if raw_remat_msa is not None else False
+    remat_tpl_val = bool(raw_remat_tpl) if raw_remat_tpl is not None else False
     if loaded is not None:
         prov: dict[str, Any] = {
             "adapter_type": f"{type(adapter).__module__}.{type(adapter).__qualname__}",
@@ -752,25 +737,106 @@ def _adapter_provenance_key(adapter: Any) -> dict[str, Any]:
             "remat_pairformer": bool(remat_pf) if remat_pf is not None else False,
             "remat_recycle": bool(remat_rec) if remat_rec is not None else False,
         }
-        return prov
-    prov = {
-        "adapter_type": f"{type(adapter).__module__}.{type(adapter).__qualname__}",
-        "adapter_id": str(
-            getattr(adapter, "adapter_digest", getattr(adapter, "model_digest", f"instance:{id(adapter)}"))
-        ),
-        "model_digest": str(getattr(adapter, "model_digest", "")),
-        "weights_digest": str(getattr(adapter, "weights_digest", "")),
-        "precision_policy_digest": policy_digest,
-        "num_msa": num_msa_val,
-        "msa_sampling": msa_sampling_val,
-        "remat_pairformer": bool(remat_pf) if remat_pf is not None else False,
-        "remat_recycle": bool(remat_rec) if remat_rec is not None else False,
-    }
+    else:
+        prov = {
+            "adapter_type": f"{type(adapter).__module__}.{type(adapter).__qualname__}",
+            "adapter_id": str(
+                getattr(adapter, "adapter_digest", getattr(adapter, "model_digest", f"instance:{id(adapter)}"))
+            ),
+            "model_digest": str(getattr(adapter, "model_digest", "")),
+            "weights_digest": str(getattr(adapter, "weights_digest", "")),
+            "precision_policy_digest": policy_digest,
+            "num_msa": num_msa_val,
+            "msa_sampling": msa_sampling_val,
+            "remat_pairformer": bool(remat_pf) if remat_pf is not None else False,
+            "remat_recycle": bool(remat_rec) if remat_rec is not None else False,
+        }
+    if cb_val != "native" or remat_msa_val or remat_tpl_val:
+        prov["compute_backend"] = cb_val
+        prov["remat_msa_stack"] = remat_msa_val
+        prov["remat_template"] = remat_tpl_val
+    raw_tier = getattr(adapter, "precision_tier", None)
+    if raw_tier is None:
+        raw_pol = getattr(adapter, "precision_policy", None)
+        raw_tier = getattr(raw_pol, "tier", None)
+    tier_val = "native" if raw_tier is None else str(raw_tier)
+    raw_em = getattr(adapter, "execution_mode", None)
+    em_val = "auto" if raw_em is None else str(raw_em)
+    raw_impl = getattr(adapter, "implementation", None)
+    impl_val = None if raw_impl is None else str(raw_impl)
+    if tier_val != "native" or em_val != "auto" or (impl_val is not None and impl_val != "native"):
+        prov["precision_tier"] = tier_val
+        prov["execution_mode"] = em_val
+        if impl_val is not None:
+            prov["implementation"] = impl_val
+    raw_active = getattr(adapter, "fast_cuda_active", None)
+    rt = getattr(adapter, "_fast_cuda_runtime", None) if raw_active else None
+    if raw_active and rt is not None and hasattr(rt, "fwd_precision"):
+        prov["cuda_active"] = True
+        prov["cuda_prefix_precision"] = str(getattr(rt.fwd_precision, "name", rt.fwd_precision))
+        prov["cuda_grad_precision"] = str(getattr(rt.grad_precision, "name", rt.grad_precision))
+        prov["cuda_allow_graph"] = bool(getattr(rt, "allow_cuda_graph", False))
+        prov["cuda_template_gradient"] = bool(getattr(rt, "template_gradient", False))
+    else:
+        # Delegate precision & effective-implementation resolution to the single source of truth
+        # in contracts.resolve_adapter_cuda_grad_precision (covers omitted-implementation Fast
+        # fallback adapters and EKP-declared active adapters without parallel derivation logic).
+        try:
+            resolved_cgp = resolve_adapter_cuda_grad_precision(adapter)
+        except ValueError:
+            resolved_cgp = None
+        if raw_active is not None:
+            eff_cuda_active = bool(raw_active)
+        else:
+            raw_ekp_act = getattr(adapter, "effective_kernel_policy", None)
+            if callable(raw_ekp_act):
+                raw_ekp_act = raw_ekp_act()
+            ekp_cb = (
+                raw_ekp_act.get("compute_backend")
+                if isinstance(raw_ekp_act, Mapping)
+                else None
+            )
+            eff_cuda_active = bool(isinstance(ekp_cb, Mapping) and ekp_cb.get("fast_cuda_active"))
+        if eff_cuda_active:
+            prov["cuda_active"] = True
+            if resolved_cgp is not None:
+                prov["cuda_grad_precision"] = resolved_cgp.upper()
+        elif resolved_cgp is not None:
+            # Explicitly record requested CUDA precision on init-fallback adapters
+            # without claiming cuda_active=True (keeps None == implementation default).
+            prov["requested_cuda_grad_precision"] = resolved_cgp
+    raw_canon = getattr(adapter, "use_canonical_vjp_forward", None)
+    fwd_exec: str | None = None
+    if raw_canon is not None:
+        fwd_exec = "canonical_shared_vjp" if bool(raw_canon) else "legacy_plain"
+    else:
+        raw_ekp = getattr(adapter, "effective_kernel_policy", None)
+        if isinstance(raw_ekp, Mapping) and isinstance(raw_ekp.get("forward_execution"), str):
+            fwd_exec = str(raw_ekp["forward_execution"])
+    if fwd_exec is not None and fwd_exec != "canonical_shared_vjp":
+        prov["forward_execution"] = fwd_exec
     return prov
 
 
+def _adapter_execution_identity_digest(adapter: Any) -> str:
+    """Canonical digest of actual adapter execution identity for in-memory resume isolation."""
+    ident = dict(_adapter_provenance_key(adapter))
+    raw_cb = getattr(adapter, "compute_backend", None)
+    if isinstance(raw_cb, str) and raw_cb != "native":
+        ident["compute_backend"] = raw_cb
+    if "cuda_active" not in ident:
+        try:
+            has_cuda_prec = resolve_adapter_cuda_grad_precision(adapter) is not None
+        except ValueError:
+            has_cuda_prec = False
+        raw_impl = getattr(adapter, "implementation", None)
+        if has_cuda_prec or (isinstance(raw_impl, str) and raw_impl in CUDA_IMPLEMENTATIONS):
+            ident["cuda_active"] = False
+    return sha256_canonical_json(ident)
+
+
 # ---------------------------------------------------------------------------
-# Pure-hard representation & evaluation primitive (M3 + M4 shared)
+# Discrete sequence evaluation
 # ---------------------------------------------------------------------------
 
 def build_pure_hard_representation(
@@ -859,7 +925,7 @@ def evaluate_hard_candidate(
     """Evaluate a discrete candidate strictly under frozen pure-hard ``EvalProtocol``.
 
     Shared by standalone ``score_candidate`` (allows 0 editable variables),
-    M3 ``run_loop`` (``commit_seq = 0..N``), and M4 ``api.score``/``run``/``resume``.
+    ``run_loop`` (``commit_seq = 0..N``), and ``api.score``/``run``/``resume``.
 
     Pure-hard isolation guarantees:
     - Does NOT accept or read continuous ``DesignVars`` or ``ScheduleState``.
@@ -1010,13 +1076,26 @@ def evaluate_hard_candidate(
         masks_s = prepared.static_masks[sid]
 
         identity_s = feature_strategy.build_model_identity(static_s, topo_s, active_decision)
-        atom_map_s = feature_strategy.prepare_atom_map(
-            static_s,
-            topo_s,
-            active_decision,
-            eval_protocol.atomic_feature_mode,
-            cache=atom_map_cache,
-        )
+        if (
+            getattr(adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS
+            and hasattr(feature_strategy, "accelerate_ref_conformers")
+        ):
+            atom_map_s = feature_strategy.prepare_atom_map(
+                static_s,
+                topo_s,
+                active_decision,
+                eval_protocol.atomic_feature_mode,
+                cache=atom_map_cache,
+                accelerate_ref_conformers=True,
+            )
+        else:
+            atom_map_s = feature_strategy.prepare_atom_map(
+                static_s,
+                topo_s,
+                active_decision,
+                eval_protocol.atomic_feature_mode,
+                cache=atom_map_cache,
+            )
         binding_s = binder.bind_state_seq(pure_hard_rep, static_s, topo_s, masks_s)
         if not prepared.design_space.vars and jnp.asarray(binding_s.token_seq).dtype != param_dtype:
             binding_s = dataclasses.replace(
@@ -1028,26 +1107,69 @@ def evaluate_hard_candidate(
                 msa_query_seq=jax.lax.stop_gradient(jnp.asarray(binding_s.msa_query_seq, dtype=param_dtype)),
                 profile_seq=jax.lax.stop_gradient(jnp.asarray(binding_s.profile_seq, dtype=param_dtype)),
             )
-        feats_s = feature_strategy.assemble_step_features(
-            static_s,
-            topo_s,
-            masks_s,
-            atom_map_s,
-            identity_s,
-            binding_s,
-            aa_alphabet,
-            eval_protocol.atomic_feature_mode,
-            pure_hard_rep_params,
+        use_unified_pretrunk = (
+            hasattr(adapter, "_forward_prepacked_diff")
+            and hasattr(adapter, "_pack_aux_cached_from_static")
+            and hasattr(adapter, "_pack_atom_cached")
+            and hasattr(adapter, "_pack_identity_cached")
+            and type(feature_strategy).__name__ == "FeatureStrategy"
+            and type(feature_strategy).__module__ == "hallucination_lab.core.features"
+            and type(binder).__name__ == "MultistateBinder"
+            and type(binder).__module__ == "hallucination_lab.core.multistate"
         )
-        fwd_s = adapter.forward(
-            feats_s,
-            atom_map_s,
-            identity_s,
-            eval_protocol.recycle_count,
-            eval_rng.model_keys[sid],
-            recycle_grad_mode="full",
-            return_aux_embeddings=return_aux_embeddings,
+        # Pure hard evaluation computes forward outputs only (no VJP / design gradients).
+        # Forward values for recycle_grad_mode="last_only" and "full" are identical; using
+        # "last_only" when R > 0 on an active Fast CUDA adapter prevents a spurious JAX fallback
+        # while keeping JAX compile keys unchanged and leaving gradient-pass "full" semantics intact.
+        eval_recycle_grad_mode: str = (
+            "last_only"
+            if (eval_protocol.recycle_count > 0 and bool(getattr(adapter, "fast_cuda_active", False)))
+            else "full"
         )
+        if use_unified_pretrunk:
+            from hallucination_lab.core.backward import BackwardEngine  # noqa: PLC0415
+
+            fwd_s = BackwardEngine.eval_state_forward_accelerated(
+                sid=sid,
+                static_s=static_s,
+                topo_s=topo_s,
+                static_masks_s=masks_s,
+                atom_s=atom_map_s,
+                ident_s=identity_s,
+                binding_s=binding_s,
+                aa_alphabet=aa_alphabet,
+                atomic_feature_mode=eval_protocol.atomic_feature_mode,
+                rep_params=pure_hard_rep_params,
+                recycles=eval_protocol.recycle_count,
+                model_key_s=eval_rng.model_keys[sid],
+                recycle_grad_mode=eval_recycle_grad_mode,
+                feature_strategy=feature_strategy,
+                adapter=adapter,
+                active_policy=eval_protocol.precision_policy,
+                return_aux_embeddings=return_aux_embeddings,
+                phase="engine.eval.forward",
+            )
+        else:
+            feats_s = feature_strategy.assemble_step_features(
+                static_s,
+                topo_s,
+                masks_s,
+                atom_map_s,
+                identity_s,
+                binding_s,
+                aa_alphabet,
+                eval_protocol.atomic_feature_mode,
+                pure_hard_rep_params,
+            )
+            fwd_s = adapter.forward(
+                feats_s,
+                atom_map_s,
+                identity_s,
+                eval_protocol.recycle_count,
+                eval_rng.model_keys[sid],
+                recycle_grad_mode=eval_recycle_grad_mode,  # type: ignore[arg-type]
+                return_aux_embeddings=return_aux_embeddings,
+            )
         validate_forward_precision_policy(
             fwd_s,
             eval_protocol.precision_policy,
@@ -1180,9 +1302,9 @@ class EngineRunResult:
 
 
 class InMemoryHooks(LoopHooksProtocol):
-    """Default M3 in-memory ``LoopHooksProtocol`` (zero disk/CLI/results coupling).
+    """Default in-memory ``LoopHooksProtocol`` (zero disk/CLI/results coupling).
 
-    Supports deterministic checkpoint and early-stop testing, including M1 §3
+    Supports deterministic checkpoint and early-stop testing, including
     simultaneous checkpoint-then-stop precedence.
     """
 
@@ -1234,7 +1356,7 @@ def _handle_hooks_control(
     loop_state: LoopState,
     checkpoint_commits: list[int],
 ) -> bool:
-    """Poll ``hooks.poll_control`` honoring M1 §3 checkpoint-before-stop precedence."""
+    """Poll ``hooks.poll_control`` honoring checkpoint-before-stop precedence."""
     while True:
         action = hooks.poll_control(loop_state)
         if action == "continue":
@@ -1261,7 +1383,7 @@ def _handle_hooks_control(
 
 
 # ---------------------------------------------------------------------------
-# Shared M3 / M4 optimization loop (closed interval 0..N unique timeline)
+# Resume validation and optimization loop
 # ---------------------------------------------------------------------------
 
 def _validate_resumed_state(
@@ -1275,6 +1397,8 @@ def _validate_resumed_state(
     optimizer: OptimizerProtocol,
     root_seed: int,
     state_ids: tuple[StateId, ...],
+    active_adapter_identity_digest: str = "",
+    require_adapter_identity: bool = False,
 ) -> tuple[dict[VarId, jax.Array], CandidateEval, CandidateEval, list[CandidateEval], str]:
     """Validate snapshot/resume invariants without re-advancing S_k or re-projecting H_k."""
     verify_eval_protocol_integrity(eval_protocol, phase="engine.resume")
@@ -1465,6 +1589,36 @@ def _validate_resumed_state(
                 message="Fixed-MSA resume requires LoopState.problem_digest binding.",
             )
         )
+    if active_adapter_identity_digest:
+        saved_ad_digest = initial_loop_state.adapter_identity_digest
+        if saved_ad_digest:
+            if saved_ad_digest != active_adapter_identity_digest:
+                raise HallucinationLabError(
+                    Diagnostic(
+                        code=ErrorCode.INTEGRITY,
+                        phase="engine.resume",
+                        field="initial_loop_state.adapter_identity_digest",
+                        impact="Resumed LoopState adapter execution identity disagrees with active adapter.",
+                        message=(
+                            f"Resumed adapter_identity_digest={saved_ad_digest[:12]} != "
+                            f"active {active_adapter_identity_digest[:12]}; refusing cross-implementation "
+                            "or cross-backend in-memory resume."
+                        ),
+                    )
+                )
+        elif require_adapter_identity:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.INTEGRITY,
+                    phase="engine.resume",
+                    field="initial_loop_state.adapter_identity_digest",
+                    impact="Resumed LoopState is missing required adapter execution identity.",
+                    message=(
+                        "In-memory resume with non-native implementation/backend requires "
+                        "LoopState.adapter_identity_digest binding."
+                    ),
+                )
+            )
     if initial_loop_state.problem_digest and initial_loop_state.problem_digest != prepared.problem_digest:
         raise HallucinationLabError(
             Diagnostic(
@@ -1511,20 +1665,11 @@ def run_loop(
     return_aux_embeddings: bool = False,
     retain_distograms: bool = False,
 ) -> EngineRunResult:
-    """Execute the closed-interval ``k = 0..N`` hallucination optimization timeline.
+    """Run updates 0 to N-1, evaluating each discrete candidate from 0 to N.
 
-    Shared core loop for M3 in-memory runs and M4 persistent/resumable runtime.
-
-    Loss direction contract (M1-core-contracts §3):
-    - ``LossMetadata.direction`` declares the evaluation direction of a loss's
-      returned scalar. The optimization role (``opt_loss_fn``) accepts ONLY
-      ``direction == "minimize"`` and is rejected before any model call otherwise
-      (to maximize ``F``, pass an explicit ``-F`` wrapper marked ``"minimize"``).
-    - Pure-hard ``eval_loss_fn`` / ``EvalProtocol`` may independently use
-      ``"minimize"`` or ``"maximize"`` (e.g., returning raw ``F``).
-    - ``Backward``, ``StepObs``, and ``opt_history`` always use the raw minimized
-      scalar and its exact derivative; custom optimizers receive exact raw
-      gradients and may perform arbitrary updates without a forced descent guard.
+    The optimizer consumes the derivative of a loss to minimize. To maximize
+    a function F, minimize -F and use F as the separate evaluation score.
+    Ranking only sees the discrete candidate, never the optimizer's variables.
     """
     t0_wall = time.perf_counter()
 
@@ -1613,6 +1758,56 @@ def run_loop(
     checkpoint_commits: list[int] = []
     stop_reason: str | None = None
 
+    def project_and_evaluate(
+        variables: DesignVars,
+        schedule_state: ScheduleState,
+        *,
+        step: int,
+        commit_seq: int,
+        phase: str,
+    ) -> tuple[StepRngBundle, HardDecision, CandidateEval]:
+        """Project once. Keep this decision for the next update or a later resume."""
+        rng = derive_step_rng_bundle(seed_i, step, state_ids)
+        decision = representation.project_hard(
+            variables,
+            prepared.design_space,
+            prepared.state_statics,
+            prepared.topology_maps,
+            schedule_state,
+            rng.rep_key,
+            rng.rep_key_digest,
+        )
+        _verify_hard_decision(decision, phase=phase)
+        if decision.step_index != step:
+            raise HallucinationLabError(
+                Diagnostic(
+                    code=ErrorCode.CONTRACT,
+                    phase=phase,
+                    field="hard_decision.step_index",
+                    impact="The projected candidate belongs to the wrong step.",
+                    message=f"Expected step {step}, got {decision.step_index}.",
+                )
+            )
+
+        evaluation = evaluate_hard_candidate(
+            prepared=prepared,
+            candidate=decision.discrete_candidate,
+            hard_decision=decision,
+            eval_protocol=eval_protocol,
+            eval_loss_fn=eval_loss_fn,
+            binder=binder,
+            feature_strategy=feature_strategy,
+            adapter=adapter,
+            commit_seq=commit_seq,
+            source_step=step,
+            eval_seed=eval_seed_i,
+            atom_map_cache=active_atom_cache,
+            hard_eval_cache=active_eval_cache,
+            return_aux_embeddings=return_aux_embeddings,
+            retain_distograms=retain_distograms,
+        )
+        return rng, decision, evaluation
+
     if initial_loop_state is None:
         if parent_history:
             raise HallucinationLabError(
@@ -1665,46 +1860,11 @@ def run_loop(
                 )
             )
 
-        rng_0 = derive_step_rng_bundle(seed_i, 0, state_ids)
-        hard_0 = representation.project_hard(
-            vars_0,
-            prepared.design_space,
-            prepared.state_statics,
-            prepared.topology_maps,
-            sched_0,
-            rng_0.rep_key,
-            rng_0.rep_key_digest,
-        )
-        _verify_hard_decision(hard_0, phase="engine.init")
-        if hard_0.step_index != 0:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="engine.init",
-                    field="hard_decision.step_index",
-                    impact="Initial HardDecision must correspond to step_index=0.",
-                    message=f"Expected hard_0.step_index == 0, got {hard_0.step_index}.",
-                )
-            )
-
-        eval_0 = evaluate_hard_candidate(
-            prepared=prepared,
-            candidate=hard_0.discrete_candidate,
-            hard_decision=hard_0,
-            eval_protocol=eval_protocol,
-            eval_loss_fn=eval_loss_fn,
-            binder=binder,
-            feature_strategy=feature_strategy,
-            adapter=adapter,
-            commit_seq=0,
-            source_step=0,
-            eval_seed=eval_seed_i,
-            atom_map_cache=active_atom_cache,
-            hard_eval_cache=active_eval_cache,
-            return_aux_embeddings=return_aux_embeddings,
-            retain_distograms=retain_distograms,
+        rng_0, hard_0, eval_0 = project_and_evaluate(
+            vars_0, sched_0, step=0, commit_seq=0, phase="engine.init"
         )
 
+        active_adapter_identity_digest = _adapter_execution_identity_digest(adapter)
         loop_state = LoopState(
             step_index=0,
             commit_seq=0,
@@ -1718,6 +1878,7 @@ def run_loop(
             schedule_spec_digest=active_schedule_spec_digest,
             problem_digest=prepared.problem_digest,
             msa_sampling=active_msa_sampling,
+            adapter_identity_digest=active_adapter_identity_digest,
         )
         commit_history: list[CandidateEval] = [eval_0]
         active_hooks.on_commit(
@@ -1729,19 +1890,15 @@ def run_loop(
         )
         if _handle_hooks_control(active_hooks, loop_state, checkpoint_commits):
             if not loop_state.schedule_state.is_terminal:
-                return EngineRunResult(
-                    run_status=RunStatus.STOPPED,
-                    final_loop_state=loop_state,
-                    final_eval=eval_0,
-                    best_eval=eval_0,
-                    commit_history=tuple(commit_history),
-                    opt_history=tuple(opt_history),
-                    checkpoint_commits=tuple(checkpoint_commits),
-                    stop_reason="hook_requested_stop",
-                    elapsed_seconds=time.perf_counter() - t0_wall,
-                    eval_protocol_digest=proto_digest,
-                )
+                stop_reason = "hook_requested_stop"
     else:
+        active_adapter_identity_digest = _adapter_execution_identity_digest(adapter)
+        raw_impl_active = getattr(adapter, "implementation", None)
+        require_ad_id = bool(
+            (isinstance(raw_impl_active, str) and raw_impl_active != "native")
+            or getattr(adapter, "fast_cuda_active", False)
+            or precision_policy.tier != "native"
+        )
         (
             validated_vars,
             final_parent,
@@ -1758,6 +1915,8 @@ def run_loop(
             optimizer=optimizer,
             root_seed=seed_i,
             state_ids=state_ids,
+            active_adapter_identity_digest=active_adapter_identity_digest,
+            require_adapter_identity=require_ad_id,
         )
         loop_state = LoopState(
             step_index=initial_loop_state.step_index,
@@ -1772,16 +1931,19 @@ def run_loop(
             schedule_spec_digest=active_schedule_spec_digest,
             problem_digest=prepared.problem_digest,
             msa_sampling=active_msa_sampling,
+            adapter_identity_digest=active_adapter_identity_digest,
         )
 
-    while not loop_state.schedule_state.is_terminal:
+    # A checkpoint hook always sees an evaluated candidate and its matching
+    # optimizer state. Completion wins over a stop requested on the last commit.
+    while stop_reason is None and not loop_state.schedule_state.is_terminal:
         t = loop_state.step_index
         V_t = loop_state.design_vars
         O_t = loop_state.optimizer_state
         S_t = loop_state.schedule_state
         H_t = loop_state.hard_decision
 
-        # Derive K_t deterministically; verify H_t matches K_t (NEVER re-project H_t).
+        # Recreate the random keys and check them against the retained projection.
         K_t = derive_step_rng_bundle(seed_i, t, state_ids)
         if (
             H_t.step_index != t
@@ -1804,14 +1966,29 @@ def run_loop(
             static_s = prepared.state_statics[sid]
             topo_s = prepared.topology_maps[sid]
             identities_t[sid] = feature_strategy.build_model_identity(static_s, topo_s, H_t)
-            atom_maps_t[sid] = feature_strategy.prepare_atom_map(
-                static_s,
-                topo_s,
-                H_t,
-                S_t.atomic_feature_mode,
-                cache=active_atom_cache,
-            )
+            if (
+                getattr(adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS
+                and hasattr(feature_strategy, "accelerate_ref_conformers")
+            ):
+                atom_maps_t[sid] = feature_strategy.prepare_atom_map(
+                    static_s,
+                    topo_s,
+                    H_t,
+                    S_t.atomic_feature_mode,
+                    cache=active_atom_cache,
+                    accelerate_ref_conformers=True,
+                )
+            else:
+                atom_maps_t[sid] = feature_strategy.prepare_atom_map(
+                    static_s,
+                    topo_s,
+                    H_t,
+                    S_t.atomic_feature_mode,
+                    cache=active_atom_cache,
+                )
 
+        # The backward engine assembles differentiable features for all states,
+        # calls the adapter and loss, then returns gradients in design-variable order.
         loss_out_t, grads_t, grad_record_t, fwd_outs_t = backward.value_and_grad(
             V_t,
             prepared=prepared,
@@ -1902,44 +2079,8 @@ def run_loop(
             )
 
         next_commit_seq = loop_state.commit_seq + 1
-        K_next = derive_step_rng_bundle(seed_i, next_step, state_ids)
-        H_next = representation.project_hard(
-            V_next,
-            prepared.design_space,
-            prepared.state_statics,
-            prepared.topology_maps,
-            S_next,
-            K_next.rep_key,
-            K_next.rep_key_digest,
-        )
-        _verify_hard_decision(H_next, phase="engine.project")
-        if H_next.step_index != next_step:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="engine.project",
-                    field="hard_decision.step_index",
-                    impact="Projected HardDecision step_index disagrees with next logical step.",
-                    message=f"Expected H_next.step_index == {next_step}, got {H_next.step_index}.",
-                )
-            )
-
-        eval_next = evaluate_hard_candidate(
-            prepared=prepared,
-            candidate=H_next.discrete_candidate,
-            hard_decision=H_next,
-            eval_protocol=eval_protocol,
-            eval_loss_fn=eval_loss_fn,
-            binder=binder,
-            feature_strategy=feature_strategy,
-            adapter=adapter,
-            commit_seq=next_commit_seq,
-            source_step=next_step,
-            eval_seed=eval_seed_i,
-            atom_map_cache=active_atom_cache,
-            hard_eval_cache=active_eval_cache,
-            return_aux_embeddings=return_aux_embeddings,
-            retain_distograms=retain_distograms,
+        K_next, H_next, eval_next = project_and_evaluate(
+            V_next, S_next, step=next_step, commit_seq=next_commit_seq, phase="engine.project"
         )
 
         assert loop_state.best_eval is not None
@@ -1977,6 +2118,7 @@ def run_loop(
             schedule_spec_digest=active_schedule_spec_digest,
             problem_digest=prepared.problem_digest,
             msa_sampling=active_msa_sampling,
+            adapter_identity_digest=active_adapter_identity_digest,
         )
 
         active_hooks.on_commit(
@@ -1990,23 +2132,10 @@ def run_loop(
         if _handle_hooks_control(active_hooks, loop_state, checkpoint_commits):
             if not loop_state.schedule_state.is_terminal:
                 stop_reason = "hook_requested_stop"
-                assert loop_state.final_eval is not None and loop_state.best_eval is not None
-                return EngineRunResult(
-                    run_status=RunStatus.STOPPED,
-                    final_loop_state=loop_state,
-                    final_eval=loop_state.final_eval,
-                    best_eval=loop_state.best_eval,
-                    commit_history=tuple(commit_history),
-                    opt_history=tuple(opt_history),
-                    checkpoint_commits=tuple(checkpoint_commits),
-                    stop_reason=stop_reason,
-                    elapsed_seconds=time.perf_counter() - t0_wall,
-                    eval_protocol_digest=proto_digest,
-                )
 
     assert loop_state.final_eval is not None and loop_state.best_eval is not None
     return EngineRunResult(
-        run_status=RunStatus.COMPLETED,
+        run_status=RunStatus.STOPPED if stop_reason else RunStatus.COMPLETED,
         final_loop_state=loop_state,
         final_eval=loop_state.final_eval,
         best_eval=loop_state.best_eval,

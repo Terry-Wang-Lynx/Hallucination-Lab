@@ -1,45 +1,54 @@
 <h1 align="center">Hallucination Lab</h1>
 
-<p align="center">Protein sequence design with AlphaFold 3 distograms</p>
+<p align="center">Hallucination-based protein design with AlphaFold 3</p>
 
-<p align="center">
-  <a href="docs/getting-started.md">Get started</a> ·
-  <a href="examples/README.md">Examples</a> ·
-  <a href="docs/M4-config-and-cli.md">API reference</a> ·
-  <a href="README.zh-CN.md">简体中文</a>
-</p>
+<p align="center"><a href="#installation">Installation</a> · <a href="#usage">Usage</a> · <a href="#examples">Examples</a> · <a href="docs/core-math.md">Method</a> · <a href="https://terry-wang-lynx.github.io/Hallucination-Lab/">Docs</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab architecture based on AlphaFold 3. The trunk predicts a distogram, backpropagation updates the sequence, and Diffusion and Confidence modules stay off."></p>
-<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="Two-row, four-column grid of public reference structures. Solid frames show Binder, Antibodies, Pocket redesign, Multi-chain, and Multi-state with working examples or engine support. Dashed gray frames show planned Ligand binders, Small molecules, and De novo design."></p>
+<p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab optimizes protein sequences using AlphaFold 3 distograms."></p>
 
-Hallucination Lab uses AlphaFold 3 distograms to refine protein sequences. You
-can define your own [loss function and optimizer](docs/M4-config-and-cli.md).
-Each run returns the final sequence (`final`) and the
-[best-scoring sequence](docs/core-math.md) (`best`).
+<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="Reference structures illustrate binder design, antibodies, pocket redesign, and multi-chain and multi-state design. Dashed frames indicate planned features."></p>
 
-<details>
-<summary>Figure credits</summary>
+## Installation
 
-- Architecture redrawn from [Abramson et al., Nature (2024), Fig. 1d](https://www.nature.com/articles/s41586-024-07487-w) with the sequence backpropagation loop.
-- Structure panels use public PDB references rendered in PyMOL and stand independent of the runnable examples. The Small molecules panel shows a 2D caffeine skeletal formula drawn with RDKit.
-- First row shows Binder [9O8L](https://www.rcsb.org/structure/9O8L) (MRGPRX1 with the three-helix binder mM1_060), Antibodies [3OGO](https://www.rcsb.org/structure/3OGO) (single VHH nanobody only), Pocket redesign [8UQF](https://www.rcsb.org/structure/8UQF) (NTF2 scaffold with cortisol), and Ligand binders [1STP](https://www.rcsb.org/structure/1STP) (streptavidin with biotin).
-- Second row shows Multi-chain [4HHB](https://www.rcsb.org/structure/4HHB) (protein only), Multi-state [1URP](https://www.rcsb.org/structure/1URP) and [2DRI](https://www.rcsb.org/structure/2DRI) (open and closed states of RbsB), Small molecules caffeine [CFF](https://www.rcsb.org/ligand/CFF), and De novo design [1QYS](https://www.rcsb.org/structure/1QYS) (Top7).
+Hallucination Lab runs on Linux x86-64 with an NVIDIA GPU, Python 3.12 and an official AlphaFold 3 installation. You will also need authorized access to the AlphaFold 3 model weights.
 
-</details>
+See the [installation guide](docs/getting-started.md#install) for setup instructions and the [CUDA guide](cuda/README.md) for the accelerated backend.
 
-## Getting started
+## Usage
 
-Model runs require Linux, Python 3.12, an NVIDIA GPU, and a separate AlphaFold 3
-installation with authorized weights. See
-[installation and quick start](docs/getting-started.md),
-[testing](docs/getting-started.md#testing-source-checkout), and the
-[performance baseline](docs/performance-baseline.md).
+Hallucination Lab provides a [command-line interface and a Python API](docs/api-and-cli.md). Both use the same configuration options.
 
-## Reproducibility
+Check the installed version and list the available commands.
 
-Recompiling can change the resulting sequences, as documented in
-[known limitations](docs/known-limitations.md).
+```bash
+hallucination-lab --version
+hallucination-lab --help
+```
+
+The [getting started guide](docs/getting-started.md#run-your-first-job) walks through a complete run. To explore the API without a GPU or model weights, use the [offline Python example](examples/in_memory_reference.py) with its mock backend.
+
+## Examples
+
+| Example | What it covers |
+|---|---|
+| [Binder](examples/gfp_binder_probe.toml) | A binder and a fixed protein target |
+| [Antibody](examples/vhh_alfa_probe.toml) | Selected positions in a single-domain antibody (VHH) |
+| [Pocket redesign](examples/pocket_redesign_probe.toml) | A protein pocket with a fixed ligand |
+| [Custom loss and optimizer](examples/custom_extensions.py) | Python extensions and their [configuration](examples/custom_extensions.toml) |
+| [Batch runs](examples/batch_example.toml) | Independent tasks on one GPU with [checkpoint and resume support](docs/batch-runtime.md) |
+
+The [examples guide](examples/README.md) describes each file. The three protein design examples use simple test objectives to demonstrate the workflow.
+
+## Outputs
+
+A completed run saves two sequences. `final` is the sequence from the last step. `best` is the best-scoring sequence across the run.
+
+The [exported results](docs/getting-started.md#inspect-results) include `summary.json` for the run summary and `history.json` for the step-by-step history.
+
+## Citation and license
+
+If you use Hallucination Lab in your research, please cite the [software version you used](CITATION.cff) and AlphaFold 3. Hallucination Lab is distributed under the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for third-party credits.
 
 ---
 
-[Configuration](docs/parameter-reference.md) · [Mathematics](docs/core-math.md) · [Citation](CITATION.cff) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
+[Parameters](docs/parameter-reference.md) · [Troubleshooting](docs/known-limitations.md) · [Contributing](docs/contributing.md) · [Agent guide](AGENTS.md)

@@ -382,7 +382,7 @@ class _SampleEnum(Enum):
 def test_v6_astra2_extension_conflict_beats_read_and_config_api_and_cli(tmp_path: Path) -> None:
     """Conflicting same-role extension declarations MUST fail USAGE before READ or CONFIG."""
     missing_cfg = str(tmp_path / "does_not_exist.toml")
-    example_cfg = str(Path(__file__).resolve().parents[2] / "examples" / "m4_example_config.toml")
+    example_cfg = str(Path(__file__).resolve().parents[2] / "examples" / "custom_extensions.toml")
     assert Path(example_cfg).is_file()
 
     conflict_exts = ExtensionBindings(
@@ -1007,6 +1007,7 @@ def test_v6_bf16_init_vars_npz_exhaustive_and_end_to_end_run_resume(tmp_path: Pa
     )
     cfg = _make_base_config(steps=2, param_dtype="bfloat16")
     cfg["precision"] = {
+        "tier": bf_policy.tier,
         "param_dtype": bf_policy.param_dtype,
         "model_weights_storage_dtype": bf_policy.model_weights_storage_dtype,
         "model_compute_dtype": bf_policy.model_compute_dtype,

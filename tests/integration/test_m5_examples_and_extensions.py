@@ -1,4 +1,4 @@
-"""M5 minimal verification: formal example preflight, probe Loss FP64 math, and independent extension replacement."""
+"""Check the example files, probe loss in float64 and independent extension replacement."""
 
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES_DIR = SOURCE_ROOT / "examples"
 
 CASE_TOMLS = (
-    ("case1_gfp_binder_9f22", EXAMPLES_DIR / "m5_case1_gfp_binder_9f22.toml"),
-    ("case2_vhh_alfa_6i2g", EXAMPLES_DIR / "m5_case2_vhh_alfa_6i2g.toml"),
-    ("case3_pocket_8uqf_cff", EXAMPLES_DIR / "m5_case3_pocket_8uqf_cff.toml"),
+    ("case1_gfp_binder_9f22", EXAMPLES_DIR / "gfp_binder_probe.toml"),
+    ("case2_vhh_alfa_6i2g", EXAMPLES_DIR / "vhh_alfa_probe.toml"),
+    ("case3_pocket_8uqf_cff", EXAMPLES_DIR / "pocket_redesign_probe.toml"),
 )
 
 # 9F22 DARPin chain B sequence prefix (must NOT appear in Case 1)
@@ -42,7 +42,7 @@ def test_m5_examples_public_content_and_preflight(tmp_path: Path) -> None:
     """All 3 formal example TOMLs contain no private paths, preserve exact conversions, and pass read-only check."""
     fake_weights = tmp_path / "af3_dummy.bin"
     fake_weights.write_bytes(b"placeholder")
-    probe_ref = ExtensionRef("examples.m5_probe_loss:build_distogram_bin_probe")
+    probe_ref = ExtensionRef("examples.probe_loss:build_distogram_bin_probe")
 
     for label, path in CASE_TOMLS:
         raw = path.read_text(encoding="utf-8")
@@ -122,7 +122,7 @@ def test_m5_probe_losses_independent_fp64_math_and_fd() -> None:
     import jax
     import jax.numpy as jnp
 
-    from examples.m5_probe_loss import (
+    from examples.probe_loss import (
         build_distogram_bin_probe,
         build_distogram_bin_sq_probe,
     )
@@ -220,9 +220,9 @@ def test_m5_independent_custom_loss_and_optimizer_replacement(tmp_path: Path) ->
     state_id = base_cfg["problem"]["states"][0]["state_id"]
     chain_id = base_cfg["problem"]["states"][0]["chains"][0]["chain_id"]
 
-    probe_ref = ExtensionRef("examples.m5_probe_loss:build_distogram_bin_probe")
-    probe_sq_ref = ExtensionRef("examples.m5_probe_loss:build_distogram_bin_sq_probe")
-    rmsprop_ref = ExtensionRef("examples.m4_custom_extensions:build_clipped_rmsprop")
+    probe_ref = ExtensionRef("examples.probe_loss:build_distogram_bin_probe")
+    probe_sq_ref = ExtensionRef("examples.probe_loss:build_distogram_bin_sq_probe")
+    rmsprop_ref = ExtensionRef("examples.custom_extensions:build_clipped_rmsprop")
 
     # Baseline: Loss A (distogram_bin_probe) + built-in Optimizer A (hallucination_lab.sgd)
     dir_base = tmp_path / "run_base_lossA_optSGD"

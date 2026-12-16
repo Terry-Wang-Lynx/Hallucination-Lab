@@ -1,17 +1,15 @@
-"""M4 Real AlphaFold 3 Public Workflow Proof (API + Normal CLI Path, GPU-Gated).
+"""Exercise a single run, controls and recovery using the installed AF3 model.
 
-IMPORTANT RESOURCE & SCHEDULING GATE:
-This suite NEVER executes on CPU-only runs and NEVER allocates a GPU unless the
-operator explicitly coordinates GPU slots (<= 3 GPUs total on the GPU host including other
-users) and sets:
+For these optional tests, select an idle GPU with CUDA_VISIBLE_DEVICES
+and set the following environment variables.
   HALLUCINATION_LAB_RUN_REAL_AF3=1
   HALLUCINATION_LAB_AF3_WEIGHTS=/path/to/readonly/af3.bin
   JAX_PLATFORMS=cuda   (not cpu)
 All caches (JAX_COMPILATION_CACHE_DIR, XDG_CACHE_HOME, TMPDIR) and outputs must
 remain strictly inside the project root.
 
-PRE-DECLARED GPU CONTINUITY TOLERANCE & SCOPE (declared before execution per M1 §7 / Core C4):
-- Scope of this real AF3 test: verifies all 8 public CLI operations (check, score,
+GPU continuity checks and tolerances
+- This test covers the eight single-job CLI operations (check, score,
   run, status, checkpoint, stop, resume, export) + Python API zero-Diffusion guard,
   exact discrete sequences (0..N, final, best), chain identities, fixed residues
   (68/76 ubiquitin), aa_alphabet digest, eval_protocol_digest, snapshot RNG/schedule
@@ -68,8 +66,8 @@ PURE_HARD_LOSS_REF = "tests.m4_fixtures.extensions:make_pure_hard_loss"
 def _require_real_af3_gpu() -> Path:
     if os.environ.get("HALLUCINATION_LAB_RUN_REAL_AF3", "") != "1":
         pytest.skip(
-            "Set HALLUCINATION_LAB_RUN_REAL_AF3=1 after manager GPU coordination "
-            "(within coordinated host GPU budget) to run M4 real AF3 workflow proof."
+            "Select an idle GPU and set HALLUCINATION_LAB_RUN_REAL_AF3=1 "
+            "to test the real AF3 workflow."
         )
     if os.environ.get("JAX_PLATFORMS", "").strip().lower() == "cpu":
         pytest.skip("M4 real AF3 GPU proof skipped when JAX_PLATFORMS=cpu.")

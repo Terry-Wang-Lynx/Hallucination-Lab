@@ -1,31 +1,14 @@
-"""Authoritative v1 configuration schema, UTF-8 TOML loader, and typed resolver.
+"""Resolve one TOML file or Python mapping into a validated ResolvedConfig.
 
-Strict architectural boundaries (M1 §1, §4, §5):
-- Depends ONLY on Python standard library and ``hallucination_lab.contracts``.
-- ZERO JAX, NumPy, or AF3 imports (importing this module never initializes GPU).
-- Single authoritative ``CONFIG_SCHEMA`` table declaring type, constraints,
-  requiredness, unit, and default for every configurable research parameter
-  (including nested states/chains/templates/bindings/references, schedule
-  phases/curves/adaptive_plateau/presets, eval.loss, and built-in optimizer
-  parameters). All validators derive their defaults directly from ``CONFIG_SCHEMA``.
-- Strict M1 §4–§5 semantics:
-  - One base source per request (UTF-8 TOML file or equivalent typed mapping).
-  - Precedence: explicit ``overrides`` > base source > v1 defaults.
-  - Zero implicit environment variable overrides for business parameters.
-  - Relative paths in a TOML file resolve against that file's parent directory;
-    relative paths in direct mappings or overrides resolve against the
-    invocation working directory (or explicit ``base_dir``).
-  - Validation order: READ (file) -> CONFIG (UTF-8 decode -> TOML syntax ->
-    version == 1 -> raw base fields -> overrides -> merged constraints).
-  - Within each phase, all failing field paths are collected and the
-    lexicographically first field path is deterministically raised.
-  - Overrides NEVER mask raw base errors and NEVER alter version or identity
-    fields (directly or via parent table replacement/clearing).
-  - Non-executable data only: zero ``eval``, ``exec``, ``pickle``, or code loading.
-  - Safe default diagnostics: never embed raw user input values, full paths, or
-    stack traces in ``Diagnostic.message`` while preserving Python exception chains.
-- Preserves M3 ``RunConfig`` and ``resolve_run_config`` intact for backward
-  compatibility with all M3 tests and callers.
+CONFIG_SCHEMA describes each parameter. resolve_config reads the base,
+validates overrides and applies them over the base and defaults, recording
+the source of each setting. A bad base field still fails if overridden.
+_resolve_compute_policy selects the implementation and precision before
+schedule checks. Within a validation phase, the first field in sorted order
+wins. Checking config does not initialize a model or device.
+
+Paths in a TOML file are relative to its parent. A mapping or an override
+uses base_dir, or the working directory if base_dir is omitted.
 """
 
 from __future__ import annotations
@@ -51,16 +34,35 @@ from hallucination_lab.contracts import (
     EvalRngPolicy,
     HallucinationLabError,
     LossMetadata,
+    CUDA_IMPLEMENTATIONS,
+    ComputeBackend,
+    CudaGradPrecision,
+    DEFAULT_CUDA_GRAD_PRECISION,
+    DEFAULT_IMPLEMENTATION,
+    DEFAULT_PRECISION_TIER,
+    ExecutionMode,
+    Implementation,
     MsaSamplingMode,
     MultistateVjpMode,
     ParameterSpec,
     PrecisionPolicy,
+    PrecisionTier,
     ResolvedConfig,
     SCHEMA_VERSION,
+    VALID_COMPUTE_BACKENDS,
+    VALID_CUDA_GRAD_PRECISIONS,
+    VALID_EXECUTION_MODES,
+    VALID_IMPLEMENTATIONS,
     VALID_MSA_SAMPLING_MODES,
+    VALID_PRECISION_TIERS,
+    default_implementation_for_tier,
     freeze_json_value,
+    resolve_default_precision_tier,
+    resolve_execution_plan,
+    resolve_tier_and_implementation,
     sha256_canonical_json,
     thaw_json_value,
+    tier_for_implementation,
     validate_path_value,
 )
 
@@ -128,7 +130,7 @@ _TOP_LEVEL_SECTIONS: Final[frozenset[str]] = frozenset({
     "optimizer",
 })
 
-# Version and identity fields that MUST NEVER be changed via overrides (M1 §4).
+# Version and identity fields that MUST NEVER be changed via overrides.
 IMMUTABLE_OVERRIDE_PATHS: Final[frozenset[str]] = frozenset({
     "version",
     "model.backend",
@@ -161,7 +163,7 @@ BUILTIN_OPTIMIZER_IDS: Final[frozenset[str]] = frozenset({
 })
 
 # ---------------------------------------------------------------------------
-# Single Authoritative Parameter Schema Table (M1 §4)
+# Single Authoritative Parameter Schema Table
 # ---------------------------------------------------------------------------
 
 _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
@@ -218,7 +220,7 @@ _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
         type_name="str",
         default="af3",
         constraints="== 'af3'",
-        description="Model backend identifier (PR1 supports unmodified AF3 Trunk+Distogram only).",
+        description="Model backend. This engine uses the AF3 trunk and distogram head.",
         immutable_override=True,
     ),
     ParameterSpec(
@@ -271,7 +273,62 @@ _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
         constraints="bool",
         description="Enable gradient checkpointing across AF3 recycle iterations.",
     ),
+    ParameterSpec(
+        path="model.implementation",
+        type_name="str",
+        default=DEFAULT_IMPLEMENTATION,
+        constraints="one of {'native', 'balanced_jax', 'balanced_cuda', 'fast'}",
+        description=(
+            "Choose the model implementation independently of execution_mode. By default the balanced tier "
+            "uses balanced_cuda, with FP16/BF16 for prefix passes and TF32 on the final pass. Other options "
+            "are native (AF3 reference), balanced_jax (JAX/XLA) and fast (FP8 prefix, BF16 final pass)."
+        ),
+    ),
+    ParameterSpec(
+        path="model.execution_mode",
+        type_name="str",
+        default="auto",
+        constraints="one of {'auto', 'speed', 'memory'}",
+        description=(
+            "For accelerated runs, auto uses a joint backward pass for up to two states and two_pass for "
+            "three or more. Speed mode favors a joint pass. Memory mode uses two_pass for multiple states. "
+            "Native records the setting without changing computation."
+        ),
+    ),
+    ParameterSpec(
+        path="model.cuda_grad_precision",
+        type_name="str",
+        default=None,
+        nullable=True,
+        constraints="one of {'bf16', 'tf32', 'fp32'} or null (CUDA implementations only)",
+        description=(
+            "Set both forward and backward precision on the differentiable final CUDA pass. Defaults to tf32"
+            " for balanced_cuda and bf16 for fast. Omit this option for native or balanced_jax."
+        ),
+    ),
+    ParameterSpec(
+        path="model.compute_backend",
+        type_name="str",
+        default="pr2_m2",
+        constraints="one of {'native', 'pr2_m1', 'pr2_m2'}",
+        description=(
+            "Advanced execution backend. native uses the reference path. pr2_m1 compiles feature preparation"
+            " and postprocessing and caches static inputs. pr2_m2 also saves memory by recomputing MSA and "
+            "template intermediates. Leave unset to derive the backend from the execution plan."
+        ),
+    ),
     # [precision]
+    ParameterSpec(
+        path="precision.tier",
+        type_name="str",
+        default=DEFAULT_PRECISION_TIER,
+        constraints="one of {'native', 'balanced', 'fast'}",
+        description=(
+            "Select balanced (default), native or fast. Balanced uses balanced_cuda by default and stores "
+            "design variables, losses and optimizer state in FP32. Native keeps the AF3 reference path. Fast"
+            " uses an FP8 prefix and defaults to BF16 for the final pass."
+        ),
+    ),
     ParameterSpec(
         path="precision.param_dtype",
         type_name="str",
@@ -643,7 +700,7 @@ _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
         required=True,
         has_default=False,
         constraints="one of {'protein', 'ligand'}",
-        description="Chain molecular kind (PR1 supports protein and given ligand only).",
+        description="Specify a protein chain or a supplied ligand.",
     ),
     ParameterSpec(
         path="problem.states[].chains[].chain_id",
@@ -744,8 +801,8 @@ _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
         path="problem.states[].chains[].ptms",
         type_name="list",
         default=[],
-        constraints="must be empty list in PR1 (PTMs/modifications unsupported)",
-        description="Post-translational modifications (rejected if non-empty in PR1).",
+        constraints="must be an empty list",
+        description="Post-translational modifications are unsupported.",
     ),
     ParameterSpec(
         path="problem.states[].chains[].ligand_kind",
@@ -1027,7 +1084,7 @@ _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
         type_name="str",
         default="full",
         constraints="one of {'full', 'last_only'}",
-        description="Differentiation strategy across AF3 recycles.",
+        description="Differentiation strategy across AF3 recycles (CUDA implementations resolve omitted default to 'last_only'; non-CUDA keeps 'full').",
     ),
     ParameterSpec(
         path="schedule.phases[].bias_placement",
@@ -1968,7 +2025,7 @@ def _invalid_path_message(field: str, val: Any, reason: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Error helpers, phase error collector & strict file reading (M1 §5)
+# Error helpers, phase error collector & strict file reading
 # ---------------------------------------------------------------------------
 
 def _config_error(field: str, message: str, *, phase: str = "config") -> HallucinationLabError:
@@ -2118,7 +2175,7 @@ def _safe_schema_location(raw_field: str, *, fallback: str = "config") -> tuple[
 
     Returns ``(safe_location, is_exact_known_path)``. Known schema keys and static
     section prefixes are preserved verbatim; unknown keys and arbitrary user map
-    keys are never echoed in default diagnostics (M1 §5).
+    keys are never echoed in default diagnostics.
     """
     if not isinstance(raw_field, str) or not raw_field:
         return fallback, False
@@ -2242,7 +2299,7 @@ def read_bytes_strict(
     field: str,
     phase: str = "read",
 ) -> bytes:
-    """Read raw file bytes with M1 §5 ``READ`` reason classification (missing vs permission)."""
+    """Read raw file bytes with ``READ`` reason classification (missing vs permission)."""
     raw, reason = validate_path_value(path)
     if reason is not None or raw is None:
         raise _usage_error(field, _invalid_path_message(field, path, reason or "type"))
@@ -2296,7 +2353,7 @@ def check_path_readable(
     allow_dir_or_file: bool = False,
     phase: str = "read",
 ) -> Path:
-    """Verify a path exists and is readable without modifying it (M1 §5 READ)."""
+    """Verify a path exists and is readable without modifying it."""
     raw, reason = validate_path_value(path)
     if reason is not None or raw is None:
         raise _usage_error(field, _invalid_path_message(field, path, reason or "type"))
@@ -2419,7 +2476,7 @@ def load_toml_config(
 
 
 def validate_export_format(value: Any, *, field: str = "format") -> Literal["json", "markdown"]:
-    """Validate export format at CONFIG phase per M1 §5."""
+    """Validate export format at CONFIG phase."""
     if not isinstance(value, str) or value not in _ALLOWED_EXPORT_FORMATS:
         raise _config_error(
             field,
@@ -2437,7 +2494,7 @@ def validate_export_format(value: Any, *, field: str = "format") -> Literal["jso
 class DeferredOverrideLiteral:
     """Deferred CLI ``--set`` value literal decoded in Phase 3c (``config.overrides``).
 
-    Preserves M1 §5 error precedence so a broken TOML value literal in ``--set``
+    Preserves error precedence so a broken TOML value literal in ``--set``
     never raises ``CONFIG (2)`` before Stage 1 (USAGE), Stage 2 (READ), or
     earlier Stage 3 phases (decode/syntax/version/raw base fields).
     """
@@ -2603,7 +2660,7 @@ def nest_dotted_overrides(
 
     Sorts all collected syntax/duplicate/parent-child USAGE errors by raw dotted
     key while displaying only safe schema locations in ``Diagnostic.field`` and
-    ``Diagnostic.message`` (M1 §5).
+    ``Diagnostic.message``.
     """
     root: dict[str, Any] = {}
     seen_keys: set[str] = set()
@@ -3478,7 +3535,7 @@ def _validate_run_section(
                 if operation == "run" and not v:
                     errs.add(
                         "run.retain_distograms",
-                        "Persistent run requires run.retain_distograms=true so final and best always preserve per-state Distograms (PR1 4.13).",
+                        "Persistent run requires run.retain_distograms=true so final and best always preserve per-state Distograms.",
                     )
                 else:
                     out[key] = v
@@ -3519,6 +3576,28 @@ def _validate_model_section(raw: Mapping[Any, Any], origin_dir: Path, errs: _Err
             v = _check_bool(val, "model.remat_recycle", errs)
             if v is not _INVALID:
                 out[key] = v
+        elif key == "implementation":
+            v = _check_str(val, "model.implementation", errs, allowed=VALID_IMPLEMENTATIONS)
+            if v is not _INVALID:
+                out[key] = v
+        elif key == "execution_mode":
+            v = _check_str(val, "model.execution_mode", errs, allowed=VALID_EXECUTION_MODES)
+            if v is not _INVALID:
+                out[key] = v
+        elif key == "cuda_grad_precision":
+            v = _check_str(
+                val,
+                "model.cuda_grad_precision",
+                errs,
+                allowed=VALID_CUDA_GRAD_PRECISIONS,
+                nullable=True,
+            )
+            if v is not _INVALID:
+                out[key] = v
+        elif key == "compute_backend":
+            v = _check_str(val, "model.compute_backend", errs, allowed=VALID_COMPUTE_BACKENDS)
+            if v is not _INVALID:
+                out[key] = v
     return out
 
 
@@ -3528,7 +3607,9 @@ def _validate_precision_section(raw: Mapping[Any, Any], errs: _ErrorCollector) -
     out: dict[str, Any] = {}
     for key in keys:
         val = raw[key]
-        if key in ("param_dtype", "output_dtype", "loss_dtype", "model_compute_dtype"):
+        if key == "tier":
+            v = _check_str(val, "precision.tier", errs, allowed=VALID_PRECISION_TIERS)
+        elif key in ("param_dtype", "output_dtype", "loss_dtype", "model_compute_dtype"):
             v = _check_str(val, f"precision.{key}", errs, allowed=_ALLOWED_FLOAT_DTYPES)
         elif key == "model_weights_storage_dtype":
             v = _check_str(val, f"precision.{key}", errs, allowed=_ALLOWED_WEIGHT_STORAGE_DTYPES)
@@ -3557,6 +3638,17 @@ def _validate_precision_section(raw: Mapping[Any, Any], errs: _ErrorCollector) -
             errs.add(
                 "precision",
                 "Incompatible precision.model_weights_storage_dtype='float64' with model_compute_dtype='bfloat16'.",
+            )
+    if out.get("tier") in ("balanced", "fast"):
+        if "model_compute_dtype" in out and out["model_compute_dtype"] != "bfloat16":
+            errs.add(
+                "precision",
+                f"precision.tier={out['tier']!r} currently requires model_compute_dtype='bfloat16'.",
+            )
+        if out.get("model_weights_storage_dtype") == "float64":
+            errs.add(
+                "precision",
+                f"Incompatible precision.model_weights_storage_dtype='float64' with precision.tier={out['tier']!r}.",
             )
     return out
 
@@ -4476,7 +4568,7 @@ def _validate_chain_spec(
                 if set(eff_seq) - _AA_SET:
                     errs.add(
                         f"{prefix}.sequence",
-                        "Unsupported amino acid letter(s) in protein sequence; PR1 supports standard 20 AA only.",
+                        "Unsupported amino acid letter(s) in protein sequence; only the 20 standard amino acids are supported.",
                     )
                 if eff_len is not None and eff_len != len(eff_seq):
                     errs.add(f"{prefix}.length", "length disagrees with len(sequence).")
@@ -4487,7 +4579,7 @@ def _validate_chain_spec(
             if not isinstance(ptms_val, (list, tuple)):
                 errs.add(f"{prefix}.ptms", f"{prefix}.ptms must be an empty list, got {type(ptms_val).__name__}.")
             elif len(ptms_val) > 0:
-                errs.add(f"{prefix}.ptms", "PTMs/modifications are not supported in PR1.")
+                errs.add(f"{prefix}.ptms", "PTMs/modifications are unsupported.")
 
         norm_fixed: dict[str, str] | None = None
         if "fixed_residues" in key_set and raw["fixed_residues"] is not None:
@@ -5033,7 +5125,7 @@ def _validate_problem_section(raw: Mapping[Any, Any], origin_dir: Path, errs: _E
                         if set(seq) - _AA_SET:
                             errs.add(
                                 "problem.init_sequences",
-                                "Sequence contains unsupported amino acid letter(s); PR1 supports standard 20 AA only.",
+                                "Sequence contains unsupported amino acid letter(s); only the 20 standard amino acids are supported.",
                                 sort_key=f"problem.init_sequences.{vid}",
                             )
                         else:
@@ -5183,13 +5275,13 @@ def _check_immutable_overrides(
             if path in IMMUTABLE_OVERRIDE_PATHS:
                 errs.add(
                     path,
-                    f"Field '{path}' is a version or identity field and cannot be changed via overrides (M1 §4).",
+                    f"Field '{path}' is a version or identity field and cannot be changed via overrides.",
                 )
                 continue
             if path in _IMMUTABLE_PARENT_PATHS and not isinstance(v, Mapping):
                 errs.add(
                     path,
-                    f"Field '{path}' contains version or identity fields and cannot be cleared or replaced via overrides (M1 §4).",
+                    f"Field '{path}' contains version or identity fields and cannot be cleared or replaced via overrides.",
                 )
                 if path == "model":
                     errs.mark_source_path_blocker("model.weights_path")
@@ -5381,7 +5473,7 @@ def _default_config_tree() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Request Version Validation & Built-in Optimizer Precision Guard (M1 §5 CONFIG)
+# Request Version Validation & Built-in Optimizer Precision Guard (CONFIG)
 # ---------------------------------------------------------------------------
 
 def validate_request_version(
@@ -5870,7 +5962,7 @@ def _collect_builtin_optimizer_precision_errors(
     Integrates into ``resolve_config``'s ``config.merged`` collector for ``operation='run'``
     and powers standalone ``validate_builtin_optimizer_precision`` for ``resume`` /
     ``check(resume)`` so both paths share one authoritative rule and preserve same-stage
-    lexicographic field precedence (M1 §5).
+    lexicographic field precedence.
     """
     if not isinstance(effective_cfg, Mapping):
         return
@@ -6044,6 +6136,127 @@ def validate_builtin_optimizer_precision(
     errs.raise_first()
 
 
+def _resolve_compute_policy(
+    effective: dict[str, Any],
+    sources: dict[str, str],
+    merged_errs: _ErrorCollector,
+) -> PrecisionPolicy | None:
+    """Apply compute defaults in place and record where the chosen tier came from.
+
+    An explicit implementation determines its tier. Preserve conflicts for
+    the normal field-ordered error collector instead of failing early.
+    """
+    model_eff = effective["model"]
+    prec_eff = effective["precision"]
+    tier_source = sources.get("precision.tier", "default")
+    implementation_source = sources.get("model.implementation", "default")
+    explicit_tier = tier_source in ("config", "override")
+    explicit_impl = implementation_source in ("config", "override")
+    has_explicit_cuda_precision = sources.get("model.cuda_grad_precision", "default") in ("config", "override")
+    explicit_backend = (
+        model_eff.get("compute_backend")
+        if sources.get("model.compute_backend") in ("config", "override")
+        else None
+    )
+    default_tier = resolve_default_precision_tier(
+        explicit_precision_tier=explicit_tier,
+        explicit_implementation=explicit_impl,
+        explicit_cuda_grad_precision=has_explicit_cuda_precision,
+        explicit_compute_backend=explicit_backend,
+    )
+    # Legacy backend-only and high-precision configurations keep their native defaults.
+    if (
+        not explicit_tier
+        and not explicit_impl
+        and not has_explicit_cuda_precision
+        and (
+            default_tier == "native"
+            or prec_eff.get("model_compute_dtype", "bfloat16") != "bfloat16"
+            or prec_eff.get("model_weights_storage_dtype", "native_mixed_bf16_fp32") == "float64"
+        )
+    ):
+        prec_eff["tier"] = "native"
+    if explicit_impl:
+        raw_impl = model_eff["implementation"]
+        derived_tier = tier_for_implementation(raw_impl)
+        if implementation_source == "override" and tier_source != "override":
+            prec_eff["tier"] = derived_tier
+            sources["precision.tier"] = "override"
+            explicit_tier = True
+        elif not explicit_tier:
+            prec_eff["tier"] = derived_tier
+            sources["precision.tier"] = implementation_source
+            explicit_tier = True
+        elif prec_eff.get("tier") != derived_tier:
+            merged_errs.add(
+                "model.implementation",
+                f"Conflicting precision.tier={prec_eff.get('tier')!r} and "
+                f"model.implementation={raw_impl!r}: {raw_impl!r} requires precision.tier={derived_tier!r}.",
+            )
+    else:
+        model_eff["implementation"] = default_implementation_for_tier(
+            prec_eff.get("tier", DEFAULT_PRECISION_TIER)
+        )
+
+    precision_policy: PrecisionPolicy | None = None
+    try:
+        precision_policy = PrecisionPolicy(**dict(prec_eff))
+    except (TypeError, ValueError) as exc:
+        merged_errs.add("precision", f"Invalid precision policy ({type(exc).__name__}).", cause=exc)
+
+    if precision_policy is not None:
+        cuda_precision = (
+            model_eff.get("cuda_grad_precision")
+            if sources.get("model.cuda_grad_precision") in ("config", "override")
+            else None
+        )
+        states_eff = (
+            effective["problem"].get("states")
+            if isinstance(effective.get("problem"), Mapping)
+            else None
+        )
+        num_states_eff = len(states_eff) if isinstance(states_eff, list) and states_eff else None
+        max_bucket_eff: int | None = None
+        if isinstance(states_eff, list):
+            buckets: list[int] = []
+            for st in states_eff:
+                if isinstance(st, Mapping) and isinstance(st.get("token_buckets"), list):
+                    for b in st["token_buckets"]:
+                        if isinstance(b, int) and not isinstance(b, bool):
+                            buckets.append(int(b))
+            if buckets:
+                max_bucket_eff = max(buckets)
+        if tier_for_implementation(model_eff["implementation"]) == precision_policy.tier:
+            cuda_precision_valid = True
+            if cuda_precision is not None and model_eff["implementation"] not in CUDA_IMPLEMENTATIONS:
+                cuda_precision_valid = False
+                merged_errs.add(
+                    "model.cuda_grad_precision",
+                    "model.cuda_grad_precision is only valid for CUDA implementations ['balanced_cuda', 'fast'].",
+                )
+            try:
+                exec_plan = resolve_execution_plan(
+                    precision_tier=precision_policy.tier,
+                    execution_mode=model_eff.get("execution_mode", "auto"),
+                    implementation=model_eff["implementation"],
+                    explicit_compute_backend=explicit_backend,
+                    explicit_precision_tier=explicit_tier,
+                    explicit_implementation=explicit_impl,
+                    cuda_grad_precision=cuda_precision if cuda_precision_valid else None,
+                    num_states=num_states_eff,
+                    max_token_bucket=max_bucket_eff,
+                    vjp_mode=effective["run"].get("vjp_mode", "auto"),
+                )
+                model_eff["compute_backend"] = exec_plan["effective_compute_backend"]
+                model_eff["implementation"] = exec_plan["implementation"]
+                # Store the implementation-specific default explicitly so a snapshot
+                # retains the same precision when loaded by a later release.
+                model_eff["cuda_grad_precision"] = exec_plan["effective_cuda_grad_precision"]
+            except ValueError as exc:
+                merged_errs.add("model.compute_backend", str(exc), cause=exc)
+    return precision_policy
+
+
 def resolve_config(
     *,
     config_path: str | os.PathLike[str] | None = None,
@@ -6212,7 +6425,7 @@ def resolve_config(
 
     # Stage 2b READ hook: once decode/syntax/version and container/path structure are parsed and merged,
     # verify determinable declared external source files exist & are readable BEFORE raising unrelated
-    # base/overrides/merged/candidate CONFIG errors (M1 §5).
+    # base/overrides/merged/candidate CONFIG errors.
     if _pre_merged_read_hook is not None:
         blockers = base_errs.source_path_blockers + (ov_errs.source_path_blockers if ov_errs is not None else ())
         _pre_merged_read_hook(effective, blocked_paths=blockers)
@@ -6301,12 +6514,9 @@ def resolve_config(
     elif not allow_missing_optimizer and operation == "run":
         merged_errs.add("optimizer", "Configuration requires an [optimizer] section.")
 
-    # 4. [precision]
-    precision_policy: PrecisionPolicy | None = None
-    try:
-        precision_policy = PrecisionPolicy(**dict(effective["precision"]))
-    except (TypeError, ValueError) as exc:
-        merged_errs.add("precision", f"Invalid precision policy ({type(exc).__name__}).", cause=exc)
+    # Resolve the backend before validating implementation-specific schedule defaults.
+    precision_policy = _resolve_compute_policy(effective, sources, merged_errs)
+    model_eff = effective["model"]
 
     # 5. [problem]
     prob_eff = effective["problem"]
@@ -6385,7 +6595,7 @@ def resolve_config(
     if operation == "run" and not effective["run"]["retain_distograms"]:
         merged_errs.add(
             "run.retain_distograms",
-            "Persistent run requires run.retain_distograms=true so final and best always preserve per-state Distograms (PR1 4.13).",
+            "Persistent run requires run.retain_distograms=true so final and best always preserve per-state Distograms.",
         )
 
     # 7. [schedule]
@@ -6449,6 +6659,15 @@ def resolve_config(
                     merged_errs,
                     terminal_only=True,
                 )
+            if isinstance(model_eff, Mapping) and model_eff.get("implementation") in CUDA_IMPLEMENTATIONS:
+                if isinstance(phases, list):
+                    for i, ep in enumerate(phases):
+                        if isinstance(ep, dict):
+                            rgm_key = _append_source_key(_append_source_index("schedule.phases", i), "recycle_grad_mode")
+                            if sources.get(rgm_key) == "default":
+                                ep["recycle_grad_mode"] = "last_only"
+                if isinstance(term_spec, dict) and sources.get("schedule.terminal_spec.recycle_grad_mode") == "default":
+                    term_spec["recycle_grad_mode"] = "last_only"
             _check_last_phase_end_consistency(sched, merged_errs)
             if operation == "run":
                 if not phases and term_spec is None:
@@ -6468,12 +6687,24 @@ def resolve_config(
                 if ck not in sched:
                     sched[ck] = cdef
                     sources.setdefault(_append_source_key("schedule", ck), "default")
+            if (
+                isinstance(model_eff, Mapping)
+                and model_eff.get("implementation") in CUDA_IMPLEMENTATIONS
+                and sources.get("schedule.recycle_grad_mode") == "default"
+            ):
+                sched["recycle_grad_mode"] = "last_only"
             _check_phase_mode_consistency(sched, "schedule", merged_errs, terminal_only=True)
         else:
             for pk, pdef in sorted(_schema_defaults_map(f"schedule.{sched_kind}").items()):
                 if pk not in sched:
                     sched[pk] = pdef
                     sources.setdefault(_append_source_key("schedule", pk), "default")
+            if (
+                isinstance(model_eff, Mapping)
+                and model_eff.get("implementation") in CUDA_IMPLEMENTATIONS
+                and sources.get("schedule.recycle_grad_mode") == "default"
+            ):
+                sched["recycle_grad_mode"] = "last_only"
         if sched:
             sources.pop("schedule", None)
             if operation == "run":
@@ -6538,7 +6769,7 @@ def resolve_config(
     merged_errs.raise_first()
     assert precision_policy is not None
 
-    effective["precision"] = _precision_policy_to_dict(precision_policy)
+    effective["precision"] = _precision_policy_to_dict(precision_policy, include_default_tier=True)
 
     raw_snapshot = _canonicalize_raw(raw_base_map)
     effective_frozen = freeze_json_value(effective)
@@ -6555,7 +6786,7 @@ def resolve_config(
 
 
 # ---------------------------------------------------------------------------
-# M3 Backward-Compatible Minimal Typed RunConfig & resolve_run_config
+# Typed configuration for the in-memory API
 # ---------------------------------------------------------------------------
 
 _RUN_CONFIG_FIELDS: Final[tuple[str, ...]] = (
@@ -6573,6 +6804,10 @@ _RUN_CONFIG_FIELDS: Final[tuple[str, ...]] = (
     "remat_recycle",
     "msa_sampling",
     "num_msa",
+    "implementation",
+    "execution_mode",
+    "cuda_grad_precision",
+    "compute_backend",
     "model_weights_path",
     "model_name",
 )
@@ -6580,9 +6815,13 @@ _RUN_CONFIG_FIELD_SET: Final[frozenset[str]] = frozenset(_RUN_CONFIG_FIELDS)
 _IMMUTABLE_OVERRIDE_FIELDS: Final[frozenset[str]] = frozenset({"version", "model_name"})
 
 
-def _precision_policy_to_dict(policy: PrecisionPolicy) -> dict[str, Any]:
+def _precision_policy_to_dict(
+    policy: PrecisionPolicy,
+    *,
+    include_default_tier: bool = False,
+) -> dict[str, Any]:
     policy.verify_digest()
-    return {
+    out = {
         "version": policy.version,
         "param_dtype": policy.param_dtype,
         "model_weights_storage_dtype": policy.model_weights_storage_dtype,
@@ -6596,6 +6835,9 @@ def _precision_policy_to_dict(policy: PrecisionPolicy) -> dict[str, Any]:
         "mask_dtype": policy.mask_dtype,
         "policy_digest": policy.policy_digest,
     }
+    if include_default_tier or policy.tier != "native":
+        out["tier"] = policy.tier
+    return out
 
 
 def _coerce_precision_policy(value: Any, *, field: str = "precision_policy") -> PrecisionPolicy:
@@ -6710,6 +6952,44 @@ def _validate_field_value(name: str, value: Any, *, phase: str = "config") -> An
                 phase=phase,
             )
         return value
+    if name == "implementation":
+        if value is None:
+            return None
+        if not isinstance(value, str) or value not in VALID_IMPLEMENTATIONS:
+            raise _config_error(
+                name,
+                f"implementation must be one of {sorted(VALID_IMPLEMENTATIONS)}, got {value!r}.",
+                phase=phase,
+            )
+        return value
+    if name == "execution_mode":
+        if not isinstance(value, str) or value not in VALID_EXECUTION_MODES:
+            raise _config_error(
+                name,
+                f"execution_mode must be one of {sorted(VALID_EXECUTION_MODES)}, got {value!r}.",
+                phase=phase,
+            )
+        return value
+    if name == "cuda_grad_precision":
+        if value is None:
+            return None
+        if not isinstance(value, str) or value not in VALID_CUDA_GRAD_PRECISIONS:
+            raise _config_error(
+                name,
+                f"cuda_grad_precision must be one of {sorted(VALID_CUDA_GRAD_PRECISIONS)} or None.",
+                phase=phase,
+            )
+        return value
+    if name == "compute_backend":
+        if value is None:
+            return None
+        if not isinstance(value, str) or value not in VALID_COMPUTE_BACKENDS:
+            raise _config_error(
+                name,
+                f"compute_backend must be one of {sorted(VALID_COMPUTE_BACKENDS)}, got {value!r}.",
+                phase=phase,
+            )
+        return value
     if name == "num_msa":
         if value is None:
             return None
@@ -6747,7 +7027,7 @@ def _validate_mapping_fields(
             errs.add(phase, f"{phase} keys must be non-empty strings, got {type(key).__name__}.")
             continue
         if forbid_immutable and key in _IMMUTABLE_OVERRIDE_FIELDS:
-            errs.add(key, f"Field '{key}' cannot be changed via overrides (M1 §4).")
+            errs.add(key, f"Field '{key}' cannot be changed via overrides.")
             continue
         if key not in _RUN_CONFIG_FIELD_SET:
             safe_loc = "overrides" if phase == "config.overrides" else "config"
@@ -6763,14 +7043,12 @@ def _validate_mapping_fields(
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class RunConfig:
-    """Minimal typed M3 configuration for ``check_problem``, ``score_candidate``, and ``run_in_memory``."""
+    """Typed configuration for ``check_problem``, ``score_candidate``, and ``run_in_memory``."""
 
     version: int = SCHEMA_VERSION
     root_seed: int = 0
     eval_seed: int | None = None
-    precision_policy: PrecisionPolicy = dataclasses.field(
-        default_factory=PrecisionPolicy.native_af3
-    )
+    precision_policy: PrecisionPolicy | None = None
     eval_atomic_feature_mode: AtomicFeatureMode = "dynamic_argmax"
     eval_recycle_count: int = 0
     eval_rng_policy: EvalRngPolicy = "fixed"
@@ -6781,17 +7059,85 @@ class RunConfig:
     remat_recycle: bool = True
     msa_sampling: MsaSamplingMode = "af3"
     num_msa: int | None = None
+    implementation: Implementation | None = None
+    execution_mode: ExecutionMode = "auto"
+    # Forward and backward use the same final-pass precision. If omitted,
+    # balanced_cuda selects TF32 and fast selects BF16. Only CUDA paths
+    # accept an explicit value (tf32, bf16 or fp32).
+    cuda_grad_precision: CudaGradPrecision | None = None
+    compute_backend: ComputeBackend | None = None
     model_weights_path: str | None = None
     model_name: str | None = None
 
     def __post_init__(self) -> None:
+        raw_pp = self.precision_policy
+        raw_impl = _validate_field_value("implementation", self.implementation)
+        raw_cgp = _validate_field_value("cuda_grad_precision", self.cuda_grad_precision)
+        raw_cb = _validate_field_value("compute_backend", self.compute_backend)
+        object.__setattr__(self, "_explicit_precision_policy", raw_pp is not None)
+        object.__setattr__(self, "_explicit_implementation", raw_impl is not None)
+        object.__setattr__(self, "_explicit_cuda_grad_precision", raw_cgp is not None)
+        object.__setattr__(self, "_explicit_compute_backend", raw_cb is not None)
+        object.__setattr__(self, "implementation", raw_impl)
+        if raw_pp is None:
+            if raw_impl == "native":
+                resolved_pp = PrecisionPolicy.native_af3()
+            elif raw_impl == "fast":
+                resolved_pp = PrecisionPolicy.fast_af3()
+            elif raw_impl in ("balanced_cuda", "balanced_jax"):
+                resolved_pp = PrecisionPolicy.balanced_af3()
+            else:
+                default_rc_tier = resolve_default_precision_tier(
+                    explicit_precision_tier=False,
+                    explicit_implementation=False,
+                    explicit_cuda_grad_precision=(raw_cgp is not None),
+                    explicit_compute_backend=raw_cb,
+                )
+                resolved_pp = (
+                    PrecisionPolicy.native_af3()
+                    if default_rc_tier == "native"
+                    else PrecisionPolicy.balanced_af3()
+                )
+            object.__setattr__(self, "precision_policy", resolved_pp)
         for field_name in _RUN_CONFIG_FIELDS:
             coerced = _validate_field_value(field_name, getattr(self, field_name))
             object.__setattr__(self, field_name, coerced)
+        try:
+            _, eff_impl = resolve_tier_and_implementation(
+                precision_tier=self.precision_policy.tier,
+                implementation=self.implementation,
+            )
+        except ValueError as exc:
+            raise _config_error("implementation", str(exc)) from exc
+        object.__setattr__(self, "implementation", eff_impl)
+        if raw_cgp is not None and eff_impl not in CUDA_IMPLEMENTATIONS:
+            raise _config_error(
+                "cuda_grad_precision",
+                "cuda_grad_precision is only valid for CUDA implementations ['balanced_cuda', 'fast'].",
+            )
+        try:
+            plan = resolve_execution_plan(
+                precision_tier=self.precision_policy.tier,
+                execution_mode=self.execution_mode,
+                implementation=eff_impl,
+                explicit_compute_backend=self.compute_backend,
+                explicit_precision_tier=(raw_pp is not None),
+                explicit_implementation=(raw_impl is not None),
+                cuda_grad_precision=raw_cgp,
+                vjp_mode=self.vjp_mode,
+            )
+        except ValueError as exc:
+            raise _config_error("compute_backend", str(exc)) from exc
+        object.__setattr__(self, "compute_backend", plan["effective_compute_backend"])
+        object.__setattr__(self, "cuda_grad_precision", plan["effective_cuda_grad_precision"])
+
+    @property
+    def precision_tier(self) -> PrecisionTier:
+        return self.precision_policy.tier
 
     def to_mapping(self) -> dict[str, Any]:
         """Serialize to canonical JSON-compatible mapping."""
-        return {
+        out: dict[str, Any] = {
             "version": self.version,
             "root_seed": self.root_seed,
             "eval_seed": self.eval_seed,
@@ -6806,9 +7152,19 @@ class RunConfig:
             "remat_recycle": self.remat_recycle,
             "msa_sampling": self.msa_sampling,
             "num_msa": self.num_msa,
+            "compute_backend": self.compute_backend,
             "model_weights_path": self.model_weights_path,
             "model_name": self.model_name,
         }
+        if self.execution_mode != "auto":
+            out["execution_mode"] = self.execution_mode
+        if self.implementation != "native":
+            out["implementation"] = self.implementation
+        # Always emit explicit cuda_grad_precision for CUDA implementations so new configs/snapshots
+        # unambiguously carry their resolved precision (None and explicit default still share digest).
+        if self.cuda_grad_precision is not None:
+            out["cuda_grad_precision"] = self.cuda_grad_precision
+        return out
 
     def build_eval_protocol(self, eval_loss_metadata: LossMetadata) -> EvalProtocol:
         """Build a frozen pure-hard ``EvalProtocol`` from this config and ``LossMetadata``."""
@@ -6835,7 +7191,7 @@ def resolve_run_config(
     *,
     overrides: Mapping[str, Any] | None = None,
 ) -> tuple[RunConfig, ResolvedConfig]:
-    """Validate and resolve a ``RunConfig`` into ``(effective_config, ResolvedConfig)`` (M3 API)."""
+    """Validate and resolve a ``RunConfig`` into ``(effective_config, ResolvedConfig)``."""
     defaults = RunConfig()
     default_values = {f: getattr(defaults, f) for f in _RUN_CONFIG_FIELDS}
 
@@ -6878,8 +7234,69 @@ def resolve_run_config(
             effective_kwargs[field_name] = base_values[field_name]
             sources[field_name] = "config"
         else:
-            effective_kwargs[field_name] = default_values[field_name]
+            effective_kwargs[field_name] = (
+                None
+                if field_name in ("compute_backend", "cuda_grad_precision", "implementation", "precision_policy")
+                else default_values[field_name]
+            )
             sources[field_name] = "default"
+
+    # Track whether base explicitly pinned precision_policy / implementation / compute_backend.
+    if isinstance(base, RunConfig):
+        base_explicit_pp = bool(getattr(base, "_explicit_precision_policy", False))
+        base_explicit_impl = bool(
+            getattr(base, "_explicit_implementation", False)
+            or base.implementation != default_implementation_for_tier(base.precision_policy.tier)
+        )
+        base_explicit_cb = bool(getattr(base, "_explicit_compute_backend", False))
+        base_explicit_cgp = bool(getattr(base, "_explicit_cuda_grad_precision", False))
+        if not base_explicit_pp and "precision_policy" not in override_values:
+            effective_kwargs["precision_policy"] = None
+            sources["precision_policy"] = "default"
+        if not base_explicit_impl and "implementation" not in override_values:
+            effective_kwargs["implementation"] = None
+            sources["implementation"] = "default"
+        if not base_explicit_cb and "compute_backend" not in override_values:
+            effective_kwargs["compute_backend"] = None
+            sources["compute_backend"] = "default"
+        if not base_explicit_cgp and "cuda_grad_precision" not in override_values:
+            effective_kwargs["cuda_grad_precision"] = None
+            sources["cuda_grad_precision"] = "default"
+    else:
+        base_explicit_pp = "precision_policy" in base_values and base_values["precision_policy"] is not None
+        base_explicit_impl = "implementation" in base_values and base_values["implementation"] is not None
+        base_explicit_cb = "compute_backend" in base_values and base_values["compute_backend"] is not None
+        base_explicit_cgp = "cuda_grad_precision" in base_values and base_values["cuda_grad_precision"] is not None
+
+    # Re-derive dependent execution fields uniformly across RunConfig and Mapping bases:
+    # 1) Overriding precision_policy without overriding implementation:
+    #    - Same tier -> KEEP explicit implementation (e.g., balanced_cuda stays balanced_cuda).
+    #    - Cross tier -> reject if base explicitly pinned implementation (matches TOML/CLI),
+    #      otherwise allow RunConfig to derive the default implementation for the new tier.
+    if (
+        "implementation" not in override_values
+        and "precision_policy" in override_values
+        and override_values["precision_policy"] is not None
+    ):
+        cur_impl = effective_kwargs.get("implementation")
+        new_tier = override_values["precision_policy"].tier
+        if cur_impl is not None and tier_for_implementation(cur_impl) != new_tier and not base_explicit_impl:
+            effective_kwargs["implementation"] = None
+    # 2) Overriding implementation without overriding precision_policy:
+    #    - Cross tier -> clear base precision_policy so RunConfig derives the matching tier policy
+    #      (matches TOML/CLI where overriding model.implementation supersedes base precision.tier).
+    #    - Same tier -> keep base precision_policy knobs (e.g., use_glu_kernel).
+    if (
+        "precision_policy" not in override_values
+        and "implementation" in override_values
+        and override_values["implementation"] is not None
+    ):
+        cur_pp = effective_kwargs.get("precision_policy")
+        ov_tier = tier_for_implementation(override_values["implementation"])
+        if cur_pp is not None and cur_pp.tier != ov_tier:
+            effective_kwargs["precision_policy"] = None
+    # 3) Explicit base compute_backend is preserved across overrides (only derived compute_backend
+    #    was cleared above to None so RunConfig re-derives it), matching Mapping/TOML/CLI semantics.
 
     effective_cfg = RunConfig(**effective_kwargs)
     effective_map = effective_cfg.to_mapping()

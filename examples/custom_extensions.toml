@@ -1,6 +1,9 @@
-# Public M4 example configuration (UTF-8 TOML, schema version = 1)
-# Supply official AF3 weights at runtime via:
+# Example configuration using a custom Loss and custom Optimizer (schema version = 1)
+# Supply authorized AlphaFold 3 weights at runtime via:
 #   --set 'model.weights_path="/path/to/af3.bin"'
+# Bind extensions via:
+#   --loss-impl examples.custom_extensions:build_contact_loss \
+#   --optimizer-impl examples.custom_extensions:build_clipped_rmsprop
 version = 1
 
 [run]
@@ -13,7 +16,7 @@ retain_distograms = true
 [model]
 backend = "af3"
 num_msa = 1024
-msa_sampling = "af3"  # "af3" (default, official per-recycle sampling) | "fixed" (deterministic per-state selection)
+msa_sampling = "af3"  # "af3" (default; native CUDA for R=0, JAX fallback for R>0 & num_msa>1) | "fixed" (required for native CUDA R>0 with num_msa>1)
 remat_pairformer = true
 remat_recycle = true
 

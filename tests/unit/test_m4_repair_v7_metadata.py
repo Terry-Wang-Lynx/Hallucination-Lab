@@ -401,6 +401,9 @@ def _make_nested_test_config(*, steps: int = 3) -> dict[str, Any]:
             "backend": "af3",
             "num_msa": 1024,
         },
+        "precision": {
+            "tier": "native",
+        },
         "eval": {
             "atomic_feature_mode": "dynamic_argmax",
             "recycle_count": 0,
