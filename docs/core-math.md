@@ -14,120 +14,206 @@ TOML / Python Spec (inputs.py)
   -> User Loss (loss.py: single-state or multistate)
   -> Reverse-Mode VJP (backward.py / multistate.py: joint or two_pass)
   -> Optimizer Step (optimizer.py: Adam / SGD / custom)
-  -> Schedule Advance & Pure-Hard Eval (schedule.py / engine.py)
-  -> Snapshot & final / best Selection (storage.py / results.py)
+  -> Advance the schedule and score the discrete sequence (schedule.py / engine.py)
+  -> Record the result and update final and best (storage.py / results.py)
 ```
 
-Only `DesignVars` (editable protein sequence tensors) are differentiable optimization variables.
+Only the editable protein sequence tensors in `DesignVars` are differentiable optimization variables.
 
 ## Inputs, alphabet, and design bindings
 
-- Alphabet (`problem.aa_alphabet`): Explicit ordering of the 20 standard amino acids (default AF3 canonical order `A,R,N,D,C,Q,E,G,H,I,L,K,M,F,P,S,T,W,Y,V`, indices `0..19`), bound by SHA-256 `alphabet_digest`. Any permutation maps to AF3 channels via exact index gather $\pi$ / $\pi^{-1}$ with zero rounding error.
-- Four-axis layout:
-  - Run-static `StateTopologyMap` (per state $s$): chain axis $C_s$, protein residue axis $R_s$ (20 standard amino acids only; ligands do not occupy $R_s$), and token axis $T_s \ge R_s$ (1 token per protein residue; ligands expand by AF3 heavy-atom tokenization with `token_to_residue == -1`).
-  - Per-step `StepAtomMap` (built outside JAX tracing from the active hard sequence): atom axis $A_s$, `atom_to_token`, `token_atom_spans`, `chain_atom_spans`, padding buckets `(token_bucket, atom_bucket)`, and `atom_map_digest`.
-- Design bindings: `DesignSpace` declares global variable lengths `{var_id: L_v}` ($L_v > 0$). Per-state `DesignBinding` maps `(var_id, var_indices)` to 0-based chain-local `residue_indices`. One slot `(var_id, k)` can bind to multiple positions within or across states. Bindings must partition `editable_residue_mask` exactly once with no overlap, gap, fixed-region intrusion, or (in `run` mode) unused slots. Fixed residues stay frozen (`stop_gradient`).
-- Entities: Accepts standard 20-AA protein chains and ligands (`CCD`, `SMILES`, `user_ccd`). Rejects DNA, RNA, non-standard amino acids, and post-translational modifications.
+The `problem.aa_alphabet` setting defines an explicit ordering of the 20 standard amino acids and is bound by the SHA-256 `alphabet_digest`. By default, it uses the AF3 canonical order `A,R,N,D,C,Q,E,G,H,I,L,K,M,F,P,S,T,W,Y,V` with indices `0..19`. Any permutation maps to AF3 channels through exact index gathers `π` and `π⁻¹` with zero rounding error.
+
+Each state `s` uses a four-axis layout. The run-static `StateTopologyMap` defines the chain axis `C_s`, the protein residue axis `R_s`, and the token axis `T_s ≥ R_s`. The residue axis `R_s` holds only the 20 standard amino acids, and ligands do not occupy `R_s`. Each protein residue maps to one token on `T_s`, while ligands expand under AF3 heavy-atom tokenization with `token_to_residue == -1`.
+
+The per-step `StepAtomMap` defines the fourth axis, the atom axis `A_s`, and is built outside JAX tracing from the active hard sequence. Alongside `A_s`, `StepAtomMap` stores `atom_to_token`, `token_atom_spans`, `chain_atom_spans`, the padding buckets `(token_bucket, atom_bucket)`, and `atom_map_digest`.
+
+`DesignSpace` declares global variable lengths `{var_id: L_v}` with `L_v > 0`. For each state, `DesignBinding` maps `(var_id, var_indices)` to 0-based chain-local `residue_indices`. One slot `(var_id, k)` can bind to multiple positions within a state or across states. Together, the bindings must partition `editable_residue_mask` exactly once without overlap, gaps, or intrusion into fixed regions. In `run` mode, unused slots are also disallowed. Fixed residues stay frozen through `stop_gradient`.
+
+Hallucination Lab accepts standard 20-amino-acid protein chains and ligands defined with `CCD`, `SMILES`, or `user_ccd`. It rejects DNA, RNA, non-standard amino acids, and post-translational modifications.
 
 ## Atomic feature strategies
 
-Configurable independently of sequence representation; both run outside JAX tracing and are non-differentiable:
+Atomic feature strategies can be configured independently of the sequence representation. Both strategies run outside JAX tracing and are non-differentiable.
 
-- `dynamic_argmax`: Combines the step's hard sequence $H_k$ with fixed regions and runs unmodified AF3 featurization (seeded deterministically from `root_seed`) to build `StepAtomMap`, `RefStructure`, `PredictedStructureInfo`, and `AtomCrossAtt`. Cache entries are keyed by `(tier0_key, "dynamic_argmax", feature_seed, state_hard_seq_digest)`. Recorded as detached branch `"atomic_features_dynamic_argmax"`.
-- `fixed_x`: Represents editable protein residues with CCD `UNK` (`X`, backbone heavy atoms `N, CA, C, O` on non-C-terminal residues per unmodified AF3 `chemical_components`), keeping atom topology and coordinates fixed across edits.
+- The `dynamic_argmax` strategy combines the step's hard sequence `H_k` with the fixed regions and runs unmodified AF3 featurization to build `StepAtomMap`, `RefStructure`, `PredictedStructureInfo`, and `AtomCrossAtt`. Featurization is seeded deterministically from `root_seed`. Cache entries use the key `(tier0_key, "dynamic_argmax", feature_seed, state_hard_seq_digest)`, and the strategy is recorded as the detached branch `"atomic_features_dynamic_argmax"`.
+- The `fixed_x` strategy represents editable protein residues with CCD `UNK`, denoted `X`. On non-C-terminal residues, unmodified AF3 `chemical_components` provides the backbone heavy atoms `N, CA, C, O`. Using `fixed_x` keeps atom topology and coordinates fixed across edits.
 
 ## MSA handling and sampling
 
-- Coverage: Supports query-only, fixed-chain-only, designed-chain-only, and all-protein MSAs, partial region masking (`homolog_site_mask`, independent of `editable_residue_mask`), multi-chain mixes, per-state MSAs, and paired + unpaired MSAs.
-- Region masking: Where `homolog_site_mask[t] == False`, all non-query homolog rows ($m \ge 1$) are replaced with `GAP_IDX = 21` and deletion count `0` before computing `profile`, pairing, or deduplication.
-- Sampling (`model.msa_sampling`, budget $B = \texttt{model.num\_msa}$, default `1024`):
-  - `"af3"` (default): Official AF3 per-recycle Gumbel `shuffle_msa` (padding-consistent), truncated to $B$ rows.
-  - `"fixed"`: Requires `msa_crop_size >= B`. With $V$ valid merged rows, keeps $[0, \dots, V-1]$ in order if $V \le B$, or samples $B$ distinct rows uniformly without replacement using `PCG64(s_msa)`, where $s_{\text{msa}}$ is the first 8 big-endian bytes of `SHA-256({"derivation":"sha256_pcg64_fixed_msa_v1","root_seed":root_seed,"state_id":state_id})`. Reused identically across steps, recycles, `score`, recomputation, and `resume`, and recorded in snapshots via `msa_selection_digests`.
-- Dynamic query and profile update: Editable query cells receive `msa_query_seq` in AF3 channels `0..19` (gated by `msa_query_grad`). For editable columns with raw unpaired depth $N_c \ge 1$ and static non-query homolog counts $H_{\text{hom}}[t, 0:31]$:
-  $$\text{profile}[t, :] = \frac{\text{profile\_seq}_{\text{AF3},31}[t, :] + H_{\text{hom}}[t, :]}{N_c}, \qquad \text{deletion\_mean}[t] = \frac{\sum_{m=0}^{N_c-1} \text{del}_{m, t}}{N_c}$$
-  Ligand columns remain fixed at $\text{profile} = e_{21}$, $\text{deletion\_mean} = 0$, and `msa_rows = 21`.
+### Coverage
+
+Hallucination Lab supports query-only, fixed-chain-only, designed-chain-only, and all-protein MSAs. It also supports multi-chain mixes, per-state MSAs, and paired and unpaired MSAs. Partial region masking uses `homolog_site_mask`, which is independent of `editable_residue_mask`.
+
+### Region masking
+
+Where `homolog_site_mask[t] == False`, the cell at position `t` in every non-query homolog row (`m ≥ 1`) is replaced with `GAP_IDX = 21` and deletion count `0`. This masking runs before `profile` computation, pairing, and deduplication.
+
+### Sampling
+
+MSA sampling is controlled by `model.msa_sampling` with a row budget of `B = model.num_msa`, which defaults to `1024`.
+
+- The default `"af3"` mode runs the official AF3 per-recycle Gumbel `shuffle_msa` in a padding-consistent way and truncates the result to `B` rows.
+- The `"fixed"` mode requires `msa_crop_size >= B`. Given `V` valid merged rows, it keeps `[0, ..., V - 1]` in order when `V ≤ B`. Otherwise, it samples `B` distinct rows uniformly without replacement using `PCG64(s_msa)`.
+
+In `"fixed"` mode, `s_msa` is derived from `root_seed` and `state_id` as shown below.
+
+```text
+s_msa = first 8 big-endian bytes of SHA-256(
+  {"derivation":"sha256_pcg64_fixed_msa_v1",
+   "root_seed":root_seed,
+   "state_id":state_id}
+)
+```
+
+This `"fixed"` selection is reused identically across steps, recycles, `score`, recomputation, and `resume`. Snapshots record the selection through `msa_selection_digests`.
+
+### Dynamic query and profile update
+
+Editable query cells receive `msa_query_seq` in AF3 channels `0..19`, gated by `msa_query_grad`. For editable columns with raw unpaired depth `N_c ≥ 1` and static non-query homolog counts `H_hom[t, 0:31]`, `profile` and `deletion_mean` are computed by the expressions below.
+
+```text
+profile[t, :]    = (profile_seq_(AF3,31)[t, :] + H_hom[t, :]) / N_c
+deletion_mean[t] = (1 / N_c) · ∑(m = 0 .. N_c - 1) del[m, t]
+```
+
+Ligand columns remain fixed at `profile = e_21`, `deletion_mean = 0`, and `msa_rows = 21`.
 
 ## Templates and reference structures
 
-- Supports official AF3 custom templates (none, single/multi-template, local, custom residue mapping, per-chain and per-state isolation) without automatic template search.
-- `ReferenceStructure` is separate from `Template`: it is passed only to the user's Loss (`StateLossView.reference_structures`) and never enters AF3 trunk template features.
+Hallucination Lab supports official AF3 custom templates without automatic template search. Runs can use no templates, single or multiple templates, local templates, and custom residue mappings, with per-chain and per-state isolation.
+
+`ReferenceStructure` is separate from `Template`. It is passed only to the user loss in `StateLossView.reference_structures` and never enters AF3 trunk template features.
 
 ## Forward pass, backends, and precision
 
-- AF3 Trunk + Distogram (`b2f3d45`):
-  1. `create_target_feat_embedding` concatenates `[aatype_feat (31), profile (31), deletion_mean (1)]` with deterministic `atom_cross_att_encoder` output (`384`) into `target_feat (447)`.
-  2. Recycle loop (`recycle_count + 1` iterations from zero `prev_pair`/`prev_single`): sequence/pair embedding, previous-recycle embedding, relative encoding, bond embedding, template pair embedding, 4-layer `msa_stack`, single activations, and 48-layer `PairFormerIteration`, casting `pair`/`single` to `float32` at each recycle boundary.
-  3. `DistogramHead` projects `float32` `pair` activations only. Out of 329 parameter scopes in `af3.bin`, only the 173 Trunk + Distogram scopes load (104 Diffusion and 51 Confidence scopes are pruned).
-- Implementations:
-  - `balanced_cuda` (default): Runs non-differentiable recycle prefix iterations (`0 .. R-1`) in `FP16/BF16` via `libsbp_af3_trunk_r10.so`, and runs the differentiable final recycle forward and backward in `TF32` via `libsbp_af3_grad_r10.so` (`model.cuda_grad_precision` in `{"tf32", "bf16", "fp32"}`). Sequence variables, Loss, and default optimizer state remain `FP32`. When `recycle_count == 0`, only the differentiable pass runs.
-  - `native`: Unaccelerated official AF3 JAX/XLA path (`bfloat16` trunk compute, mixed `bf16`/`fp32` weights, `float32` variables/output/loss).
-  - `balanced_jax`: JAX/XLA `pr2_m2` rematerialization and caching path without native CUDA libraries.
-  - `fast`: Runs the recycle prefix in `FP8` and defaults to `BF16` for the differentiable final pass.
-- Recycle differentiation: `recycle_grad_mode = "full"` differentiates through all `recycle_count + 1` iterations; `"last_only"` applies `stop_gradient` to `prev_pair`/`prev_single` and records `"recycle_prev"` as detached. Omitted `recycle_grad_mode` defaults to `"last_only"` under CUDA implementations and `"full"` under non-CUDA implementations.
-- Kernel policy (`effective_kernel_policy`): `precision.use_glu_kernel` controls the 11 exposed `Evoformer.Config` switches (`pairformer`, `msa_stack`, `template`); unmodified `atom_cross_att_encoder` keeps `use_glu_kernel = True` with `tokamax.gated_linear_unit` default dispatch (and has no differentiable path from `DesignVars` within a step). Active precision and kernel settings are recorded in run manifests.
+The forward pass runs the AlphaFold 3 trunk and distogram head based on `b2f3d45` in three stages.
+
+1. `create_target_feat_embedding` concatenates `[aatype_feat (31), profile (31), deletion_mean (1)]` with the deterministic `atom_cross_att_encoder` output of width `384` to form `target_feat (447)`.
+2. The recycle loop runs `recycle_count + 1` iterations starting from zero `prev_pair` and `prev_single`. Each iteration computes the sequence and pair embeddings, previous-recycle embedding, relative encoding, bond embedding, and template pair embedding. It then runs the 4-layer `msa_stack`, computes single activations, and runs the 48-layer `PairFormerIteration`. At each recycle boundary, `pair` and `single` are cast to `float32`.
+3. `DistogramHead` projects only the `float32` `pair` activations. Out of 329 parameter scopes in `af3.bin`, only the 173 trunk and distogram scopes are loaded, while 104 diffusion scopes and 51 confidence scopes are pruned.
+
+Four backend implementations are available.
+
+- The default `balanced_cuda` backend runs the non-differentiable recycle prefix iterations `0 .. R-1` in `FP16/BF16` through `libsbp_af3_trunk_r10.so`. It runs the differentiable final recycle forward and backward pass through `libsbp_af3_grad_r10.so`, defaulting to `TF32` with `model.cuda_grad_precision` in `{"tf32", "bf16", "fp32"}`. Sequence variables, the loss, and the default optimizer state remain in `FP32`. When `recycle_count == 0`, only the differentiable pass runs.
+- The `native` backend is the unaccelerated official AF3 JAX/XLA path. It runs trunk computation in `bfloat16` with mixed `bf16` and `fp32` weights, and keeps variables, outputs, and the loss in `float32`.
+- The `balanced_jax` backend uses the JAX/XLA `pr2_m2` rematerialization and caching path without native CUDA libraries.
+- The `fast` backend runs the recycle prefix in `FP8` and defaults to `BF16` for the differentiable final pass.
+
+Recycle differentiation is controlled by `recycle_grad_mode`. Setting `recycle_grad_mode = "full"` differentiates through all `recycle_count + 1` iterations. Setting `"last_only"` applies `stop_gradient` to `prev_pair` and `prev_single` and records `"recycle_prev"` as detached. When `recycle_grad_mode` is omitted, it defaults to `"last_only"` on CUDA backends and `"full"` on non-CUDA backends.
+
+Kernel selection is tracked as `effective_kernel_policy`. The `precision.use_glu_kernel` flag controls the 11 exposed `Evoformer.Config` switches across `pairformer`, `msa_stack`, and `template`. The unmodified `atom_cross_att_encoder` keeps `use_glu_kernel = True` with default `tokamax.gated_linear_unit` dispatch and has no differentiable path from `DesignVars` within a step. Active precision and kernel settings are recorded in run manifests.
 
 ## Distogram and contact probability
 
-- Symmetrized projection from `float32` `pair_act`:
-  $$H = \operatorname{Linear}_{128\to 64,\;\text{no bias}}(\text{pair\_act}_{\text{fp32}}), \qquad L_{i,j,b} = H_{i,j,b} + H_{j,i,b}, \qquad P_{i,j,b} = \operatorname{softmax}_b(L_{i,j,b})$$
-- 64 bins defined by 63 edges `bin_edges = linspace(2.3125, 21.6875, 63)` (step $0.3125\,\text{\AA}$), with left-open/right-closed intervals $(-\infty, b_0], (b_0, b_1], \dots, (b_{62}, +\infty)$.
-- Contact probability matches official `distogram_head.py` (`bin_tops <= 8.001`, bins `0..18`, upper edge $7.9375\,\text{\AA}$):
-  $$C_{i,j} = \text{pair\_mask}_{i,j}\sum_{b=0}^{18} P_{i,j,b}$$
-- Outputs crop to logical shape `(T_s, T_s, 64)` with `pair_valid_mask = token_valid[:, None] & token_valid[None, :]` (diagonal included). Pairwise distances are reflection-invariant.
+The distogram head applies a symmetrized projection to the `float32` `pair_act` tensor.
+
+```text
+H          = Linear(128 → 64, no bias)(pair_act_fp32)
+L[i, j, b] = H[i, j, b] + H[j, i, b]
+P[i, j, b] = softmax_b(L[i, j, b])
+```
+
+The 64 bins are defined by 63 edges `bin_edges = linspace(2.3125, 21.6875, 63)` with a step size of `0.3125 Å`. The bins form left-open and right-closed intervals `(-∞, b_0], (b_0, b_1], ..., (b_62, +∞)`.
+
+Contact probability matches the official `distogram_head.py` definition, using bins `0..18` where `bin_tops <= 8.001` and the upper edge is `7.9375 Å`.
+
+```text
+C[i, j] = pair_mask[i, j] · ∑(b = 0..18) P[i, j, b]
+```
+
+The outputs are cropped to the logical shape `(T_s, T_s, 64)`. The validity mask is `pair_valid_mask = token_valid[:, None] & token_valid[None, :]`, which includes the diagonal. Pairwise distances are reflection-invariant.
 
 ## Sequence representations
 
-For editable variable $X \in \mathbb{R}^{L_v \times 20}$ with `mode ∈ {"logits", "soft", "hard"}`, $\alpha > 0$, temperature $\tau > 0$, weights $w_s, w_h \in [0, 1]$, optional `aa_bias` $b$, `allowed_aa_mask` $M$, and `ste_backend ∈ {"softmax", "identity", "none"}`:
+The sequence representation operates on an editable variable `X ∈ ℝ^(L_v × 20)`. It is controlled by `mode ∈ {"logits", "soft", "hard"}`, scale `α > 0`, temperature `τ > 0`, weights `w_s, w_h ∈ [0, 1]`, and `ste_backend ∈ {"softmax", "identity", "none"}`, together with optional `aa_bias` `b` and `allowed_aa_mask` `M`.
 
-- Mode rules: `"logits"` requires $w_h = 0, w_s < 1$; `"soft"` requires $w_s = 1, w_h = 0$; `"hard"` requires $w_h > 0$. Pure-hard evaluation fixes `mode = "hard"`, $w_s = 1$, $w_h = 1$, `ste_backend = "none"`, and all three channels to `"hard_stop"`.
-- Scaled logits: $Z = (\alpha X + b) / \tau$ (`"pre_temp"`, default) or $Z = (\alpha X) / \tau + b$ (`"post_temp"`).
-- Masked softmax: $\operatorname{softmax}_M(A)$ takes the row maximum only over allowed entries $\{c: M_{i,c}=1\}$ so disallowed positions do not produce `0 * inf = NaN`.
-- Effective raw logits $X_{\text{eff}}$: Equal to raw unscaled logits $X$, with disallowed channels zeroed only when `allowed_aa_mask` $M$ is supplied and `logits_mask_zero = True`.
-- Continuous blend: $S_{\text{cont}} = (1 - w_s)\,X_{\text{eff}} + w_s\,\operatorname{softmax}_M(Z)$.
-- Hard STE (`ste_one_hot`, via `jax.custom_jvp`): Forward output is exact `one_hot(H_k)` (exact `0.0`/`1.0` with zero floating-point residual). The custom JVP returns the proxy's tangent (identity Jacobian $\partial h_{\text{ste}} / \partial g_{\text{src}} = I$) where $g_{\text{src}} = \operatorname{softmax}_M(Z)$ for `ste_backend = "softmax"`, $g_{\text{src}} = X_{\text{eff}}$ (raw effective logits, not scaled $Z$) for `ste_backend = "identity"`, and zero gradient (`stop_gradient`) for `"none"`. Non-`"none"` modes are recorded as surrogate `"seq_rep_ste"`.
-- Blended hard output: $(1 - w_h)\,S_{\text{cont}} + w_h\,h_{\text{ste}}$.
-- Feature channels: `token_seq_source`, `msa_query_source`, and `profile_source` each select independently from `{"pseudo", "soft", "pssm", "hard_ste", "hard_stop"}`.
+The three modes impose fixed constraints on the weights. Mode `"logits"` requires `w_h = 0, w_s < 1`. Mode `"soft"` requires `w_s = 1, w_h = 0`. Mode `"hard"` requires `w_h > 0`. Pure-hard evaluation fixes `mode = "hard"`, `w_s = 1`, `w_h = 1`, and `ste_backend = "none"`, and sets all three feature channels to `"hard_stop"`.
+
+Scaled logits `Z` use `Z = (αX + b) / τ` in the default `"pre_temp"` order, or `Z = (αX) / τ + b` in `"post_temp"` order. The masked softmax `softmax_M(A)` takes each row maximum only over allowed entries `{c : M[i, c] = 1}` so disallowed positions do not produce `0 * inf = NaN`.
+
+Effective raw logits `X_eff` equal the raw unscaled logits `X`. Disallowed channels in `X_eff` are zeroed only when `allowed_aa_mask` `M` is supplied and `logits_mask_zero = True`. The continuous blend is `S_cont = (1 - w_s) · X_eff + w_s · softmax_M(Z)`.
+
+The hard STE operation `ste_one_hot` is implemented with `jax.custom_jvp`. Its forward output is exact `one_hot(H_k)`, which holds exact `0.0` and `1.0` values with zero floating-point residual. Its custom JVP returns the proxy tangent with identity Jacobian `∂h_ste / ∂g_src = I`. For `ste_backend = "softmax"`, the proxy is `g_src = softmax_M(Z)`. For `ste_backend = "identity"`, the proxy is `g_src = X_eff`, which uses the raw effective logits rather than scaled `Z`. For `"none"`, the gradient is zero through `stop_gradient`. Any `ste_backend` setting other than `"none"` is recorded as the surrogate `"seq_rep_ste"`.
+
+The blended hard output is `(1 - w_h) · S_cont + w_h · h_ste`. The three feature channels `token_seq_source`, `msa_query_source`, and `profile_source` each select independently from `{"pseudo", "soft", "pssm", "hard_ste", "hard_stop"}`.
 
 ## Optimization schedules
 
-- Defined on the closed interval $k \in \{0, 1, \dots, N\}$ (including terminal point $k = N$ for $H_N$). Supports constant schedules, multi-phase schedules (`PhasedSchedule`), presets (`colabdesign_3stage`, `bindcraft2_3stage`, `switchcraft_4stage`), and causal adaptive schedules (depending only on `obs.step_index <= t`).
-- Phase progress $u(j, L) \in [0, 1]$ for step $j \in \{0, \dots, L-1\}$ supports `zero_to_one` ($0$ if $L=1$ else $j/(L-1)$), `colabdesign_1based` ($(j+1)/L$), and `switchcraft_0based` ($j/L$).
-- Curve families `ParamCurve(start=s, end=e, curve)`: `constant`, `linear`, `quadratic_decay` ($e + (s-e)(1-u)^2$), `cosine` ($e + \frac{1}{2}(s-e)(1+\cos(\pi u))$), and `exponential` ($s(e/s)^u$, $s,e>0$). `terminal_rule = "last_phase_end"` evaluates at $u = 1.0$; `"explicit"` uses `terminal_spec`.
+Optimization schedules are defined on the closed interval `k ∈ {0, 1, ..., N}`, which includes the terminal point `k = N` for `H_N`. Supported schedule types include constant schedules, multi-phase `PhasedSchedule` schedules, and the presets `colabdesign_3stage`, `bindcraft2_3stage`, and `switchcraft_4stage`. Causal adaptive schedules are also supported and depend only on steps with `obs.step_index <= t`.
+
+Within a phase of length `L`, phase progress `u(j, L) ∈ [0, 1]` at step `j ∈ {0, ..., L - 1}` uses one of three rules.
+
+- `zero_to_one` equals `0` if `L = 1`, or `j / (L - 1)` otherwise.
+- `colabdesign_1based` equals `(j + 1) / L`.
+- `switchcraft_0based` equals `j / L`.
+
+Parameter curves are defined by `ParamCurve(start=s, end=e, curve)` and support the `constant` and `linear` families together with three nonlinear families.
+
+- `quadratic_decay` computes `e + (s - e) · (1 - u)^2`.
+- `cosine` computes `e + (1/2) · (s - e) · (1 + cos(πu))`.
+- `exponential` computes `s · (e / s)^u` for `s, e > 0`.
+
+At the terminal point, `terminal_rule = "last_phase_end"` evaluates at `u = 1.0`, while `"explicit"` uses `terminal_spec`.
 
 ## Loss interface
 
-- `LossProtocol.compute(LossInput)` receives read-only per-state views (`forward_out`, `distogram`, `topology_map`, `atom_map`, `masks`, `seq_binding`, `static_context`, `reference_structures`), `design_vars`, `seq_rep`, `sched_params`, and `loss_cfg`, and returns scalar `total_loss` (`loss_dtype`) plus declared `terms`.
-- Arbitrary nonlinear multistate objectives and direct dependencies on `design_vars`, `seq_rep`, and `seq_binding` are supported.
-- Pure-hard evaluation (`EvalProtocol` / `score`) passes `seq_rep = None` and forbids reading continuous variables or schedule parameters.
+`LossProtocol.compute(LossInput)` receives read-only per-state views together with `design_vars`, `seq_rep`, `sched_params`, and `loss_cfg`. Each per-state view exposes `forward_out`, `distogram`, `topology_map`, `atom_map`, `masks`, `seq_binding`, `static_context`, and `reference_structures`. The method returns a scalar `total_loss` in `loss_dtype` along with its declared `terms`.
+
+Loss functions can express arbitrary nonlinear multistate objectives and can depend directly on `design_vars`, `seq_rep`, and `seq_binding`. During pure-hard evaluation under `EvalProtocol` and `score`, the interface passes `seq_rep = None` and forbids reading continuous variables or schedule parameters.
 
 ## Reverse-mode differentiation and multistate VJP
 
-Total reverse-mode gradient across all states $S$:
+The expression below gives the total reverse-mode gradient across all states `S`.
 
-$$\frac{\mathrm{d}\mathcal{L}}{\mathrm{d}\theta} = \underbrace{\frac{\partial \mathcal{L}}{\partial \theta}}_{\text{direct vars}} + \left(\frac{\partial R}{\partial \theta}\right)^{\!\top}\!\left[\underbrace{\frac{\partial \mathcal{L}}{\partial R}}_{\text{direct rep}} + \sum_{s\in S}\left(\frac{\partial B_s}{\partial R}\right)^{\!\top}\!\left(\underbrace{\frac{\partial \mathcal{L}}{\partial B_s}}_{\text{direct binding}} + \left(\frac{\partial F_s}{\partial B_s}\right)^{\!\top}\!\frac{\partial \mathcal{L}}{\partial F_s}\right)\right]$$
+```text
+dL/dθ = (∂L/∂θ)                            # direct vars
+      + (∂R/∂θ)^T · [
+          (∂L/∂R)                          # direct rep
+          + ∑(s ∈ S) (∂B_s/∂R)^T · (
+              (∂L/∂B_s)                    # direct binding
+              + (∂F_s/∂B_s)^T · (∂L/∂F_s)
+            )
+        ]
+```
 
-- Shared-slot accumulation: When one slot binds to multiple positions within or across states, reverse-mode VJP performs exact scatter-add summation. Dynamic multi-chain IDs (`asym_id`, `entity_id`, `sym_id`) are passed as traced arrays to avoid recompilation.
-- VJP modes (`run.vjp_mode` and `model.execution_mode`):
-  - `"joint"`: Direct `jax.value_and_grad` over all states together.
-  - `"two_pass"`: Memory-bounded per-state VJP supporting nonlinear multistate losses and `aux_outputs`.
-  - Resolution: An explicit `run.vjp_mode` (`"joint"` or `"two_pass"`) always takes precedence. When `run.vjp_mode = "auto"`:
-    - Accelerated tiers (`balanced`, `fast`): `model.execution_mode = "speed"` selects `"joint"`; `"memory"` selects `"joint"` (1 state) or `"two_pass"` ($\ge 2$ states); `"auto"` selects `"joint"` (1–2 states) or `"two_pass"` ($\ge 3$ states).
-    - `native`: `model.execution_mode` does not change computation; `run.vjp_mode = "auto"` selects `"joint"` (1 state) or `"two_pass"` ($\ge 2$ states).
-- Non-finite loss, term, or gradient values raise `EXECUTION` immediately with `(var_id, stage)` attribution; NaNs are not masked.
+When a single slot binds to multiple positions within one state or across states, reverse-mode VJP accumulates its gradient through exact scatter-add summation. To avoid recompilation, dynamic multi-chain IDs `asym_id`, `entity_id`, and `sym_id` are passed as traced arrays.
+
+Two VJP modes are controlled by `run.vjp_mode` and `model.execution_mode`.
+
+- `"joint"` runs `jax.value_and_grad` directly across all states together.
+- `"two_pass"` runs a memory-bounded per-state VJP that supports nonlinear multistate losses and `aux_outputs`.
+
+An explicit `run.vjp_mode` value of `"joint"` or `"two_pass"` always takes precedence. When `run.vjp_mode = "auto"`, mode selection depends on the backend tier and state count.
+
+- On the accelerated tiers `balanced` and `fast`, `model.execution_mode = "speed"` selects `"joint"`. With `model.execution_mode` set to `"memory"`, runs with 1 state use `"joint"` and runs with 2 or more states use `"two_pass"`. With `model.execution_mode` set to `"auto"`, runs with 1 or 2 states use `"joint"` and runs with 3 or more states use `"two_pass"`.
+- On `native`, `model.execution_mode` does not change computation. Under `run.vjp_mode = "auto"`, runs with 1 state use `"joint"` and runs with 2 or more states use `"two_pass"`.
+
+Any non-finite loss, term, or gradient value raises `EXECUTION` immediately with `(var_id, stage)` attribution. NaNs are not masked.
 
 ## Optimizers
 
-- `AdamOptimizer` runs in `param_dtype` with optional coupled or decoupled weight decay, optional per-variable or global gradient normalization, and bias-corrected first and second moments ($s = \text{step} + 1$):
-  $$m_s = \beta_1 m_{s-1} + (1 - \beta_1) g_t,\quad v_s = \beta_2 v_{s-1} + (1 - \beta_2) g_t^2,\quad \Delta_s = \eta_t \frac{m_s/(1-\beta_1^s)}{\sqrt{v_s/(1-\beta_2^s)} + \epsilon}$$
-- `SGDOptimizer` runs in `param_dtype` with optional momentum (`momentum`), Nesterov momentum (`nesterov`), coupled L2 weight decay (`weight_decay`), and optional gradient normalization (no second moments or decoupled weight decay).
-- Precision preflight rejects degenerate hyperparameter/dtype pairs (such as `bfloat16` rounding $\beta_2 = 0.999 \to 1.0$ or $\epsilon \to 0$) before loading weights.
-- Custom optimizers implement `init`, `step`, `serialize_state`, and `deserialize_state` with explicit identity and compatibility metadata. Fixed residues stay outside `DesignVars` and cannot be mutated.
+`AdamOptimizer` runs in `param_dtype`. It supports optional coupled or decoupled weight decay, optional per-variable or global gradient normalization, and bias-corrected first and second moments with `s = step + 1`, using the update below.
+
+```text
+m_s = β_1 · m_(s-1) + (1 - β_1) · g_t
+v_s = β_2 · v_(s-1) + (1 - β_2) · g_t^2
+Δ_s = η_t · (m_s / (1 - β_1^s)) / (√(v_s / (1 - β_2^s)) + ε)
+```
+
+`SGDOptimizer` runs in `param_dtype`. It supports optional momentum via `momentum`, Nesterov momentum via `nesterov`, coupled L2 weight decay via `weight_decay`, and optional gradient normalization. It does not use second moments or decoupled weight decay.
+
+Precision preflight checks run before weights are loaded and reject degenerate hyperparameter and dtype pairs, such as `bfloat16` rounding `β_2 = 0.999 → 1.0` or `ε → 0`.
+
+Custom optimizers implement `init`, `step`, `serialize_state`, and `deserialize_state`, and provide explicit identity and compatibility metadata. Fixed residues stay outside `DesignVars` and cannot be mutated.
 
 ## Step timeline and `final`/`best` selection
 
-Each logical step $k \in \{0, \dots, N\}$ carries state $(V_k, O_k, S_k, K_k, H_k)$:
+Each logical step `k ∈ {0, ..., N}` carries the state tuple `(V_k, O_k, S_k, K_k, H_k)`.
 
-1. Initial point $k = 0$: compute $H_0$, evaluate under pure-hard `EvalProtocol`, and commit `commit_seq = 0`.
-2. Update step $t \in \{0, \dots, N-1\}$: evaluate `opt_loss_t` and total gradient $g_t$ on $V_t$ → `Optimizer.step` produces $(V_{t+1}, O_{t+1})$ → advance schedule to $S_{t+1}$ → compute $H_{t+1}$ → pure-hard evaluate $H_{t+1}$ and commit `commit_seq = t + 1`.
+1. At the initial point `k = 0`, the engine computes `H_0`, evaluates it under pure-hard `EvalProtocol`, and commits `commit_seq = 0`.
+2. At each update step `t ∈ {0, ..., N - 1}`, the engine evaluates `opt_loss_t` and the total gradient `g_t` on `V_t`. `Optimizer.step` then produces `(V_(t+1), O_(t+1))`, the schedule advances to `S_(t+1)`, and the engine computes `H_(t+1)`. Finally, the engine evaluates `H_(t+1)` under pure-hard `EvalProtocol` and commits `commit_seq = t + 1`.
 
-`final` is always the latest complete commit. `best` scans all comparable commits under the same `eval_protocol_digest` using strict `<` (`minimize`) or `>` (`maximize`), breaking ties in favor of the earliest `commit_seq` (preserved across `resume`; see [API & CLI](api-and-cli.md) for snapshot recovery). `HardEvalDedupCache` reuses identical evaluation payloads when `(tier0_key, eval_protocol_digest, eval_rng_identity, seq_digest)` match, without reusing an earlier `commit_seq`.
+`final` is the sequence from the last completed step. `best` scans all comparable commits that share the same `eval_protocol_digest`, using strict `<` for `minimize` or strict `>` for `maximize`. Ties break in favor of the earliest `commit_seq`, and that order is preserved across `resume`. Snapshot recovery is described in [API & CLI](api-and-cli.md).
+
+`HardEvalDedupCache` reuses identical evaluation payloads when `(tier0_key, eval_protocol_digest, eval_rng_identity, seq_digest)` match, without reusing an earlier `commit_seq`.

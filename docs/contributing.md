@@ -25,21 +25,23 @@ Hallucination-Lab/
 
 ## Architectural rules
 
-See [AGENTS.md](../AGENTS.md) for the full repository rules. Key constraints:
+See [AGENTS.md](../AGENTS.md) for the full repository rules. Changes must follow these key constraints.
 
-- Keep `contracts.py` and `core/alphabet.py` standard-library only.
-- Importing top-level non-compute modules (`hallucination_lab`, `contracts`, `core`, `core.alphabet`, `config`, `results`, `storage`, `reports`, `runtime`, `api`, `cli`, `_batch`) must not eagerly import `jax`, `numpy`, or `alphafold3`, and must not initialize accelerators.
-- Keep dependencies one-way: `core/` may import only `contracts.py` and sibling `core/` modules.
-- Keep `version = 1` config files non-executable, and keep `src/` and `cuda/` free of local paths or model weights.
+- Keep `contracts.py` and `core/alphabet.py` restricted to the Python standard library.
+- Non-compute modules (`hallucination_lab`, `contracts`, `core`, `core.alphabet`, `config`, `results`, `storage`, `reports`, `runtime`, `api`, `cli`, and `_batch`) must not eagerly import `jax`, `numpy`, or `alphafold3`.
+- Importing those non-compute modules must not initialize accelerators.
+- Keep `core/` dependencies one-way. Modules in `core/` may import only `contracts.py` and sibling `core/` modules.
+- Keep `version = 1` config files non-executable.
+- Keep `src/` and `cuda/` free of local paths and model weights.
 - When changing `CONFIG_SCHEMA`, update [docs/parameter-reference.md](parameter-reference.md) to match.
 
 ## Running tests
 
-Run tests from a source checkout with `pytest` (`[dependency-groups].dev`) in an isolated Python 3.12 environment where unmodified official AlphaFold 3 (`b2f3d45`) is installed read-only. Keep all temporary files and caches under `.tmp/`.
+Run tests from a source checkout using `pytest` from `[dependency-groups].dev`. Use an isolated Python 3.12 environment with unmodified official AlphaFold 3 (`b2f3d45`) installed read-only. Keep all temporary files and caches under `.tmp/`.
 
 ### CPU unit and contract suites
 
-Run the FP64 core unit tests and default-precision suites in two separate Python processes so process-global `jax_enable_x64 = True` does not leak across suites:
+Run the FP64 core unit tests and default-precision suites in two separate Python processes so process-global `jax_enable_x64 = True` does not leak across suites.
 
 ```bash
 mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
@@ -59,7 +61,7 @@ mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
     --ignore='tests/integration/test_fixed_msa_workflows.py' \
     tests/unit
 
-  # Process 2: Default-precision config, API/CLI, fixed-MSA (incl. tiny self-contained adapter test), CUDA policy, batch, and examples
+  # Process 2: Default-precision tests
   python -B -m pytest -o cache_dir="$PWD/.tmp/pytest" \
     tests/unit/test_m4_*.py \
     tests/unit/test_pr2_*.py \
@@ -75,7 +77,7 @@ mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
 
 ### Real-AF3 GPU integration tests (optional)
 
-These four tests skip unless `HALLUCINATION_LAB_RUN_REAL_AF3=1` is set. They require an idle GPU (`CUDA_VISIBLE_DEVICES`), authorized `af3.bin` weights (`HALLUCINATION_LAB_AF3_WEIGHTS`), and optionally built CUDA libraries (`HALLUCINATION_LAB_CUDA_DIR`). Because the CPU command above runs in a subshell, export the `.tmp/` variables again here:
+These four tests are skipped unless `HALLUCINATION_LAB_RUN_REAL_AF3=1` is set. They require an idle GPU (`CUDA_VISIBLE_DEVICES`) and authorized `af3.bin` weights (`HALLUCINATION_LAB_AF3_WEIGHTS`). Built CUDA libraries (`HALLUCINATION_LAB_CUDA_DIR`) are optional. Because the CPU command above runs in a subshell, export the `.tmp/` variables again before running these tests.
 
 ```bash
 mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
@@ -97,7 +99,7 @@ mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
 
 ## Packaging and install check
 
-Verify the sdist, wheel, and isolated install (matches `.github/workflows/tests.yml`):
+Verify the sdist, wheel, and isolated install. This check matches `.github/workflows/tests.yml`.
 
 ```bash
 uv build --sdist --wheel --out-dir .tmp/dist
@@ -109,4 +111,4 @@ python -m venv .tmp/wheel-env
 .tmp/wheel-env/bin/hallucination-lab --version
 ```
 
-If you modify files under `cuda/`, rebuild with `bash cuda/build.sh --arch 89 build/cuda` (see [cuda/README.md](../cuda/README.md)) and verify affected GPU forward/backward paths before opening a pull request.
+If you modify files under `cuda/`, rebuild with `bash cuda/build.sh --arch 89 build/cuda` and verify affected GPU forward and backward paths before opening a pull request. See [cuda/README.md](../cuda/README.md) for build details.

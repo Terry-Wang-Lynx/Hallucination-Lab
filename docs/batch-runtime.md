@@ -10,6 +10,8 @@ For a quick multi-seed run from a single-task config (`--config ... --seeds 101,
 
 ### Heterogeneous queue (CLI)
 
+Validate a queue on CPU with `check --operation batch`, then launch it on one GPU with `batch`.
+
 ```bash
 # 1. Read-only preflight check (no GPU allocation)
 PYTHONPATH="$PWD" hallucination-lab check --operation batch \
@@ -33,7 +35,7 @@ PYTHONPATH="$PWD" hallucination-lab batch \
 
 ### Resume an interrupted or stopped batch
 
-Pass `--output` with the original extension bindings and `--resume-mode auto` (or `skip_completed`):
+Pass `--output` with the original extension bindings and `--resume-mode auto` (or `skip_completed`).
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
@@ -45,7 +47,9 @@ PYTHONPATH="$PWD" hallucination-lab batch \
   --bind-optimizer rmsprop=examples.custom_extensions:build_clipped_rmsprop
 ```
 
-Both `auto` and `skip_completed` skip verified `COMPLETED` tasks. Only `auto` resumes `STOPPED` or `INTERRUPTED` tasks from `latest_snapshot_id` when a confirmed snapshot exists; without a confirmed snapshot—or under `skip_completed`—runnable tasks start a fresh attempt (`attempt_XXXX`). Sending `SIGINT` or `SIGTERM` alone does not guarantee a snapshot was written. `FAILED` tasks stay failed unless `retry_failed = true` (or `--retry-failed true`) and retries remain.
+Both `auto` and `skip_completed` skip verified `COMPLETED` tasks. Under `auto`, a `STOPPED` or `INTERRUPTED` task resumes from `latest_snapshot_id` when a confirmed snapshot exists. Without a confirmed snapshot, or under `skip_completed`, runnable tasks start a fresh attempt (`attempt_XXXX`).
+
+Sending `SIGINT` or `SIGTERM` alone does not guarantee that a snapshot was written. `FAILED` tasks stay failed unless `retry_failed = true` (or `--retry-failed true`) and retries remain.
 
 ### Python API
 
@@ -77,7 +81,7 @@ receipt = hl.batch(
 )
 ```
 
-For custom Python loops calling `hl.run` or `hl.resume`, reuse cached adapters and buffers through `hl.ResidentRuntime`:
+For custom Python loops calling `hl.run` or `hl.resume`, reuse cached adapters and buffers through `hl.ResidentRuntime`.
 
 ```python
 with hl.ResidentRuntime() as rt:
@@ -91,7 +95,7 @@ with hl.ResidentRuntime() as rt:
 
 ## Batch config format and path rules
 
-Batch TOML/JSON files (`version = 1`) and `batch_manifest.json` store data only; `loss_impl`, `eval_loss_impl`, and `optimizer_impl` are rejected inside files. Declare alias names (`loss_ref`, `eval_loss_ref`, `optimizer_ref`) in `[defaults]` or `[[tasks]]`, and bind them at runtime with `--bind-loss`, `--bind-eval-loss`, and `--bind-optimizer` (CLI) or `named_extensions` and `task_extensions` (Python).
+Batch TOML and JSON files (`version = 1`) and `batch_manifest.json` store data only. Putting `loss_impl`, `eval_loss_impl`, or `optimizer_impl` inside a file is rejected. Declare alias names (`loss_ref`, `eval_loss_ref`, `optimizer_ref`) in `[defaults]` or `[[tasks]]`. Bind those aliases at runtime with `--bind-loss`, `--bind-eval-loss`, and `--bind-optimizer` on the CLI, or with `named_extensions` and `task_extensions` in Python.
 
 ```toml
 version = 1
@@ -132,44 +136,76 @@ optimizer_ref = "rmsprop"
 overrides = { "run.root_seed" = 104 }
 ```
 
-- Task IDs: every `task_id`—including the `_s<seed>` or `_<seed>` suffix added by seed expansion—must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (at most 128 characters). Longer IDs fail before execution with `CONFIG` (exit `2`).
-- Relative paths: `config_path` and `base_dir` inside a batch file resolve against the batch file's directory (or `defaults.base_dir` / `tasks[].base_dir` when set). Relative paths in request-level overrides (`--set` or `Request.overrides`) resolve per task against that task's `base_dir` (`tasks[].base_dir` → `defaults.base_dir` → batch or config directory, or `inputs["base_dir"]` / `cwd`). Prefer absolute paths for request-level path overrides.
+### Task IDs
+
+Every `task_id` must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (at most 128 characters). This limit includes the `_s<seed>` or `_<seed>` suffix added by seed expansion. Longer IDs fail before execution with `CONFIG` (exit `2`).
+
+### Relative paths
+
+Inside a batch file, `config_path` and `base_dir` resolve against the batch file's directory, or against `defaults.base_dir` or `tasks[].base_dir` when set.
+
+Relative paths in request-level overrides (`--set` or `Request.overrides`) resolve per task against that task's `base_dir`. The fallback order is `tasks[].base_dir`, then `defaults.base_dir`, then the batch or config directory (or `inputs["base_dir"]` / `cwd`). Prefer absolute paths for request-level path overrides.
 
 ## Outputs, statuses, and exit codes
 
-Files created under `<batch_output_dir>/`:
+### Output files
 
-- `batch_manifest.json` — frozen queue spec, per-task config SHA-256, `task_identity_digest`, and `queue_digest`.
-- `batch_state.json` — updated atomically after each task transition; stores `attempts[]` for every failure (including pre-directory failures), interruption, stop, and retry.
-- `batch_summary.json` — `batch_status` (`COMPLETED`, `STOPPED`, `COMPLETED_WITH_FAILURES`, `FAILED`, `INTERRUPTED`, `INCOMPLETE`), task counts, wall clock, throughput (`throughput_newly_completed_tasks_per_hour`), task wall P50/P95, `backend_plan`, `jax_allocator`, runtime stats, and per-task `final`/`best`.
-- `tasks/<task_id>/run` (and `attempt_XXXX` / `attempt_XXXX_resume` for retries or resumes) — standard single-task run directories.
+Each batch run writes these files and directories under `<batch_output_dir>/`.
 
-Status and exit rules:
+- `batch_manifest.json` stores the frozen queue spec, each task's config SHA-256, `task_identity_digest`, and `queue_digest`.
+- `batch_state.json` updates atomically after each task transition. It stores `attempts[]` for every failure (including failures before a run directory is created), interruption, stop, and retry.
+- `batch_summary.json` records `batch_status` (`COMPLETED`, `STOPPED`, `COMPLETED_WITH_FAILURES`, `FAILED`, `INTERRUPTED`, `INCOMPLETE`), task counts, wall-clock time, throughput (`throughput_newly_completed_tasks_per_hour`), and task wall-time P50/P95. It also stores `backend_plan`, `jax_allocator`, runtime stats, and per-task `final`/`best`.
+- `tasks/<task_id>/run` is a standard single-task run directory, as are `attempt_XXXX` and `attempt_XXXX_resume` for retries and resumes.
 
-- With `continue_on_error = true` (default), partial task failures still exit `0` with `Receipt(request_status="DONE", run_status="FAILED", payload.batch_status="COMPLETED_WITH_FAILURES")`. Always check `payload.batch_status` or `run_status` in scripts.
+### Status and exit rules
+
+- With `continue_on_error = true` (default), partial task failures still exit `0` and return `Receipt(request_status="DONE", run_status="FAILED", payload.batch_status="COMPLETED_WITH_FAILURES")`. Always check `payload.batch_status` or `run_status` in scripts.
 - An early-stopped batch returns `Receipt(request_status="DONE", run_status="STOPPED", payload.batch_status="STOPPED")`.
 - With `continue_on_error = false` (or `--continue-on-error false`), the batch stops on the first failure and exits with that task's error code.
 - On `SIGINT` or `SIGTERM`, the batch saves interrupted state and exits `5` (`EXECUTION`).
-- Manifest-only resume (`--output` without a batch config, task config, or seeds) preserves the saved config and rejects compute overrides (`--set`, `--precision`, `--implementation`, `--execution-mode`, `--cuda-grad-precision`) with `USAGE` (exit `2`).
+- Manifest-only resume (`--output` without a batch config, task config, or seeds) preserves the saved config. Passing compute overrides (`--set`, `--precision`, `--implementation`, `--execution-mode`, `--cuda-grad-precision`) fails with `USAGE` (exit `2`).
 
 ## Resuming a batch
 
-- One writer per directory: a second concurrent `batch` writer fails with `DESTINATION` (exit `3`) without modifying state. Read-only `check` remains available.
-- Resume in place: `batch_manifest.json` records the original batch directory. Moving or copying the directory causes resume there to fail with `DESTINATION` (exit `3`). Explicit per-task output directories remain valid when resuming from the original batch directory.
-- Config changes: resubmitting a modified queue or config into an existing batch directory changes `queue_digest` and fails with `DESTINATION` (exit `3`); use a new output directory. If a referenced `config_path` file changes on disk before manifest-only resume or mid-batch, the batch stops with `INTEGRITY` (exit `4`) and preserves completed tasks.
-- Completed-task checks: `auto` and `skip_completed` verify each completed task's identity, run ID, config digest, `current.json`, manifest SHA-256, status, and committed results. Missing or corrupt completion records stop the batch.
-- Crashes and retries: if a process dies while a task is `RUNNING`, the next writer restores the last recorded attempt (or resets the task to `PENDING` if none exists) and leaves any unconfirmed directory untouched rather than adopting it. Setting `retry_failed = true` with `max_retries = 0` allows one retry.
+### One writer per directory
+
+Only one `batch` writer can use a directory at a time. A second concurrent `batch` writer fails with `DESTINATION` (exit `3`) without modifying state. Read-only `check` remains available.
+
+### Resume in place
+
+`batch_manifest.json` records the original batch directory. Moving or copying the directory causes resume from the new path to fail with `DESTINATION` (exit `3`). Explicit per-task output directories remain valid when resuming from the original batch directory.
+
+### Config changes
+
+Resubmitting a modified queue or config into an existing batch directory changes `queue_digest` and fails with `DESTINATION` (exit `3`). Use a new output directory instead.
+
+If a referenced `config_path` file changes on disk before a manifest-only resume or mid-batch, the batch stops with `INTEGRITY` (exit `4`) and preserves completed tasks.
+
+### Completed-task checks
+
+Both `auto` and `skip_completed` verify each completed task's identity, run ID, config digest, `current.json`, manifest SHA-256, status, and committed results. Missing or corrupt completion records stop the batch.
+
+### Crashes and retries
+
+If a process dies while a task is `RUNNING`, the next writer restores the last recorded attempt, or resets the task to `PENDING` if none exists. It leaves any unconfirmed directory untouched rather than adopting it.
+
+Setting `retry_failed = true` with `max_retries = 0` allows one retry.
 
 ## Memory and mixed JAX + CUDA queues
 
-- CUDA scratch release: after large tasks (`token_bucket >= large_token_threshold`, default `384`) or when switching backends, `libsbp_af3_grad_r10.so` unmaps VMM scratch pages and trims the CUDA memory pool.
-- Mixed JAX + CUDA queues: JAX's default BFC allocator retains GPU pools until process exit even when `XLA_PYTHON_CLIENT_PREALLOCATE=false`, which can trigger OOM when a large JAX task (`native`, `balanced_jax`, or a CUDA fallback such as `num_msa > 1024`) precedes a large native CUDA task. Before importing JAX, `batch` inspects the queue on CPU and manages `XLA_PYTHON_CLIENT_ALLOCATOR` automatically:
+### CUDA scratch release
 
-| Queue or process state | `XLA_PYTHON_CLIENT_ALLOCATOR` | Behavior |
-|---|---|---|
-| Pure CUDA or pure JAX/Native | Unchanged (BFC) | Default JAX allocator; no change. |
-| Mixed JAX + CUDA (clean process, env unset) | Set to `platform` before `import jax` | Frees JAX memory back to the CUDA driver between tasks; recorded in `jax_allocator` and `backend_plan` (same on resume). |
-| Caller set `XLA_PYTHON_CLIENT_ALLOCATOR` | Preserved (`source = "caller_env"`) | Never overwritten; logs a warning if non-`platform` on a mixed queue. |
-| `jax` or `jaxlib` already imported before `hl.batch` | Unchanged (`status = "jax_already_initialized_cannot_switch"`) | Logs a warning; use a fresh process or set `XLA_PYTHON_CLIENT_ALLOCATOR=platform` before importing `jax`. |
+After large tasks (`token_bucket >= large_token_threshold`, default `384`) or when switching backends, `libsbp_af3_grad_r10.so` unmaps VMM scratch pages and trims the CUDA memory pool.
+
+### Mixed JAX + CUDA queues
+
+JAX's default BFC allocator keeps GPU memory pools until process exit, even when `XLA_PYTHON_CLIENT_PREALLOCATE=false`. A large JAX task (`native`, `balanced_jax`, or a CUDA fallback such as `num_msa > 1024`) followed by a large native CUDA task can trigger OOM.
+
+Before importing JAX, `batch` inspects the queue on CPU and manages `XLA_PYTHON_CLIENT_ALLOCATOR` automatically.
+
+- **Pure CUDA or pure JAX/Native.** `batch` keeps the default BFC allocator and leaves `XLA_PYTHON_CLIENT_ALLOCATOR` unchanged.
+- **Mixed JAX + CUDA in a clean process with the variable unset.** `batch` sets `XLA_PYTHON_CLIENT_ALLOCATOR` to `platform` before `import jax`. This frees JAX memory back to the CUDA driver between tasks, and `batch` records it in `jax_allocator` and `backend_plan` (same on resume).
+- **Caller-set `XLA_PYTHON_CLIENT_ALLOCATOR`.** `batch` preserves the caller's value (`source = "caller_env"`) and never overwrites it. On a mixed queue, any non-`platform` value logs a warning.
+- **`jax` or `jaxlib` already imported before `hl.batch`.** `batch` leaves the allocator unchanged (`status = "jax_already_initialized_cannot_switch"`) and logs a warning. Use a fresh process or set `XLA_PYTHON_CLIENT_ALLOCATOR=platform` before importing `jax`.
 
 Because `platform` allocates via the CUDA driver on demand, JAX-heavy steps can be slightly slower than under BFC. For peak JAX throughput, run pure-JAX and pure-CUDA queues in separate processes or place CUDA tasks before JAX tasks.
