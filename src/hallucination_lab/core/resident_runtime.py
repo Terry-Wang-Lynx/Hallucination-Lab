@@ -176,8 +176,8 @@ class ResidentRuntime:
             raise RuntimeError("ResidentRuntime is closed.")
 
         from hallucination_lab.core.af3_adapter import AF3Adapter, load_af3_distogram_params  # noqa: PLC0415
-        from hallucination_lab.core.sbp_cuda_fast import (  # noqa: PLC0415
-            SbpCudaFastRuntime,
+        from hallucination_lab.core.cuda_runtime import (  # noqa: PLC0415
+            CudaRuntime,
             cuda_profile_for_implementation,
             resolve_cuda_weights_dir,
             resolve_fast_cuda_dir,
@@ -269,7 +269,7 @@ class ResidentRuntime:
             self._loaded_params_key = params_key
             self._stats["weights_loads"] += 1
 
-        # 2. Acquire or reuse single resident SbpCudaFastRuntime when eligible
+        # 2. Acquire or reuse single resident CudaRuntime when eligible
         shared_rt: Any = None
         bundle = getattr(self._loaded_params, "fast_cuda_bundle", None)
         if (
@@ -303,7 +303,7 @@ class ResidentRuntime:
                 self._stats["cuda_engine_reuses"] += 1
             else:
                 self._close_cuda_runtime()
-                shared_rt = SbpCudaFastRuntime(
+                shared_rt = CudaRuntime(
                     bundle,
                     msa_cap=msa_cap,
                     deterministic=profile.deterministic,

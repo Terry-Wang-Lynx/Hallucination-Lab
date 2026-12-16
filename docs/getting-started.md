@@ -42,7 +42,7 @@ source /path/to/af3_venv/bin/activate
 
 ### Native CUDA backend (recommended)
 
-Runs use Balanced CUDA by default when native libraries are available and fall back to JAX otherwise. Pass `--precision native` to force native JAX.
+Runs use Balanced CUDA by default only when `HALLUCINATION_LAB_CUDA_DIR` is set and the config is supported by native CUDA. Otherwise, runs fall back to JAX. See the [JAX fallback rules](../cuda/README.md#multi-recycle-msa-and-jax-fallback-rules) for the exact conditions, or pass `--precision native` to force native JAX.
 
 ```bash
 # Match --arch to your GPU (for example, 89 for RTX 4090)
@@ -55,7 +55,9 @@ python -m hallucination_lab.core.cuda_weights export-weights /path/to/af3.bin bu
 export HALLUCINATION_LAB_CUDA_DIR="$PWD/build/cuda"
 ```
 
-Run `cuda/export_weights.py` from the installed environment or a checkout with `src/`. See [CUDA setup](../cuda/README.md) for `--bundle-cuda-runtime`, `HALLUCINATION_LAB_CUDA_WEIGHTS_DIR`, and multi-recycle MSA settings.
+The `python -m hallucination_lab.core.cuda_weights` command above runs from the installed environment and verifies byte parity automatically. To export weights before installing the wheel, use the separate `cuda/export_weights.py` wrapper from a source checkout with `src/`.
+
+See [CUDA setup](../cuda/README.md) for `--bundle-cuda-runtime`, `HALLUCINATION_LAB_CUDA_WEIGHTS_DIR`, and multi-recycle MSA settings.
 
 ## Run your first job
 

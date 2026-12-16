@@ -96,8 +96,9 @@ cli_out="$out_dir/$cli_name"
   -lcublas -lcublasLt -ldl -lpthread -o "$tmp_dir/$lib_name"
 mv -f -- "$tmp_dir/$lib_name" "$lib_out"
 
+# Search beside the CLI for both the project library and its bundled CUDA dependencies.
 "$cxx" -O2 -std=c++17 -Wall -Wextra -I "$here" "$here/sbp_trunk_grad_cli.cpp" \
-  "$lib_out" "-Wl,-rpath,\$ORIGIN" -o "$tmp_dir/$cli_name"
+  -L"$out_dir" "-l:${lib_out##*/}" "-Wl,--disable-new-dtags,-rpath,\$ORIGIN" -o "$tmp_dir/$cli_name"
 mv -f -- "$tmp_dir/$cli_name" "$cli_out"
 
 upstream_rev=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo "unknown")

@@ -1,41 +1,9 @@
-"""T3 & T4 (r2) Real AF3 (b2f3d45) Integration Tests: Official Parity, Zero-Diffusion & Gradients.
+"""GPU integration tests for AlphaFold 3 trunk parity, zero-diffusion guards, and gradient verification.
 
-Runs on real official AlphaFold 3 weights on a single GPU. No mocks are used for
-the AF3 trunk or gradients. Requires explicit opt-in via environment variables
-(skips cleanly on CPU-only runs without initializing GPU devices):
+Requires opt-in environment variables on GPU (skips on CPU-only runs):
   HALLUCINATION_LAB_RUN_REAL_AF3=1
   HALLUCINATION_LAB_AF3_WEIGHTS=/path/to/af3.bin
-  HALLUCINATION_LAB_EVIDENCE_DIR=/path/to/evidence/dir  (optional JSON output)
-
-Implements:
-- T3: Independent unmodified official ``alphafold3.model.model.Model`` parity
-  (monomer L=8, heterodimer+2 ligands+MSA+template, canonical ubiquitin_1ubq L=76),
-  explicit ``output_dtype='bfloat16'`` raw-FP32-softmax-then-cast oracle parity
-  (D5) + default ``output_dtype='float32'`` invariance, zero-Diffusion structural
-  + AST + runtime Call Guard proof, Tier 1b zero-recompile.
-- T4a (r2): Independent test-only full-trunk JVP reference invoking tokamax
-  ``base.DotProductAttention._fwd`` (with native ``@jax.custom_jvp`` softmax)
-  directly, bypassing ONLY ``Op.__call__``'s ``custom_vjp`` wrapper while
-  preserving original ``tokamax.gated_linear_unit`` for constant-input atom
-  encoder under ``PrecisionPolicy.fp32_verification()`` (local DPA parity <= 1e-6
-  and separate local mathematical XLA GLU diagnostic first, then full-trunk
-  reference forward parity, then full-trunk forward-mode JVP vs production
-  AF3Adapter reverse-mode VJP across R=0, R=1 full, remat=True/False, R=1
-  last_only + independent frozen-prev module, and msa_query_grad/profile_grad
-  switches).
-- T4b: Real 2-state nonlinear multistate Loss + direct vars/rep/binding +
-  ``aux_outputs`` Joint vs Two-Pass VJP (r1a #3), plus independent ``custom_jvp``
-  STE proxy chain (r1a #2).
-- T4c (r2): Self-contained pre-registered FP32 FD Calibration -> Freeze -> NEW
-  Untouched Holdout with fixed-index sparse logits contrast and prob/contact
-  projections (evaluated in FP32, projected/subtracted on host FP64), expanded
-  h-grid {0.1, 0.03, 0.01, 0.003, 0.001}, separate per-mode (R=0 vs R=1)
-  empirical noise/truncation calibration with error-corrected Bessel lower bound,
-  pure-forward h-stability plateau analysis, safety factor 3.0 (ceiling <= 0.005),
-  3 mandatory known-error negative controls (FROZEN_VALID written only after all
-  3 pass), and NEW untouched holdout seed 7001 (top-level status T4C_PASS).
-- T4d: Standalone BF16 vs FP32 numerical discrepancy & VRAM/timing study written to
-  ``t4d_bf16_vs_fp32_study.json`` (never conflated with heldout verification).
+  HALLUCINATION_LAB_EVIDENCE_DIR=/path/to/evidence/dir  (optional)
 """
 
 from __future__ import annotations
@@ -138,7 +106,7 @@ def _source_digests() -> dict[str, str]:
         "test_af3_adapter_parity_and_grad_py_sha256": _file_sha256(TEST_SRC_PATH),
     }
 
-# Pre-registered frozen thresholds (r1 / r1a / r2; NEVER relaxed after seeing results).
+# Frozen numerical verification thresholds.
 T3_LOGITS_MAX_ABS = 1e-5
 T3_PROBS_MAX_ABS = 1e-6
 T3_CONTACT_MAX_ABS = 1e-6
@@ -152,14 +120,14 @@ T4_FD_SAFETY_FACTOR = 3.0
 T4_FD_MIN_SNR = 10.0
 T4_R2_H_GRID = (0.1, 0.03, 0.01, 0.003, 0.001)
 
-# Pre-declared fixed-index sparse interface projections (r2 protocol; independent of AD).
+# Fixed-index sparse interface projections (independent of AD).
 R2_IFACE_I = (0, 1, 2, 3, 4, 5, 0, 2)
 R2_IFACE_J = (6, 7, 8, 9, 12, 16, 13, 17)
 R2_BINS_POS = (6, 8, 10, 12, 7, 9, 11, 13)
 R2_BINS_NEG = (46, 48, 50, 52, 47, 49, 51, 53)
 R2_DIRECT_WEIGHT = 0.05
 
-# Pre-registered NEW untouched r2 seeds (distinct from archived dev seeds {101, 202, 303, 20261212}).
+# Independent verification seeds.
 R2_SEED_THETA = 5001
 R2_SEED_CAL = 6001
 R2_SEED_HOLDOUT = 7001
@@ -172,7 +140,7 @@ _ORIG_TOKAMAX_GLU = tokamax.gated_linear_unit
 
 
 # ---------------------------------------------------------------------------
-# Test-only direct base._fwd helpers for independent full-trunk JVP reference (r2)
+# Test-only direct base._fwd helpers for independent full-trunk JVP reference
 # ---------------------------------------------------------------------------
 
 def _ref_direct_dot_product_attention(
@@ -702,7 +670,7 @@ def _scalar_distogram_loss(logits: jax.Array, probs: jax.Array, contact_probs: j
     return (t1 + t2 + t3).astype(jnp.float32)
 
 
-# Pre-declared r2 projections: JAX (for AD) and identical Host FP64 (for FD subtraction).
+# Sparse projections: JAX (for AD) and identical Host FP64 (for FD subtraction).
 def _r2_jax_projection(
     proj_name: str,
     logits: jax.Array,
@@ -735,7 +703,7 @@ def _r2_host_fp64_projection(
     theta_f32: np.ndarray,
     direct_weight: float = R2_DIRECT_WEIGHT,
 ) -> float:
-    """Evaluate exact same projection on host FP64 from FP32 AF3 arrays (r2 protocol)."""
+    """Evaluate the same sparse projection on host FP64 from FP32 AF3 arrays."""
     idx_i = np.asarray(R2_IFACE_I, dtype=np.int64)
     idx_j = np.asarray(R2_IFACE_J, dtype=np.int64)
     idx_bp = np.asarray(R2_BINS_POS, dtype=np.int64)
@@ -830,10 +798,10 @@ def adapter_native(af3_weights_path: Path) -> af3_adapter.AF3Adapter:
 
 
 # ---------------------------------------------------------------------------
-# T3: Zero-Diffusion, Official Hard Forward Parity & Tier 1b Cache
+# Zero-Diffusion, Official Hard Forward Parity & Tier 1b Cache
 # ---------------------------------------------------------------------------
 
-def test_t3_zero_diffusion_static_pruning_and_call_guard(
+def test_zero_diffusion_static_pruning_and_call_guard(
     monkeypatch: pytest.MonkeyPatch,
     af3_weights_path: Path,
     batches: dict[str, dict[str, Any]],
@@ -915,7 +883,7 @@ def test_t3_zero_diffusion_static_pruning_and_call_guard(
     assert out_off.diff_declaration.detached_branches == ("msa_query_grad_disabled",)
 
 
-def test_t3_official_hard_forward_parity_and_tier1b_cache(
+def test_official_hard_forward_parity_and_tier1b_cache(
     af3_weights_path: Path,
     batches: dict[str, dict[str, Any]],
     adapter_native: af3_adapter.AF3Adapter,
@@ -1094,23 +1062,18 @@ def test_t3_official_hard_forward_parity_and_tier1b_cache(
     _write_evidence_json("t3_af3_adapter_parity.json", evidence)
 
 
-def test_t3_bf16_output_policy_official_af3_oracle_parity(
+def test_bf16_output_policy_official_af3_oracle_parity(
     af3_weights_path: Path,
     batches: dict[str, dict[str, Any]],
     adapter_native: af3_adapter.AF3Adapter,
     adapter_fp32: af3_adapter.AF3Adapter,
 ) -> None:
-    """Verify D5 optional ``output_dtype='bfloat16'`` parity vs unmodified official AF3 oracle.
+    """Verify optional ``output_dtype='bfloat16'`` parity against the unmodified official AF3 oracle.
 
     Confirms:
-    1. ``probs`` are computed from raw FP32 distogram logits before explicit cast
-       to ``bfloat16``, matching unmodified official AF3 raw-FP32 outputs cast to
-       ``bfloat16`` across both ``native_af3`` and ``fp32_verification`` compute
-       policies without relaxing any T3 threshold.
-    2. Positive control: softmaxing pre-rounded ``bfloat16`` logits (pre-D5 bug)
-       diverges from raw-FP32 softmax cast to ``bfloat16`` by > T3_PROBS_MAX_ABS.
-    3. Default ``output_dtype='float32'`` outputs remain exact FP32 and match
-       ``output_dtype='bfloat16'`` outputs identically after explicit bf16 cast.
+    1. ``probs`` are computed from raw FP32 distogram logits before explicit cast to ``bfloat16``.
+    2. Positive control: softmaxing pre-rounded ``bfloat16`` logits diverges above threshold.
+    3. Default ``output_dtype='float32'`` outputs stay FP32 and match after explicit bf16 cast.
     4. Backward VJP through ``bfloat16`` ``probs`` is finite and non-zero.
     """
     policy_native_bf16_out = dataclasses.replace(
@@ -1369,14 +1332,14 @@ def test_t3_bf16_output_policy_official_af3_oracle_parity(
 
 
 # ---------------------------------------------------------------------------
-# T4a (r2): Independent Test-Only Pure-JAX Full-Trunk JVP vs Production VJP
+# Independent Test-Only Pure-JAX Full-Trunk JVP vs Production VJP
 # ---------------------------------------------------------------------------
 
-def test_t4a_full_trunk_jvp_reference_vs_production_vjp(
+def test_full_trunk_jvp_reference_vs_production_vjp(
     batches: dict[str, dict[str, Any]],
     adapter_fp32: af3_adapter.AF3Adapter,
 ) -> None:
-    """Verify full-trunk forward-mode JVP (direct base._fwd reference) vs production VJP (r2)."""
+    """Verify full-trunk forward-mode JVP (direct base._fwd reference) against production VJP."""
     # ---- Step 1: Local op parity (direct base._fwd attention & GLU vs tokamax production) ----
     assert tokamax.dot_product_attention is _ORIG_TOKAMAX_DPA
     assert tokamax.gated_linear_unit is _ORIG_TOKAMAX_GLU
@@ -1593,7 +1556,7 @@ def test_t4a_full_trunk_jvp_reference_vs_production_vjp(
         l_max_scaled = float(np.max(abs_diff / (1e-5 + 1e-6 * np.maximum(np.abs(lp), np.abs(lr)))))
         p_err = float(jnp.max(jnp.abs(o_prod.distogram.probs - o_ref.distogram.probs)))
         c_err = float(jnp.max(jnp.abs(o_prod.distogram.contact_probs - o_ref.distogram.contact_probs)))
-        # Strict original T3 absolute bounds preserved (direct base._fwd achieves 0.0).
+        # Strict forward parity absolute bounds preserved (direct base._fwd achieves 0.0).
         assert l_err <= T3_LOGITS_MAX_ABS and p_err <= T3_PROBS_MAX_ABS and c_err <= T3_CONTACT_MAX_ABS
         assert l_rel_l2 <= 1e-6 and l_max_scaled <= 1.0
         ref_fwd_parity[label] = {
@@ -1899,14 +1862,14 @@ def test_t4a_full_trunk_jvp_reference_vs_production_vjp(
 
 
 # ---------------------------------------------------------------------------
-# T4b: Real 2-State Nonlinear Multistate Joint vs Two-Pass (+aux) & STE Chain
+# Real 2-State Nonlinear Multistate Joint vs Two-Pass (+aux) & STE Chain
 # ---------------------------------------------------------------------------
 
-def test_t4b_multistate_joint_vs_twopass_with_aux_and_ste_proxy(
+def test_multistate_joint_vs_twopass_with_aux_and_ste_proxy(
     batches: dict[str, dict[str, Any]],
     adapter_fp32: af3_adapter.AF3Adapter,
 ) -> None:
-    """Verify real 2-state Joint==Two-Pass (incl. aux_outputs, r1a #3) and custom_jvp STE chain."""
+    """Verify 2-state Joint vs Two-Pass parity (including aux_outputs) and custom_jvp STE chain."""
     b_s1 = batches["heterodimer_2lig_msa_tpl"]
     b_s2 = batches["monomer_L8"]
     ed_len = 6
@@ -2097,22 +2060,22 @@ def test_t4b_multistate_joint_vs_twopass_with_aux_and_ste_proxy(
 
 
 # ---------------------------------------------------------------------------
-# T4c (r3): Frozen Pure-Forward 12-Cal / 12-Holdout (72-dir) FD Verification
+# Pure-Forward 12-Cal / 12-Holdout (72-dir) FP32 FD Verification
 # ---------------------------------------------------------------------------
 
-def test_t4c_r3_fp32_fd_calibration_and_new_holdout(
+def test_fp32_fd_calibration_and_holdout(
     batches: dict[str, dict[str, Any]],
     adapter_fp32: af3_adapter.AF3Adapter,
 ) -> None:
-    """Formal r3 pure-forward Calibration -> Freeze -> Independent 72-dir Holdout + 6 Neg Controls."""
+    """Pure-forward FP32 finite-difference calibration, freeze, 72-direction holdout, and 6 negative controls."""
     try:
-        from tests import t4c_r3_protocol as _t4c_r3
+        from tests.support import gradient_check as _t4c_r3
     except ImportError:
         import importlib.util as _ilu
         import sys as _sys
 
-        _r3_path = Path(__file__).resolve().parents[1] / "t4c_r3_protocol.py"
-        _spec = _ilu.spec_from_file_location("_t4c_r3_protocol", _r3_path)
+        _r3_path = Path(__file__).resolve().parents[1] / "support" / "gradient_check.py"
+        _spec = _ilu.spec_from_file_location("_gradient_check", _r3_path)
         assert _spec is not None and _spec.loader is not None
         _t4c_r3 = _ilu.module_from_spec(_spec)
         _sys.modules[_spec.name] = _t4c_r3
@@ -2510,7 +2473,7 @@ def test_t4c_r3_fp32_fd_calibration_and_new_holdout(
             heldout_by_mode[mode_label] = mode_ho
             algebraic_neg_controls[mode_label] = mode_alg_nc
 
-        # Domain negative controls on independent holdout using the exact same frozen r3 method
+        # Domain negative controls on independent holdout using the same FD protocol
         cal_r0_logits = frozen_cals[("R0", "sparse_logits_contrast")]
         assert cal_r0_logits.frozen_h_star is not None
         g_bug_prof = np.asarray(
@@ -2699,7 +2662,7 @@ def test_t4c_r3_fp32_fd_calibration_and_new_holdout(
     }
     _write_evidence_json("t4_af3_adapter_grad_heldout_r3.json", ho_artifact)
 
-    # Enforce strict r3 stop conditions: ALL 72 main checks + matched dup positive + ALL negative controls
+    # Enforce strict stop conditions: all 72 main checks + matched dup positive + all negative controls
     for mode_label, mode_ho in heldout_by_mode.items():
         for pn, rec in mode_ho.items():
             assert rec["passed"], f"Held-out r3 FAIL on ({mode_label}, {pn}): {rec['failure_reasons']}"
@@ -2722,10 +2685,10 @@ def test_t4c_r3_fp32_fd_calibration_and_new_holdout(
 
 
 # ---------------------------------------------------------------------------
-# T4d: Standalone BF16 vs FP32 Numerical Discrepancy & VRAM/Timing Study
+# Standalone BF16 vs FP32 Numerical Discrepancy & VRAM/Timing Study
 # ---------------------------------------------------------------------------
 
-def test_t4d_bf16_vs_fp32_numerical_discrepancy_and_perf_study(
+def test_bf16_vs_fp32_numerical_discrepancy_and_perf_study(
     batches: dict[str, dict[str, Any]],
     adapter_fp32: af3_adapter.AF3Adapter,
     adapter_native: af3_adapter.AF3Adapter,

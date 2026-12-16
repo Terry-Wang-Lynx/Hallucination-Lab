@@ -2013,7 +2013,7 @@ def _prune_source_descendants(sources: dict[str, str], ancestor_path: str) -> li
 
 
 def _invalid_path_message(field: str, val: Any, reason: str) -> str:
-    """Return a safe static diagnostic message for an invalid path value (zero raw echo)."""
+    """Return a safe static diagnostic message for an invalid path value without echoing raw input."""
     if reason == "nul":
         return f"{field} must not contain NUL bytes."
     if reason == "encoding":
@@ -2245,9 +2245,6 @@ class _ErrorCollector:
     @property
     def source_path_blockers(self) -> tuple[str, ...]:
         return tuple(self._source_path_blockers)
-
-    def has_errors(self) -> bool:
-        return bool(self._items)
 
     def raise_first(self) -> None:
         if self._items:
@@ -2487,16 +2484,16 @@ def validate_export_format(value: Any, *, field: str = "format") -> Literal["jso
 
 
 # ---------------------------------------------------------------------------
-# Override string parsing & dotted-path nesting (CLI --set helper, zero eval)
+# Override string parsing & dotted-path nesting (CLI --set helper, parsed without eval)
 # ---------------------------------------------------------------------------
 
 @dataclasses.dataclass(frozen=True)
 class DeferredOverrideLiteral:
-    """Deferred CLI ``--set`` value literal decoded in Phase 3c (``config.overrides``).
+    """Deferred CLI ``--set`` value literal decoded during override validation (``config.overrides``).
 
     Preserves error precedence so a broken TOML value literal in ``--set``
-    never raises ``CONFIG (2)`` before Stage 1 (USAGE), Stage 2 (READ), or
-    earlier Stage 3 phases (decode/syntax/version/raw base fields).
+    never raises ``CONFIG (2)`` before usage validation, file reads, or
+    earlier config checks (decode, syntax, version, and raw base fields).
     """
 
     key: str
@@ -2572,11 +2569,11 @@ def parse_override_assignment(
     field: str = "overrides",
     defer_value_parse: bool = False,
 ) -> tuple[str, Any]:
-    """Parse ``dotted.key=value`` using safe TOML literal parsing (zero eval).
+    """Parse ``dotted.key=value`` using safe TOML literal parsing (without eval).
 
-    When ``defer_value_parse=True``, Stage 1 USAGE checks (``KEY=VALUE`` form
+    When ``defer_value_parse=True``, usage checks (``KEY=VALUE`` form
     and valid dotted key syntax) run immediately while the raw literal value is
-    wrapped in ``DeferredOverrideLiteral`` for Phase 3c decoding in
+    wrapped in ``DeferredOverrideLiteral`` for override decoding in
     ``resolve_config``.
     """
     if not isinstance(assignment, str) or "=" not in assignment:
@@ -2611,7 +2608,7 @@ def _materialize_deferred_overrides(
     *,
     prefix: str = "",
 ) -> tuple[dict[Any, Any], bool]:
-    """Decode ``DeferredOverrideLiteral`` leaves during Phase 3c (``config.overrides``).
+    """Decode ``DeferredOverrideLiteral`` leaves during override validation (``config.overrides``).
 
     Collects literal parse failures into ``errs`` with internal ``sort_key`` set
     to the raw dotted path while exposing only safe schema locations in
@@ -3265,7 +3262,7 @@ def _check_init_vars_mapping(
 
     When ``param_dtype`` is provided (one of ``'float64'``, ``'float32'``, ``'bfloat16'``),
     also verifies that every element converts to a finite value in ``param_dtype`` using
-    pure-host IEEE-754 thresholds (zero JAX/NumPy imports).
+    pure-host IEEE-754 thresholds (no JAX or NumPy imports).
     """
     im = _check_mapping(val, field, errs)
     if im is None:
@@ -5482,10 +5479,10 @@ def validate_request_version(
     field: str = "version",
     phase: str = "config.version",
 ) -> None:
-    """Validate ``Request.version == SCHEMA_VERSION`` at Stage 3 ``config.version``.
+    """Validate ``Request.version == SCHEMA_VERSION`` during ``config.version`` checks.
 
     Shared by ``resolve_config(..., request_version=...)`` (strictly after config
-    ``READ -> decode -> syntax``) and non-config API entrypoints after Stage 2 ``READ``.
+    ``READ -> decode -> syntax``) and non-config API entrypoints after input ``READ`` checks.
     """
     if (
         isinstance(request_version, bool)
@@ -6126,7 +6123,7 @@ def validate_builtin_optimizer_precision(
 ) -> None:
     """Validate built-in optimizer effective coefficients against ``precision.param_dtype``.
 
-    Public shared CONFIG guard (pure stdlib, zero NumPy/JAX imports) used by both
+    Public shared CONFIG guard (pure stdlib, no NumPy or JAX imports) used by both
     ``resolve_config(..., operation="run")`` and public ``resume`` / ``check(resume)``
     preflight. Raises ``HallucinationLabError(ErrorCode.CONFIG, phase=phase, field=...)``
     for the lexicographically first incompatible field.
@@ -6313,7 +6310,7 @@ def resolve_config(
         raw_base_map = dict(config)
         base_origin_dir = override_origin_dir
 
-    # Phase 3a: Version checks strictly AFTER READ -> decode -> TOML syntax, BEFORE base/overrides/merged
+    # Version checks run after READ, decode, and TOML syntax, before base, overrides, and merged checks.
     validate_request_version(request_version, field="version", phase="config.version")
     if "version" not in raw_base_map:
         raise _config_error(
@@ -6329,7 +6326,7 @@ def resolve_config(
             phase="config.version",
         )
 
-    # Phase 3b: Validate ALL raw base fields BEFORE applying overrides (collect errors without early raise
+    # Validate all raw base fields before applying overrides (collect errors without early raise
     # when a READ hook is supplied, so determinable source-file READ errors precede unrelated CONFIG errors).
     base_errs = _ErrorCollector("config.base")
     validated_base = _validate_document_sections(
@@ -6348,7 +6345,7 @@ def resolve_config(
         else str(_schema_default("optimizer.id"))
     )
 
-    # Phase 3c: Validate ALL overrides (deferred literal decode + immutable + schema unified & sorted).
+    # Validate all overrides (deferred literal decode, immutability, and schema checks combined and sorted).
     validated_overrides: dict[str, Any] = {}
     materialized_overrides: dict[Any, Any] = {}
     ov_errs: _ErrorCollector | None = None
@@ -6423,7 +6420,7 @@ def resolve_config(
     ):
         ov_errs.mark_source_path_blocker("problem.init_vars_path")
 
-    # Stage 2b READ hook: once decode/syntax/version and container/path structure are parsed and merged,
+    # Pre-merge source-file READ hook: once decode/syntax/version and container/path structure are parsed and merged,
     # verify determinable declared external source files exist & are readable BEFORE raising unrelated
     # base/overrides/merged/candidate CONFIG errors.
     if _pre_merged_read_hook is not None:
@@ -6446,7 +6443,7 @@ def resolve_config(
         if isinstance(raw_states_src, (list, tuple)):
             _record_states_nested_sources(raw_states_src, effective["problem"]["states"], states_tag, sources)
 
-    # Phase 3d: Merged required & cross-field constraints (ALL collected, lexicographically first raised).
+    # Merged required and cross-field constraints (all collected, lexicographically first raised).
     merged_errs = _ErrorCollector("config.merged")
 
     # 1. [eval.loss]

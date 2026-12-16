@@ -6,14 +6,33 @@ This reference covers the 225 entries in `hallucination_lab.config.CONFIG_SCHEMA
 
 Jump to [`eval`](#eval-9-parameters) (9) · [`loss`](#loss-5-parameters) (5) · [`model`](#model-11-parameters) (11) · [`optimizer`](#optimizer-21-parameters) (21) · [`precision`](#precision-11-parameters) (11) · [`problem`](#problem-61-parameters) (61) · [`run`](#run-5-parameters) (5) · [`schedule`](#schedule-101-parameters) (101) · [`version`](#version-1-parameter) (1)
 
+## Entry labels and defaults
+
+Each entry shows the type, default and constraints. Labels appear only when they apply.
+
+- **Required** means you must supply a value.
+- **Allows null** means Python accepts `None`.
+- **Cannot override** means overrides cannot change this field. Examples include `version`, `model.backend`, `problem.aa_alphabet` and extension identifiers.
+
+Defaults use Python notation. `No default` means the schema supplies no value. A default of `None` means the field starts unset. TOML has no `None` literal.
+
 ## Schema keys vs. config paths
 
-Some schema entries describe grouped variants or nested structures rather than literal `--set` keys.
+Some schema keys represent variant groups or nested tables rather than literal config or `--set` paths.
 
-- `optimizer.<id>.params.*` maps to `[optimizer.params]`. Built-in defaults live under `optimizer.hallucination_lab.adam.params.*` and `optimizer.hallucination_lab.sgd.params.*`. Select the optimizer with `optimizer.id`, then set fields under `[optimizer.params]` or with `--set optimizer.params.<key>=...`.
-- `schedule.constant.*` and presets (`schedule.colabdesign_3stage.*`, `schedule.bindcraft2_3stage.*`, `schedule.switchcraft_4stage.*`) map directly to `[schedule]`. Choose the schedule with `schedule.kind`, then set fields under `[schedule]` or `schedule.<key>`. For example, use `schedule.total_steps = 40` or `--set 'schedule.recycle_count=2'`, not `schedule.constant.total_steps`.
-- `schedule.curve.*` describes a `ParamCurve` value rather than a `[schedule.curve]` section. Write `{ curve = "linear", start = 1.0, end = 0.01 }` (or a sub-table) in any phase field that accepts a curve (`temperature`, `alpha`, `soft_weight`, `hard_weight`, `learning_rate`, `step_scale`, `recycle_count`).
-- `[]` denotes TOML array-of-tables elements. Paths such as `problem.states[].chains[]` or `schedule.phases[]` refer to fields inside `[[problem.states]]`, `[[problem.states.chains]]`, or `[[schedule.phases]]`. CLI `--set` does not accept `[]` subscripts, so edit those elements in TOML or replace the full list.
+- `optimizer.<id>.params.*` maps to `[optimizer.params]` after selecting `optimizer.id`. Override with `--set optimizer.params.<key>=...`.
+- `schedule.constant.*` and preset keys map directly to `[schedule]` after selecting `schedule.kind`. Set fields under `[schedule]` or `schedule.<key>`.
+- `schedule.curve.*` describes an inline `ParamCurve` table or sub-table inside a curve-accepting phase field, not a `[schedule.curve]` section.
+- `[]` marks TOML array-of-tables elements, mapping paths like `problem.states[].chains[]` and `schedule.phases[]` to `[[problem.states]]`, `[[problem.states.chains]]`, and `[[schedule.phases]]`. CLI `--set` does not accept `[]` subscripts, so edit elements in TOML or replace the full list.
+
+<details>
+<summary>TOML examples and preset fields</summary>
+
+Built-in optimizer defaults live under `optimizer.hallucination_lab.adam.params.*` and `optimizer.hallucination_lab.sgd.params.*`.
+
+The schedule presets that map into `[schedule]` are `schedule.colabdesign_3stage.*`, `schedule.bindcraft2_3stage.*`, and `schedule.switchcraft_4stage.*`. For example, use `schedule.total_steps = 40` or `--set 'schedule.recycle_count=2'`, not `schedule.constant.total_steps`.
+
+Write a `ParamCurve` value such as `{ curve = "linear", start = 1.0, end = 0.01 }` or a sub-table in any phase field that accepts a curve. Those fields are `temperature`, `alpha`, `soft_weight`, `hard_weight`, `learning_rate`, `step_scale`, and `recycle_count`.
 
 ```toml
 [optimizer]
@@ -27,21 +46,35 @@ total_steps = 20          # schema: schedule.constant.total_steps
 recycle_count = 0         # CLI: --set 'schedule.recycle_count=0'
 ```
 
+</details>
+
 ## Resolution rules
 
-- **Precedence.** Explicit overrides (`--set KEY=TOML_VAL` or `Request.overrides`) take priority over the base config file, which takes priority over schema defaults. Environment variables do not implicitly override config parameters.
-- **Relative paths.** Paths in a TOML file resolve relative to that file's parent directory. Inline mappings and single-task overrides resolve relative to `cwd` (or `inputs["base_dir"]`). In `batch` queues, request-level overrides resolve against each task's `base_dir` (see [batch-runtime.md](batch-runtime.md)).
-- **Resolved precision tier.** When `precision.tier`, `model.implementation`, and `model.cuda_grad_precision` are all omitted, runs default to `precision.tier = "balanced"`. This tier selects `balanced_cuda`, `model.execution_mode = "auto"`, and `model.compute_backend = "pr2_m2"`, with an FP16/BF16 non-differentiable recycle prefix and a TF32 differentiable final recycle. With those three fields omitted, resolution keeps the `native` tier only if the config explicitly sets any of the following.
-  - `model.compute_backend` to `native`, `pr2_m1`, or `pr2_m2`
-  - `precision.model_compute_dtype` to a value other than `bfloat16`
-  - `precision.model_weights_storage_dtype` to `float64`
-- **Resolved `recycle_grad_mode`.** The raw schema default in `schedule.*` is `'full'`. When `model.implementation` resolves to CUDA (`balanced_cuda` or `fast`) and `recycle_grad_mode` is omitted, resolution sets it to `'last_only'` across `phased` (`phases[]` and `terminal_spec`), `constant`, and preset schedules. Non-CUDA implementations keep `'full'`.
+Explicit overrides via `--set KEY=TOML_VAL` or `Request.overrides` take priority over the base config file, which takes priority over schema defaults. Environment variables do not implicitly override config parameters.
 
-## Entry labels and defaults
+Relative paths in a TOML file resolve against that file's parent directory. Inline mappings and single-task overrides resolve against `cwd` or `inputs["base_dir"]`. In `batch` queues, request-level overrides resolve against each task's `base_dir`, as described in [batch-runtime.md](batch-runtime.md).
 
-Each entry lists its type, default value, applicable labels, and constraints. The `Required`, `Allows null`, and `Cannot override` labels appear only when they apply, so any omitted label means no. Parameters marked `Cannot override`, such as `version`, `model.backend`, `problem.aa_alphabet`, and extension identity fields, cannot be changed by overrides. Default values are shown in Python form, reflecting values used in a Python dictionary. `No default` means the schema provides no fallback value, while a default of `None` means the parameter is unset by default. You can pass `None` in a Python dictionary, but do not write `None` as a TOML literal.
+When `precision.tier`, `model.implementation`, and `model.cuda_grad_precision` are omitted, runs default to `precision.tier = "balanced"` with `balanced_cuda`, unless explicit backend or dtype overrides keep `native`. Whenever `model.implementation` resolves to CUDA, an omitted `recycle_grad_mode` switches from `'full'` to `'last_only'`.
+
+<details>
+<summary>When precision defaults change</summary>
+
+When `precision.tier`, `model.implementation`, and `model.cuda_grad_precision` are all omitted, resolution defaults to `precision.tier = "balanced"`. This tier selects `balanced_cuda`, `model.execution_mode = "auto"`, and `model.compute_backend = "pr2_m2"`, with an FP16/BF16 non-differentiable recycle prefix and a TF32 differentiable final recycle.
+
+With those three fields omitted, resolution keeps the `native` tier only if the config explicitly sets any of the following fields.
+
+- `model.compute_backend` to `native`, `pr2_m1`, or `pr2_m2`
+- `precision.model_compute_dtype` to a value other than `bfloat16`
+- `precision.model_weights_storage_dtype` to `float64`
+
+The raw schema default for `recycle_grad_mode` in `schedule.*` is `'full'`. When `model.implementation` resolves to `balanced_cuda` or `fast` and `recycle_grad_mode` is omitted, resolution sets it to `'last_only'` across `phases[]` and `terminal_spec` in `phased` schedules, `constant` schedules, and preset schedules. Non-CUDA implementations keep `'full'`.
+
+</details>
 
 ## `eval` (9 parameters)
+
+<details>
+<summary>Scoring, recycles and random seeds</summary>
 
 `eval.atomic_feature_mode` — The atomic feature mode stays fixed when the engine scores discrete sequences.<br>
 `str` · Default `'dynamic_argmax'` · one of `{'dynamic_argmax', 'fixed_x'}`
@@ -70,7 +103,12 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `eval.rng_policy` — Controls whether evaluation uses a fixed seed or a reproducible seed for each step.<br>
 `str` · Default `'fixed'` · one of `{'fixed', 'per_step'}`
 
+</details>
+
 ## `loss` (5 parameters)
+
+<details>
+<summary>Loss function and parameters</summary>
 
 `loss.comparability_scope` — Optional declared comparability scope verified against `LossMetadata`.<br>
 `str` · Default `None` · Allows null · Cannot override · non-empty string or null
@@ -87,7 +125,12 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `loss.version` — Explicit optimization Loss implementation version.<br>
 `str` · No default · Required · Cannot override · non-empty string
 
+</details>
+
 ## `model` (11 parameters)
+
+<details>
+<summary>Backend, weights and MSA settings</summary>
 
 `model.backend` — Model backend. This engine uses the AF3 trunk and distogram head.<br>
 `str` · Default `'af3'` · Cannot override · `== 'af3'`
@@ -122,7 +165,12 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `model.weights_path` — Path to official AF3 weights (resolved relative to config source). *(path)*<br>
 `path` · Default `None` · Allows null · readable path to official `af3.bin` / `af3.bin.zst` or weights dir
 
+</details>
+
 ## `optimizer` (21 parameters)
+
+<details>
+<summary>Adam</summary>
 
 `optimizer.hallucination_lab.adam.params.b1` — Adam first-moment exponential decay rate.<br>
 `float` · Default `0.9` · finite float in `[0, 1)`
@@ -151,6 +199,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `optimizer.hallucination_lab.adam.params.weight_decay` — Weight decay coefficient.<br>
 `float` · Default `0.0` · finite float >= 0
 
+</details>
+
+<details>
+<summary>SGD</summary>
+
 `optimizer.hallucination_lab.sgd.params.grad_norm_eps` — Numerical denominator epsilon for sequence gradient normalization.<br>
 `float` · Default `1e-07` · finite float > 0
 
@@ -172,6 +225,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `optimizer.hallucination_lab.sgd.params.weight_decay` — L2 weight decay coefficient.<br>
 `float` · Default `0.0` · finite float >= 0
 
+</details>
+
+<details>
+<summary>Optimizer choice and checkpoint compatibility</summary>
+
 `optimizer.id` — Explicit Optimizer implementation identity.<br>
 `str` · Default `'hallucination_lab.adam'` · Cannot override · non-empty string
 
@@ -187,7 +245,12 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `optimizer.version` — Explicit Optimizer implementation version.<br>
 `str` · Default `'1.0.0'` · Cannot override · non-empty string
 
+</details>
+
 ## `precision` (11 parameters)
+
+<details>
+<summary>Data types and kernel options</summary>
 
 `precision.flash_attention_implementation` — AF3 flash attention kernel implementation.<br>
 `str` · Default `'triton'` · one of `{'triton', 'xla'}`
@@ -222,7 +285,12 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `precision.use_glu_kernel` — Enable AF3 `Evoformer.Config` exposed fused GLU kernel switches (`pairformer`/`msa_stack`/`template`). It does not alter official `atom_cross_att_encoder` `transition_block` fixed `use_glu_kernel=True` with `tokamax` default dispatch, independent of `model_compute_dtype`.<br>
 `bool` · Default `True` · bool
 
+</details>
+
 ## `problem` (61 parameters)
+
+<details>
+<summary>Alphabet and starting values</summary>
 
 `problem.aa_alphabet` — Explicit 20-AA channel ordering bound into `DesignSpace` and snapshots.<br>
 `list[str]` · Default `('A', 'R', 'N', 'D', 'C', 'Q', 'E', 'G', 'H', 'I', 'L', 'K', 'M', 'F', 'P', 'S', 'T', 'W', 'Y', 'V')` · Cannot override · bijection of the 20 standard amino-acid letters
@@ -247,6 +315,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 
 `problem.init_vars_path` — Path to file holding explicit starting logits per design variable. *(path)*<br>
 `path` · Default `None` · Allows null · readable `.npz`/`.json` file (mutually exclusive with `init_vars`)
+
+</details>
+
+<details>
+<summary>States, chains, ligands and paired MSAs</summary>
 
 `problem.states` — Single-state or multistate problem definitions.<br>
 `list[table]` · No default · Required · non-empty list of state specifications with chains, MSA, templates, ligands, bindings
@@ -302,6 +375,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `problem.states[].chains[].smiles` — SMILES definition for a ligand chain.<br>
 `str` · Default `None` · Allows null · non-empty SMILES string for `ligand_kind='smiles'`, null for `ccd`
 
+</details>
+
+<details>
+<summary>Templates, unpaired MSAs and custom CCDs</summary>
+
 `problem.states[].chains[].templates` — Custom structural templates for this protein chain.<br>
 `list[table]` · Default `()` · list of `TemplateInputSpec` tables
 
@@ -332,6 +410,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `problem.states[].chains[].user_ccd_path` — Path to userCCD mmCIF for `ligand_kind='user_ccd'`. *(path)*<br>
 `path` · Default `None` · Allows null · readable file path or null (mutually exclusive with `user_ccd_mmcif`)
 
+</details>
+
+<details>
+<summary>Ligand conformers and residue mappings</summary>
+
 `problem.states[].conformer_max_iterations` — Optional RDKit conformer generation iteration cap for ligands.<br>
 `int` · Default `None` · Unit `iterations` · Allows null · int >= 1 or null
 
@@ -349,6 +432,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 
 `problem.states[].design_bindings[].var_indices` — 0-based source slot indices within the design variable.<br>
 `list[int]` · No default · Unit `slot_index` · Required · non-empty list of int >= 0 matching `len(residue_indices)`
+
+</details>
+
+<details>
+<summary>Feature settings and input limits</summary>
 
 `problem.states[].drop_ligand_leaving_atoms` — Drop leaving atoms on covalently bonded ligands per AF3 conventions.<br>
 `bool` · Default `True` · bool
@@ -374,6 +462,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `problem.states[].ref_max_modified_date` — Optional reference structure max modified date cutoff.<br>
 `str` · Default `None` · Unit `ISO-8601 date` · Allows null · `YYYY-MM-DD` ISO date string or null
 
+</details>
+
+<details>
+<summary>Reference structures</summary>
+
 `problem.states[].reference_structures` — Optional external comparison reference structures for Loss evaluation.<br>
 `table` · Default `mappingproxy({})` · mapping `ref_name` -> `ReferenceStructure` table (never enters model template channel)
 
@@ -392,6 +485,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `problem.states[].reference_structures.<name>.token_indices` — Optional token indices associated with reference coordinates.<br>
 `list[int]` · Default `None` · Unit `token_index` · Allows null · list of int >= 0, or null
 
+</details>
+
+<details>
+<summary>State IDs, MSA overlap and padding</summary>
+
 `problem.states[].resolve_msa_overlaps` — Resolve overlapping query/homolog rows during AF3 MSA construction.<br>
 `bool` · Default `True` · bool
 
@@ -407,7 +505,12 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `problem.states[].user_ccd_path` — Path to custom userCCD mmCIF file. *(path)*<br>
 `path` · Default `None` · Allows null · readable file path or null (mutually exclusive with `user_ccd_mmcif`)
 
+</details>
+
 ## `run` (5 parameters)
+
+<details>
+<summary>Seeds, outputs and gradients</summary>
 
 `run.eval_seed` — Random seed for scoring discrete sequences.<br>
 `int` · Default `None` · Allows null · integer or null (defaults to `run.root_seed`)
@@ -424,7 +527,12 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `run.vjp_mode` — Multistate reverse-mode VJP execution strategy.<br>
 `str` · Default `'auto'` · one of `{'auto', 'joint', 'two_pass'}`
 
+</details>
+
 ## `schedule` (101 parameters)
+
+<details>
+<summary>Learning rate decay</summary>
 
 `schedule.adaptive_plateau` — Optional adaptive learning-rate plateau decay wrapper.<br>
 `table` · Default `None` · Allows null · optional causal `AdaptivePlateauSchedule` wrapper settings
@@ -443,6 +551,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 
 `schedule.adaptive_plateau.patience` — Consecutive non-improving steps before decaying learning rate.<br>
 `int` · Default `3` · Unit `steps` · int >= 1
+
+</details>
+
+<details>
+<summary>BindCraft2 preset</summary>
 
 `schedule.bindcraft2_3stage.aa_bias` — Optional per-amino-acid logit bias.<br>
 `list|table` · Default `None` · Unit `logits` · Allows null · finite 20-AA bias vector `(20,)` or per-var mapping `{var_id: (L_v, 20)}`, or null
@@ -476,6 +589,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 
 `schedule.bindcraft2_3stage.recycle_grad_mode` — Recycle differentiation strategy.<br>
 `str` · Default `'full'` · one of `{'full', 'last_only'}`
+
+</details>
+
+<details>
+<summary>ColabDesign preset</summary>
 
 `schedule.colabdesign_3stage.aa_bias` — Optional per-amino-acid logit bias.<br>
 `list|table` · Default `None` · Unit `logits` · Allows null · finite 20-AA bias vector `(20,)` or per-var mapping `{var_id: (L_v, 20)}`, or null
@@ -515,6 +633,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 
 `schedule.colabdesign_3stage.temp_iters` — Stage-2 temperature annealing iterations.<br>
 `int` · Default `100` · Unit `steps` · int >= 0
+
+</details>
+
+<details>
+<summary>Constant schedule</summary>
 
 `schedule.constant.aa_bias` — Optional per-amino-acid logit bias.<br>
 `list|table` · Default `None` · Unit `logits` · Allows null · finite 20-AA bias vector `(20,)` or per-var mapping `{var_id: (L_v, 20)}`, or null
@@ -588,6 +711,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `schedule.constant.total_steps` — Total number of optimization update steps for constant schedule.<br>
 `int` · No default · Unit `steps` · Required · int >= 0
 
+</details>
+
+<details>
+<summary>Curves and schedule type</summary>
+
 `schedule.curve.curve` — Interpolation curve shape.<br>
 `str` · Default `'linear'` · one of `{'constant', 'linear', 'quadratic_decay', 'cosine', 'exponential'}`
 
@@ -602,6 +730,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 
 `schedule.kind` — Optimization schedule specification kind.<br>
 `str` · Default `'phased'` · one of `{'phased', 'constant', 'colabdesign_3stage', 'bindcraft2_3stage', 'switchcraft_4stage'}`
+
+</details>
+
+<details>
+<summary>Phase settings</summary>
 
 `schedule.phases` — Ordered optimization phases defining representation, atomic mode, recycle, and curves.<br>
 `list[table]` · Default `()` · list of `SchedulePhaseSpec` tables (when `kind='phased'`)
@@ -684,6 +817,11 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `schedule.phases[].token_seq_source` — Sequence tensor source injected into token sequence channel.<br>
 `str` · Default `'pseudo'` · one of `{'pseudo', 'soft', 'pssm', 'hard_ste', 'hard_stop'}`
 
+</details>
+
+<details>
+<summary>SwitchCraft preset</summary>
+
 `schedule.switchcraft_4stage.aa_bias` — Optional per-amino-acid logit bias.<br>
 `list|table` · Default `None` · Unit `logits` · Allows null · finite 20-AA bias vector `(20,)` or per-var mapping `{var_id: (L_v, 20)}`, or null
 
@@ -723,13 +861,25 @@ Each entry lists its type, default value, applicable labels, and constraints. Th
 `schedule.switchcraft_4stage.warmup_lr` — Stage-1 warmup learning rate.<br>
 `float` · Default `0.2` · finite float >= 0
 
+</details>
+
+<details>
+<summary>Final step</summary>
+
 `schedule.terminal_rule` — Closed-interval `[0, N]` terminal state rule for phased schedules.<br>
 `str` · Default `'last_phase_end'` · one of `{'last_phase_end', 'explicit'}`
 
 `schedule.terminal_spec` — Explicit terminal state specification at step `k=N`.<br>
 `table` · Default `None` · Allows null · `SchedulePhaseSpec` table (required if `terminal_rule='explicit'` or `phases` empty)
 
+</details>
+
 ## `version` (1 parameter)
+
+<details>
+<summary>Configuration version</summary>
 
 `version` — Configuration schema version (v1 only, no implicit migration).<br>
 `int` · No default · Required · Cannot override · `== 1`
+
+</details>

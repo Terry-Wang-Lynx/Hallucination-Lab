@@ -1,6 +1,6 @@
 """Canonical amino acid alphabet metadata and AF3 polymer channel constants.
 
-Standard-library only (zero JAX/NumPy imports).
+Standard-library only (no JAX or NumPy imports).
 """
 
 from __future__ import annotations

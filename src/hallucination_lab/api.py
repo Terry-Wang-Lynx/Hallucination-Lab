@@ -130,7 +130,7 @@ from hallucination_lab.runtime import (
     VerifiedResumeContext,
     execute_resume,
     execute_run,
-    is_trusted_m4_exception,
+    is_trusted_exception,
     prepare_and_verify_resume_state,
     sanitize_public_diagnostic,
     sanitize_status_diagnostic_dict,
@@ -1233,17 +1233,6 @@ def _path_usage_error_message(field: str, err_kind: str) -> str:
     return f"Path argument {field!r} contains characters not representable as a filesystem path."
 
 
-def _validate_path_arg(val: Any, field: str, *, allow_none: bool = False) -> Path | None:
-    if val is None:
-        if allow_none:
-            return None
-        raise _usage_err(field, f"Required path argument {field!r} is missing.")
-    raw, err_kind = validate_path_value(val)
-    if err_kind is not None or raw is None:
-        raise _usage_err(field, _path_usage_error_message(field, err_kind or "type"))
-    return Path(raw)
-
-
 def _coerce_extension_ref(val: Any, field: str) -> ExtensionRef:
     if isinstance(val, ExtensionRef):
         return val
@@ -1265,7 +1254,7 @@ def _check_path_arg_usage(
     *,
     allow_none: bool = False,
 ) -> None:
-    """Validate a path argument at Stage 1 USAGE via shared contracts.validate_path_value."""
+    """Validate a path argument during request usage validation via contracts.validate_path_value."""
     if val is None:
         if allow_none:
             return
@@ -1285,7 +1274,7 @@ def _check_extension_declarations_usage(
     *,
     check_extensions_type: bool = True,
 ) -> None:
-    """Validate request-intrinsic extension declarations & same-role conflicts at Stage 1 USAGE."""
+    """Validate request-intrinsic extension declarations and same-role conflicts during request usage validation."""
     if check_extensions_type and extensions is not None and not isinstance(extensions, ExtensionBindings):
         errs.append((
             "extensions",
@@ -1474,7 +1463,7 @@ def _collect_operation_input_usage_errors(
     overrides_is_mapping: bool = True,
     check_extensions_type: bool = True,
 ) -> list[tuple[str, Diagnostic]]:
-    """Collect all Stage 1 USAGE errors as ``(sort_key, Diagnostic)`` without raising."""
+    """Collect all request usage errors as ``(sort_key, Diagnostic)`` without raising."""
     # Unknown string keys sort by internal ``inputs.<k>`` while exposing safe display field ``inputs``.
     keyed_errs: list[tuple[str, Diagnostic]] = []
     errs: list[tuple[str, str]] = []
@@ -1722,13 +1711,13 @@ def collect_request_usage_errors(
     extensions: ExtensionBindings | None = None,
     expected_operation: str | None = None,
 ) -> list[tuple[str, Diagnostic]]:
-    """Return all Stage 1 USAGE errors as sorted ``(sort_key, safe_diagnostic)`` without raising.
+    """Return all request usage errors as sorted ``(sort_key, safe_diagnostic)`` without raising.
 
     Shared by execute and the CLI. Collects independent input errors without
     early-returning on unrelated container errors, never fabricates dependent errors for
     uninspectable containers (non-Request, non-Mapping inputs, invalid/mismatched operation,
     invalid check target_operation), never inspects/echoes keys or values inside ``request.config``
-    or ``request.overrides``, performs zero filesystem I/O, and imports zero scientific libraries.
+    or ``request.overrides``, performs no filesystem I/O, and imports no scientific libraries.
     """
     errs: list[tuple[str, Diagnostic]] = []
     if extensions is not None and not isinstance(extensions, ExtensionBindings):
@@ -1847,7 +1836,7 @@ def _validate_request_stage1(
     expected_operation: str | None = None,
     extensions: ExtensionBindings | None = None,
 ) -> tuple[str, Mapping[str, Any], Mapping[str, Any], Mapping[str, Any]]:
-    """Enforce unified Stage 1 USAGE validation via ``collect_request_usage_errors``."""
+    """Enforce unified request usage validation via ``collect_request_usage_errors``."""
     errs = collect_request_usage_errors(
         request,
         extensions=extensions,
@@ -1870,7 +1859,7 @@ def _wrap_receipt_error(
     """Attach a sanitized structured error Receipt (preserving private __cause__ on Python raise)."""
     safe_op = operation if (isinstance(operation, str) and operation in VALID_OPERATION_SET) else "execute"
     if isinstance(exc, HallucinationLabError):
-        trusted = is_trusted_m4_exception(exc)
+        trusted = is_trusted_exception(exc)
         eff_run_id = run_id
         if eff_run_id is None and trusted:
             if exc.receipt is not None and isinstance(exc.receipt.run_id, str) and exc.receipt.run_id:
@@ -2246,7 +2235,7 @@ def _probe_extension_refs_in_clean_subprocess(
     Uses ``-P`` so ``-c`` never spuriously injects ``cwd`` at ``sys.path[0]``, passes the parent's
     normalized ``sys.path`` in exact original order via JSON payload, inherits caller environment
     and ``cwd`` verbatim (only setting ``PYTHONDONTWRITEBYTECODE=1``, no forced CPU override, no
-    ``PYTHONPATH`` rewrite), performs zero cross-request caching, and never invokes constructors.
+    ``PYTHONPATH`` rewrite), does not cache across requests, and never invokes constructors.
     """
     unique_specs: list[str] = []
     seen: set[str] = set()
@@ -2490,7 +2479,7 @@ def _resolve_extensions(
     tuple[str, ...],
 ]:
     """Resolve and strictly verify opt_loss, eval_loss, and optimizer."""
-    # 0. Collect Stage 1 USAGE provider/syntax/conflict errors across all roles in lexical order (direct callers).
+    # 0. Collect request usage provider/syntax/conflict errors across all roles in lexical order (direct callers).
     usage_errs: list[tuple[str, Diagnostic]] = []
     valid_bindings: ExtensionBindings | None = bindings if isinstance(bindings, ExtensionBindings) else None
     if bindings is not None and valid_bindings is None:
@@ -2534,7 +2523,7 @@ def _resolve_extensions(
     eval_loss_cfg = eval_loss_cfg_explicit if eval_loss_cfg_explicit is not None else loss_cfg
     opt_cfg = effective_cfg.get("optimizer")
 
-    # 1. Pure-host declaration / missing-implementation / in-process-instance precheck (zero imports, zero probes).
+    # 1. Host-side declaration, missing-implementation, and in-process-instance precheck (no imports or probes).
     resolve_errs: list[tuple[str, Diagnostic]] = []
     if need_opt_loss:
         if not isinstance(loss_cfg, Mapping):
@@ -2926,7 +2915,7 @@ _SAFE_NUMPY_DTYPE_RE = re.compile(
 
 
 def _safe_npz_config_error_message(raw_msg: str, *, field: str) -> str:
-    """Build a safe Stage 3 CONFIG message from NPZ loader diagnostics without leaking paths/keys."""
+    """Build a safe configuration error message from NPZ loader diagnostics without leaking paths or keys."""
     if "Non-finite" in raw_msg:
         return f"NPZ array input for {field} contains non-finite numeric values."
     marker = "Disallowed array dtype '"
@@ -4040,7 +4029,7 @@ def _validate_default_af3_precision_policy(
     *,
     phase: str = "config.merged",
 ) -> None:
-    """Validate default official AF3 adapter precision capability (stdlib-only, zero weights/JAX)."""
+    """Validate default official AF3 adapter precision capability (stdlib-only, without loading weights or JAX)."""
     violation = find_af3_precision_policy_violation(precision_policy)
     if violation is not None:
         field, message = violation
@@ -4191,7 +4180,7 @@ def _decode_and_parse_candidate_file(
     *,
     config_path: Any = None,
 ) -> Any:
-    """Stage 3a decode -> syntax for ``inputs.candidate_path`` (ordered lexically with ``inputs.config_path``)."""
+    """Decode and check syntax for ``inputs.candidate_path`` (ordered lexically with ``inputs.config_path``)."""
     p = Path(os.fspath(cand_path))
     raw_bytes = read_bytes_strict(p, field="inputs.candidate_path", phase="read.candidate")
     try:
@@ -4256,7 +4245,7 @@ def _bind_candidate_to_problem(
     prepared: PreparedProblem,
     required: bool,
 ) -> DiscreteCandidate | None:
-    """Stage 4 CONTRACT/INTEGRITY semantic binding of pre-parsed candidate against ``PreparedProblem``."""
+    """Bind a pre-parsed candidate against ``PreparedProblem`` with contract and integrity checks."""
     from hallucination_lab.core.engine import validate_discrete_candidate_against_problem  # noqa: PLC0415
 
     if parsed_candidate is None:
@@ -4442,7 +4431,7 @@ def _validate_score_inputs_and_contracts(
 ]:
     """Shared read-only validation pipeline for both ``check(score)`` and ``score()``.
 
-    Executes zero forward passes and enforces identical error ordering:
+    Executes no forward passes and enforces identical error ordering:
     READ (candidate_path/config_path) -> CONFIG (decode -> syntax -> version -> container/path structure) ->
     READ (determinable default weights & problem external files) -> CONFIG (base -> overrides -> merged & candidate structure) ->
     CONTRACT (problem -> candidate bind -> extensions) -> EvalProtocol.
@@ -4672,7 +4661,7 @@ def _check_export_readonly(
     export_format: Any,
     output_dir: Path | None,
 ) -> tuple[dict[str, Any], bool]:
-    """Strictly read-only preflight validation of an export request (zero writes)."""
+    """Strictly read-only preflight validation of an export request (performs no writes)."""
     check_path_readable(run_dir, field="inputs.run_dir", expect_dir=True, phase="read.run_dir")
     fmt = validate_export_format(export_format, field="format")
     loaded = load_run_state(run_dir, verify_artifacts=False, field="inputs.run_dir")
@@ -4707,7 +4696,7 @@ def check(
     named_extensions: Mapping[str, ExtensionBindings] | None = None,
     adapter: AF3AdapterProtocol | None = None,
 ) -> Receipt:
-    """Strictly read-only preflight check for any target operation (creates zero files/dirs)."""
+    """Strictly read-only preflight check for any target operation (creates no files or directories)."""
     req_id = _new_request_id("req")
     try:
         _, inputs, config, overrides = _validate_request_stage1(
@@ -5608,7 +5597,7 @@ def _prepare_resume_components(
             )
             probe_fast_cuda_info: dict[str, Any] | None = None
             if probe_impl in CUDA_IMPLEMENTATIONS and probe_cb == "pr2_m2":
-                from hallucination_lab.core.sbp_cuda_fast import (  # noqa: PLC0415
+                from hallucination_lab.core.cuda_runtime import (  # noqa: PLC0415
                     build_fast_cuda_policy_info,
                     cuda_profile_for_implementation,
                     resolve_fast_cuda_policy_info,
@@ -5801,7 +5790,7 @@ def resume(
 
 
 def export(request: Request) -> Receipt:
-    """Strictly read-only verified export of a complete run into an exclusive new directory."""
+    """Verify a complete run with the source directory read-only and write the export to a new output directory."""
     req_id = _new_request_id("req")
     try:
         _, inputs, config, overrides = _validate_request_stage1(request, expected_operation="export")

@@ -2,7 +2,16 @@
 
 [Back to README](../README.md) · [Getting Started](../docs/getting-started.md)
 
-This directory contains the CUDA C++ sources and build script (`cuda/build.sh`) for the default `balanced_cuda` backend and the optional `fast` backend. The `balanced_cuda` backend uses `auto` execution mode, an FP16/BF16 non-differentiable recycle prefix, and a TF32 differentiable final recycle. Sequence variables, loss, and the default optimizer stay in FP32. This directory also includes `cuda/export_weights.py`, a CLI wrapper around `hallucination_lab.core.cuda_weights`. No model weights are included.
+This directory contains the CUDA C++ sources and build script (`cuda/build.sh`) for the default `balanced_cuda` backend and the optional `fast` backend. No model weights are included.
+
+<details>
+<summary>Precision profile and wrapper script</summary>
+
+The `balanced_cuda` backend uses `auto` execution mode, an FP16/BF16 non-differentiable recycle prefix, and a TF32 differentiable final recycle. Sequence variables, loss, and the default optimizer stay in FP32.
+
+This directory also includes `cuda/export_weights.py`, a CLI wrapper around `hallucination_lab.core.cuda_weights`.
+
+</details>
 
 ## Prerequisites
 
@@ -58,20 +67,38 @@ export HALLUCINATION_LAB_CUDA_DIR=/path/to/build/cuda
 export HALLUCINATION_LAB_CUDA_WEIGHTS_DIR=/path/to/cuda_weights
 ```
 
-- Set `JAX_PLATFORMS=cuda,cpu` for GPU runs with native CUDA enabled. CUDA remains primary, while JAX's CPU backend stays visible for exact `af3` Gumbel MSA row selection when `recycle_count = 0` and more than one MSA row is active. Inputs with `model.msa_sampling = "fixed"` or a single active MSA row do not call `jax.devices("cpu")`. Multi-recycle, multi-row `af3` inputs fall back to JAX first.
+- Set `JAX_PLATFORMS=cuda,cpu` for GPU runs with native CUDA enabled. CUDA stays primary while JAX keeps its CPU device visible for exact `af3` Gumbel MSA row selection when `recycle_count = 0` and more than one MSA row is active.
 - Set `HALLUCINATION_LAB_DISABLE_CUDA=1` to disable the native CUDA libraries and force JAX without unsetting `HALLUCINATION_LAB_CUDA_DIR`.
+
+Inputs with `model.msa_sampling = "fixed"` or a single active MSA row do not call `jax.devices("cpu")`. Multi-recycle, multi-row `af3` inputs fall back to JAX first.
 
 ## Multi-recycle, MSA, and JAX fallback rules
 
-- Under `balanced_cuda` and `fast`, omitting `recycle_grad_mode` defaults to `last_only` (non-differentiable prefix and differentiable final recycle). Explicit `recycle_grad_mode = "full"` and existing saved snapshots keep their original behavior.
-- Multi-recycle CUDA (`recycle_count > 0`) with `model.num_msa > 1` requires `model.msa_sampling = "fixed"`. With `model.msa_sampling = "af3"`, the engine falls back to JAX and records `af3_random_msa_multirecycle_unsupported_by_fast_cuda` (`actual_cuda_grad_precision = null`).
-- Runs also fall back to JAX under any of these conditions.
-  - `HALLUCINATION_LAB_CUDA_DIR` is unset.
-  - `recycle_count > 0` with explicit `recycle_grad_mode = "full"`.
-  - `model.num_msa > 1024`.
-  - `run.return_aux_embeddings = true`.
-- `hallucination-lab check` inspects configuration only and does not verify whether CUDA `.so` files exist or load. For single tasks, it reports `planned_backend` and `config_fallback_reason` in `payload.execution_preview`. For batches, it reports `planned_backend` and `fallback_reason` in `payload.batch_preview.backend_plan.tasks[task_id]`.
-- After execution, the run manifest records loaded libraries, SHA-256 hashes, precision, and runtime fallbacks in `provenance.fast_cuda_execution` and `provenance.model.effective_kernel_policy`. When execution stats are present, exported `report.md` (`Execution Backend`) summarizes the implementation, backend, precision, and fallback status without printing `.so` hashes.
+Under `balanced_cuda` and `fast`, omitting `recycle_grad_mode` defaults to `last_only`, using a non-differentiable prefix and a differentiable final recycle. Explicit `recycle_grad_mode = "full"` and existing saved snapshots keep their original behavior.
+
+Multi-recycle native CUDA (`recycle_count > 0`) with `model.num_msa > 1` requires `model.msa_sampling = "fixed"`. Runs fall back to JAX under any of these conditions.
+
+- `HALLUCINATION_LAB_CUDA_DIR` is unset.
+- `recycle_count > 0` with explicit `recycle_grad_mode = "full"`.
+- `recycle_count > 0`, `model.num_msa > 1`, and `model.msa_sampling = "af3"`.
+- `model.num_msa > 1024`.
+- `run.return_aux_embeddings = true`.
+
+<details>
+<summary>Preflight preview, fallback reason, and manifest provenance</summary>
+
+When `recycle_count > 0`, `model.num_msa > 1`, and `model.msa_sampling = "af3"`, the engine falls back to JAX and records `af3_random_msa_multirecycle_unsupported_by_fast_cuda` with `actual_cuda_grad_precision = null`.
+
+`hallucination-lab check` inspects configuration only and does not verify whether CUDA `.so` files exist or load.
+
+- For single tasks, `check` reports `planned_backend` and `config_fallback_reason` in `payload.execution_preview`.
+- For batches, `check` reports `planned_backend` and `fallback_reason` in `payload.batch_preview.backend_plan.tasks[task_id]`.
+
+After execution, the run manifest records loaded libraries, SHA-256 hashes, precision, and runtime fallbacks in `provenance.fast_cuda_execution` and `provenance.model.effective_kernel_policy`.
+
+When execution stats are present, the `Execution Backend` section of exported `report.md` summarizes the implementation, backend, precision, and fallback status without printing `.so` hashes.
+
+</details>
 
 ## Third-party code
 

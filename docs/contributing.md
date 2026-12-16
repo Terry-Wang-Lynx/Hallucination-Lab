@@ -41,7 +41,7 @@ Run tests from a source checkout using `pytest` from `[dependency-groups].dev`. 
 
 ### CPU unit and contract suites
 
-Run the FP64 core unit tests and default-precision suites in two separate Python processes so process-global `jax_enable_x64 = True` does not leak across suites.
+Run the FP64 suites and the default-precision suite in separate Python processes so process-global `jax_enable_x64 = True` does not leak across suites.
 
 ```bash
 mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
@@ -50,28 +50,33 @@ mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
   export TMPDIR="$PWD/.tmp/test-tmp" TEMP="$PWD/.tmp/test-tmp" TMP="$PWD/.tmp/test-tmp"
   export XDG_CACHE_HOME="$PWD/.tmp/test-cache" PYTHONPATH="$PWD/src:$PWD"
 
-  # Process 1: FP64 core algebra and differentiation suite
+  # Process 1: FP64 core unit tests
   python -B -m pytest -o cache_dir="$PWD/.tmp/pytest" \
-    --ignore-glob='*/test_m4_*' \
-    --ignore-glob='*/test_pr2_*' \
-    --ignore='tests/integration/test_m5_examples_and_extensions.py' \
+    --ignore-glob='*/test_runtime_*' \
+    --ignore-glob='*/test_backend_*' \
     --ignore='tests/unit/test_effective_kernel_policy.py' \
     --ignore='tests/unit/test_fixed_msa_sampling.py' \
-    --ignore='tests/integration/test_fixed_msa_af3_adapter.py' \
-    --ignore='tests/integration/test_fixed_msa_workflows.py' \
     tests/unit
 
-  # Process 2: Default-precision tests
+  # Process 2: FP64 backend unit tests (enable jax_enable_x64)
   python -B -m pytest -o cache_dir="$PWD/.tmp/pytest" \
-    tests/unit/test_m4_*.py \
-    tests/unit/test_pr2_*.py \
+    tests/unit/test_backend_selection.py \
+    tests/unit/test_backend_memory.py \
+    tests/unit/test_backend_precision_modes.py
+
+  # Process 3: Default-precision unit and integration tests
+  python -B -m pytest -o cache_dir="$PWD/.tmp/pytest" \
+    tests/unit/test_runtime_*.py \
+    tests/unit/test_backend_fast_cuda.py \
+    tests/unit/test_backend_two_pass.py \
+    tests/unit/test_backend_batch.py \
+    tests/unit/test_backend_balanced_cuda.py \
     tests/unit/test_effective_kernel_policy.py \
     tests/unit/test_fixed_msa_sampling.py \
-    tests/integration/test_m4_contract_workflows.py \
-    tests/integration/test_m4_repair*_workflows.py \
+    tests/integration/test_workflow_*.py \
     tests/integration/test_fixed_msa_workflows.py \
     tests/integration/test_fixed_msa_af3_adapter.py \
-    tests/integration/test_m5_examples_and_extensions.py
+    tests/integration/test_examples_and_extensions.py
 )
 ```
 
@@ -93,7 +98,7 @@ mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
     tests/integration/test_af3_adapter_parity_and_grad.py \
     tests/integration/test_feature_matrix_af3.py \
     tests/integration/test_real_opt_loop.py \
-    tests/integration/test_m4_real_af3.py
+    tests/integration/test_af3_runtime.py
 )
 ```
 

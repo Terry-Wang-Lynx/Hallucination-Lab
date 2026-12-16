@@ -373,7 +373,7 @@ def build_pure_hard_loss_input(
 
 
 # ---------------------------------------------------------------------------
-# Shared PrecisionPolicy validation helpers (zero top-level JAX/NumPy imports)
+# Shared PrecisionPolicy validation helpers (no top-level JAX or NumPy imports)
 # ---------------------------------------------------------------------------
 
 _PRECISION_POLICY_COMPARE_FIELDS: tuple[str, ...] = (

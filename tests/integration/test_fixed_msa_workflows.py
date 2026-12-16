@@ -1,19 +1,4 @@
-"""End-to-end CPU integration tests for model.msa_sampling = af3 | fixed.
-
-Covers:
-1. Core engine/backward/loss: Joint vs Two-Pass VJP parity on 2-state over-budget MSA,
-   HardEvalDedupCache isolation, adapter validation (plus legacy compatibility), in-memory
-   resume continuity & strategy-change rejection, and non-MSA RNG remaining active.
-2. Unified Python API & CLI parity: check, score (same-seed repeatability and cross-eval_seed
-   background invariance), run, status, export (summary.json + report.md), CLI --set (quoted &
-   unquoted + invalid value rejection), and independent audit verification of recorded
-   msa_selection metadata.
-3. Cross-process OS subprocess continuous vs checkpoint+stop+resume continuity with
-   row-and-order-sensitive MsaAwareCpuAdapter proving identical MSA inputs across processes.
-4. Strict resume incompatibility rejection (af3<->fixed adapter, mismatched num_msa,
-   tampered resolved_config/problem_spec/snapshot, and legacy snapshot missing msa_sampling)
-   with zero partial output_dir creation.
-"""
+"""End-to-end CPU integration tests for AF3 and fixed MSA sampling across engine, API, CLI, and resume."""
 
 from __future__ import annotations
 
@@ -57,20 +42,20 @@ from hallucination_lab.api import _prepare_resume_components
 from hallucination_lab.core.schedule import PhasedSchedule, SchedulePhaseSpec
 from hallucination_lab.runtime import prepare_and_verify_resume_state
 from hallucination_lab.storage import load_run_state
-from tests.m4_fixtures.adapter import ContractCpuAdapter
-from tests.m4_fixtures.configs import (
+from tests.support.adapter import ContractCpuAdapter
+from tests.support.configs import (
     assert_diagnostic_redacted,
     make_compact_single_state_config,
     normalize_receipt_for_parity,
     snapshot_tree_hashes,
     write_toml_config,
 )
-from tests.m4_fixtures.extensions import make_pure_hard_loss
-from tests.m4_fixtures.fixed_msa_adapter import MsaAwareCpuAdapter
+from tests.support.extensions import make_pure_hard_loss
+from tests.support.fixed_msa_adapter import MsaAwareCpuAdapter
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = SOURCE_ROOT / "src"
-PURE_HARD_LOSS_REF = "tests.m4_fixtures.extensions:make_pure_hard_loss"
+PURE_HARD_LOSS_REF = "tests.support.extensions:make_pure_hard_loss"
 _AA = "ACDEFGHIKLMNPQRSTVWY"
 
 
@@ -105,12 +90,12 @@ def _run_cli(args: Sequence[str], *, adapter_spec: Mapping[str, Any] | None = No
     if adapter_spec is None:
         cmd = [sys.executable, "-m", "hallucination_lab", *args]
     else:
-        cmd = [sys.executable, "-m", "tests.m4_fixtures.fixed_msa_adapter", "--adapter-spec", json.dumps(dict(adapter_spec)), "--", *args]
+        cmd = [sys.executable, "-m", "tests.support.fixed_msa_adapter", "--adapter-spec", json.dumps(dict(adapter_spec)), "--", *args]
     return subprocess.run(cmd, cwd=str(SOURCE_ROOT), env=_cpu_env(), text=True, capture_output=True, timeout=timeout_s)
 
 
 def _spawn_worker_cli(args: Sequence[str], *, adapter_spec: Mapping[str, Any]) -> subprocess.Popen[str]:
-    cmd = [sys.executable, "-m", "tests.m4_fixtures.fixed_msa_adapter", "--adapter-spec", json.dumps(dict(adapter_spec)), "--", *args]
+    cmd = [sys.executable, "-m", "tests.support.fixed_msa_adapter", "--adapter-spec", json.dumps(dict(adapter_spec)), "--", *args]
     return subprocess.Popen(cmd, cwd=str(SOURCE_ROOT), env=_cpu_env(), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 

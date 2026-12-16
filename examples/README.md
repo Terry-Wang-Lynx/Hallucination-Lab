@@ -46,6 +46,8 @@ PYTHONPATH="$PWD" hallucination-lab check --operation run \
 
 ## Source structures
 
-- [`vhh_alfa_probe.toml`](vhh_alfa_probe.toml) — RCSB PDB `6I2G` (*Nat Commun* 2019, DOI `10.1038/s41467-019-12301-7`)
-- [`gfp_binder_probe.toml`](gfp_binder_probe.toml) — RCSB PDB `9F22` (*Commun Biol* 2025, DOI `10.1038/s42003-025-08352-w`)
-- [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml) — RCSB PDB `8UQF` (*Nat Commun* 2026, DOI `10.1038/s41467-026-70953-8`) and CCD `CFF`
+- [`vhh_alfa_probe.toml`](vhh_alfa_probe.toml) uses RCSB PDB [6I2G](https://www.rcsb.org/structure/6I2G) from [Götzke et al., Nature Communications (2019)](https://doi.org/10.1038/s41467-019-12301-7).
+- [`gfp_binder_probe.toml`](gfp_binder_probe.toml) uses RCSB PDB [9F22](https://www.rcsb.org/structure/9F22) from [Winkelvoss et al., Communications Biology (2025)](https://doi.org/10.1038/s42003-025-08352-w).
+- [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml) uses the protein scaffold from RCSB PDB [8UQF](https://www.rcsb.org/structure/8UQF), originally a cortisol complex in [Lee et al., Nature Communications (2026)](https://doi.org/10.1038/s41467-026-70953-8).
+
+In [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml), caffeine (CCD [CFF](https://www.rcsb.org/ligand/CFF)) is supplied separately as the example ligand and is not part of 8UQF.

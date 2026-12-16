@@ -1,13 +1,4 @@
-"""CPU unit & contract tests for core/engine.py, config.py, and api.py.
-
-IMPORTANT SCOPE NOTICE:
-The lightweight differentiable ``_ToyDistogramAdapter`` and ``_ToyFeatureStrategy``
-used in these CPU unit tests exist ONLY to verify engine timeline invariants,
-pure-hard evaluation isolation, dedup caching, hook control, resume equivalence,
-non-finite error reporting, config resolution, and custom Loss/Optimizer
-protocols. They MUST NEVER be mistaken for real AlphaFold 3 model validation
-(which is strictly covered by GPU T3–T6 integration suites).
-"""
+"""CPU unit tests for optimization engine timeline invariants, caching, hooks, precision checks, and resume."""
 
 from __future__ import annotations
 
@@ -747,7 +738,7 @@ def test_import_boundaries_zero_jax_and_one_way_dag() -> None:
 
 
 def test_config_resolution_precedence_and_error_guards() -> None:
-    """Verify M1 §4 config precedence, provenance, and strict error rejection."""
+    """Verify config precedence, provenance, and strict error rejection."""
     cfg, resolved = resolve_run_config(
         {"root_seed": 42, "eval_recycle_count": 1, "eval_atomic_feature_mode": "fixed_x"},
         overrides={"eval_recycle_count": 3, "vjp_mode": "two_pass"},
@@ -1310,7 +1301,7 @@ def test_custom_extensions_adaptive_schedule_check_and_standalone_score() -> Non
     assert np.isfinite(scored.candidate_eval.eval_score)
     assert "state_holo" in scored.forward_outputs
 
-    # Zero editable variables allowed for score, rejected for run (M1-core-contracts §1).
+    # Zero editable variables allowed for score, rejected for run.
     prepared_zero = _make_multistate_toy_problem(policy=policy, zero_vars=True)
     chk_zero_score = check_problem(prepared_zero, config=cfg, operation="score", eval_loss_fn=eval_loss)
     assert chk_zero_score.ok is True
@@ -1557,7 +1548,7 @@ def test_real_inputs_and_features_integration_with_engine_cpu() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8. Optimization loss direction contract (M1-core-contracts §3)
+# 8. Optimization loss direction contract
 # ---------------------------------------------------------------------------
 
 def test_opt_loss_maximize_rejected_before_any_model_call() -> None:
@@ -3411,7 +3402,7 @@ def test_aux_embeddings_forwarded_across_joint_twopass_and_eval_with_aux_grad_an
             rtol=1e-11,
         )
 
-    # Step-mask parity between opt (D2) and hard eval (D1)
+    # Step-mask parity between optimization and hard evaluation
     assert len(observed_opt_masks) > 0 and len(observed_eval_masks) > 0
     assert observed_opt_masks[0] == observed_eval_masks[0]
 
@@ -3589,7 +3580,7 @@ def test_resume_strict_step_opt_schedule_spec_and_source_step_checks() -> None:
         expected_code=ErrorCode.INTEGRITY,
     )
 
-    # 3) parent_history source_step != commit_seq (B6)
+    # 3) parent_history source_step != commit_seq
     bad_src_hist = (
         p1.commit_history[0],
         dataclasses.replace(p1.commit_history[1], source_step=7),

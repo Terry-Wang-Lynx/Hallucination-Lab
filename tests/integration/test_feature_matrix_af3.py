@@ -1,23 +1,9 @@
-"""T5 Real AF3 GPU Integration Suite: Orthogonal Feature Matrix & Positive/Negative Invariants.
+"""GPU integration tests for MSA, template, ligand, and sequence-mode feature combinations with AlphaFold 3.
 
-Validates PR1 4.1–4.4, 4.7 and M3 T5 on real official AlphaFold 3 weights
-(``b2f3d45``, Trunk + Distogram only, ZERO Diffusion):
-1. All 8 MSA combinations (query-only, fixed-only, design-only, all-MSA,
-   partial region mask, multi-chain mixed, cross-state distinct MSA, paired+unpaired).
-2. MSA mask zero-leakage negative control (randomized masked homolog rows & deletions
-   -> exact 0.0 diff in processed MSA structure, AF3 logits, and grads) + positive control (>1e-4).
-3. Template coverage (none, custom, partial, multi-template, custom mapping, per-chain
-   isolation) + ReferenceStructure zero-interference (== 0.0) + positive control (>1e-4).
-4. Multi-ligand complex (CCD + SMILES + userCCD) in real AF3 forward & backward.
-5. Multi-chain real-hard-sequence ModelIdentityFeatures merge & split under both
-   dynamic_argmax and fixed_x with Tier 1b zero-recompilation inside token_bucket=32.
-6. Complete 2x3 orthogonal matrix ({dynamic_argmax, fixed_x} x {logits, soft, hard})
-   with conservative GradRecord diff_status verification and r1a #2 direct-grad check.
-
-Requires explicit opt-in via environment variables (never runs on CPU-only runs):
+Requires opt-in environment variables on GPU (skips on CPU-only runs):
   HALLUCINATION_LAB_RUN_REAL_AF3=1
   HALLUCINATION_LAB_AF3_WEIGHTS=/path/to/af3.bin
-  HALLUCINATION_LAB_EVIDENCE_DIR=/path/to/evidence/dir  (optional JSON output)
+  HALLUCINATION_LAB_EVIDENCE_DIR=/path/to/evidence/dir  (optional)
 """
 
 from __future__ import annotations
@@ -246,10 +232,10 @@ def _a3m(query: str, homologs: list[tuple[str, str]]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# T5.1: All 8 MSA combinations + masked zero-leakage (==0.0) + positive (>1e-4)
+# All 8 MSA combinations + masked zero-leakage (==0.0) + positive (>1e-4)
 # ---------------------------------------------------------------------------
 
-def test_t5_msa_all_8_combinations_and_zero_leakage(t5_context: dict[str, Any]) -> None:
+def test_msa_all_8_combinations_and_zero_leakage(t5_context: dict[str, Any]) -> None:
     policy = t5_context["policy"]
     adapter = t5_context["adapter"]
 
@@ -365,7 +351,7 @@ def test_t5_msa_all_8_combinations_and_zero_leakage(t5_context: dict[str, Any]) 
             precision_policy=policy,
         )
 
-    # All 8 MSA scenarios in PR1 4.3 table
+    # All 8 MSA scenarios
     scenarios = {
         "1_all_query_only": _two_chain_spec(),
         "2_only_fixed_has_msa": _two_chain_spec(fix_unpaired=msa_fix),
@@ -461,10 +447,10 @@ def test_t5_msa_all_8_combinations_and_zero_leakage(t5_context: dict[str, Any]) 
 
 
 # ---------------------------------------------------------------------------
-# T5.2: Template coverage + ReferenceStructure zero-interference + positive control
+# Template coverage + ReferenceStructure zero-interference + positive control
 # ---------------------------------------------------------------------------
 
-def test_t5_templates_and_reference_structure_isolation(t5_context: dict[str, Any]) -> None:
+def test_templates_and_reference_structure_isolation(t5_context: dict[str, Any]) -> None:
     policy = t5_context["policy"]
     adapter = t5_context["adapter"]
 
@@ -561,10 +547,10 @@ def test_t5_templates_and_reference_structure_isolation(t5_context: dict[str, An
 
 
 # ---------------------------------------------------------------------------
-# T5.3: Multi-ligand (CCD + SMILES + userCCD), Identity Merge/Split & 2x3 Matrix
+# Multi-ligand (CCD + SMILES + userCCD), Identity Merge/Split & 2x3 Matrix
 # ---------------------------------------------------------------------------
 
-def test_t5_multiligand_identity_merge_split_and_2x3_matrix(t5_context: dict[str, Any]) -> None:
+def test_multiligand_identity_merge_split_and_2x3_matrix(t5_context: dict[str, Any]) -> None:
     policy = t5_context["policy"]
     adapter = t5_context["adapter"]
 
@@ -732,7 +718,7 @@ def test_t5_multiligand_identity_merge_split_and_2x3_matrix(t5_context: dict[str
                 "detached_branches": list(rec_m.detached_branches),
             }
 
-    # r1a #2: hard with ste_backend="none" preserves direct Loss(design_vars) gradient while zeroing model path!
+    # hard with ste_backend="none" preserves direct Loss(design_vars) gradient while zeroing model path
     rp_none = SeqRepresentationParams(mode="hard", soft_weight=1.0, hard_weight=1.0, ste_backend="none")
     _, g_none_zero, _, _ = _eval_one_step_with_grad(
         multilig_spec, adapter, atomic_feature_mode="fixed_x", rep_params=rp_none, direct_var_weight=0.0

@@ -1,20 +1,4 @@
-"""CPU unit & feature tests for core/inputs.py (PR1 4.1, 4.3, 4.4; M1-core-contracts C1/C2).
-
-Covers:
-- Multi-state, multi-chain, multi-ligand (CCD, SMILES, userCCD, multi-component CCD).
-- Chain-local DesignBinding indices (including non-first chain offset tests), shared slots,
-  unbound source slot rejection, duplicate target rejection, custom aa_alphabet.
-- Explicit rejection of unsupported inputs (nucleic acids, non-standard AAs, PTMs,
-  waters, SMILES bonds, polymer-polymer bonds, absent bond endpoints, bad templates).
-- Non-mutating ScopedCcd isolation (zero global AF3 CCD cache pollution).
-- All 8 MSA combinations (PR1 4.3), exact is_query_cell provenance through pairing/dedup/
-  all-gap/crop/merge (never tagging identical homolog rows), raw unpaired profile &
-  deletion_mean = sum / N_c (exact AF3 parity), zero-leakage column masking (partial &
-  full-chain species exclusion, negative + positive controls), and len <= 4 non-dropping.
-- Per-chain isolated Templates (identical-sequence chains with different templates,
-  cross-state distinct templates, partial/multi-template, exact AF3 parity) and strict
-  ReferenceStructure loss-only isolation.
-"""
+"""CPU unit tests for multistate input preparation, MSA masking, templates, ligands, and readonly boundaries."""
 
 from __future__ import annotations
 
@@ -398,7 +382,7 @@ def test_reject_unsupported_inputs_and_binding_violations() -> None:
 # ---------------------------------------------------------------------------
 
 def test_msa_all_8_scenarios_and_query_provenance_and_raw_profile() -> None:
-    """Cover PR1 4.3 all 8 MSA scenarios, exact is_query_cell, and raw profile/deletion_mean=sum/Nc."""
+    """Cover all 8 MSA scenarios, exact is_query_cell, and raw profile/deletion_mean=sum/Nc."""
     seq_fix = "ACDEFG"
     seq_des = "GHIKLM"
 
@@ -659,7 +643,7 @@ def test_msa_mask_zero_leakage_including_pairing_dedup_and_positive_control() ->
     assert np.array_equal(np.asarray(msa_all_masked.static_rows), np.asarray(msa_empty_a.static_rows))
 
 
-def test_short_chain_len_le_4_not_silently_dropped_d4() -> None:
+def test_short_chain_len_le_4_not_silently_dropped() -> None:
     """Short chains (len <= 4) with user MSA/Template must NOT be silently dropped."""
     tpl_cif = _load_fixture("template_helix_6res.cif")
     prep = prepare_problem(

@@ -163,7 +163,7 @@ def derive_step_rng_bundle(
     """Purely derive non-overlapping ``(rep_key, model_keys[s], opt_key)`` for ``(root_seed, k)``.
 
     Uses ``jax.random.PRNGKey`` for full compatibility with Haiku 0.0.16 / AF3 b2f3d45.
-    ``rng_state`` is strictly JSON-serializable host metadata (zero JAX arrays).
+    ``rng_state`` is strictly JSON-serializable host metadata (no JAX arrays).
     """
     seed_i = _require_int_seed("root_seed", root_seed)
     if not isinstance(step_index, int) or isinstance(step_index, bool) or step_index < 0:
@@ -846,7 +846,7 @@ def build_pure_hard_representation(
 ) -> SeqRepresentation:
     """Build a strictly discrete one-hot ``SeqRepresentation`` from ``HardDecision`` ONLY.
 
-    Guarantees ZERO dependence on continuous ``DesignVars``, soft probabilities,
+    Has no dependence on continuous ``DesignVars``, soft probabilities,
     temperature, or schedule soft/hard blending weights. All three
     injected channels (``token_seq``, ``msa_query_seq``, ``profile_seq``) equal
     the exact stop-gradient one-hot encoding of ``hard_decision.var_hard_aa_ids``.
@@ -1302,7 +1302,7 @@ class EngineRunResult:
 
 
 class InMemoryHooks(LoopHooksProtocol):
-    """Default in-memory ``LoopHooksProtocol`` (zero disk/CLI/results coupling).
+    """Default in-memory ``LoopHooksProtocol`` (no disk, CLI, or results coupling).
 
     Supports deterministic checkpoint and early-stop testing, including
     simultaneous checkpoint-then-stop precedence.

@@ -47,7 +47,9 @@ The [exported results](docs/getting-started.md#inspect-results) include `summary
 
 ## Citation and license
 
-If you use Hallucination Lab in your research, please cite the [software version you used](CITATION.cff) and AlphaFold 3. Hallucination Lab is distributed under the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for third-party credits.
+If you use Hallucination Lab in your research, please cite the [software version you used](CITATION.cff) and the original [AlphaFold 3](https://doi.org/10.1038/s41586-024-07487-w) paper (Abramson et al., Nature, 2024).
+
+Hallucination Lab is distributed under the [Apache 2.0 license](LICENSE). See [NOTICE](NOTICE) for third-party credits.
 
 ---
 

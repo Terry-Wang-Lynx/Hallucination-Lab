@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "Please cite the software version you use and its upstream models."
+message: "Please cite the version of this software you used and the AlphaFold 3 paper (Abramson et al., Nature, 2024)."
 title: "Hallucination Lab"
 type: software
 authors:

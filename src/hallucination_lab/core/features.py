@@ -194,11 +194,11 @@ def _ensure_readonly_step_atom_map(val: StepAtomMap) -> StepAtomMap:
 
 
 # ---------------------------------------------------------------------------
-# Tier 1a Pre-Trace Atom-Map Cache (Tracks hits/misses cleanly)
+# Pre-Trace Atom-Map Cache (tracks hits and misses)
 # ---------------------------------------------------------------------------
 
 class StepAtomMapCache(MutableMapping[Any, StepAtomMap]):
-    """Pre-trace Tier 1a cache for ``StepAtomMap`` with explicit hit/miss telemetry."""
+    """Pre-trace cache for ``StepAtomMap`` with explicit hit/miss telemetry."""
 
     def __init__(self) -> None:
         self._store: dict[Any, StepAtomMap] = {}
@@ -775,7 +775,7 @@ class FeatureStrategy:
         *,
         accelerate_ref_conformers: bool | None = None,
     ) -> StepAtomMap:
-        """Build or retrieve Tier 1a ``StepAtomMap`` pre-trace (host concrete arrays).
+        """Build or retrieve ``StepAtomMap`` pre-trace using concrete host arrays.
 
         - ``fixed_x``: replaces editable protein residues with CCD ``UNK`` (``X``),
           runs structure cleaning with ``drop_missing_sequence=False`` so all-``X``
@@ -814,7 +814,7 @@ class FeatureStrategy:
                     for i in range(r1 - r0)
                 )
 
-        # Tier 1a cache key (never includes output atom_map_digest).
+        # Atom-map cache key (never includes output atom_map_digest).
         if mode == "fixed_x":
             fixed_carrier_digest = sha256_canonical_json({
                 c.chain_id: carrier_seqs[c.chain_id]
@@ -1097,7 +1097,7 @@ class FeatureStrategy:
         mode: AtomicFeatureMode,
         rep_params: SeqRepresentationParams,
     ) -> StateStepFeatures:
-        """Assemble in-trace ``StateStepFeatures`` (100% JIT/VJP trace-safe, zero tracer-to-host).
+        """Assemble in-trace ``StateStepFeatures`` (JIT/VJP trace-safe, without host-side tracer inspection).
 
         Reorders ``binding_s.{token_seq, msa_query_seq, profile_seq}`` from
         ``aa_alphabet`` to canonical AF3 order once via zero-arithmetic exact index
@@ -1106,7 +1106,7 @@ class FeatureStrategy:
         enforces AF3 padding parity, preserves ``stop_gradient`` on fixed sites and
         disabled gradient switches, and emits conservative ``DiffDeclaration``.
         """
-        # Host-only static metadata consistency checks (zero JAX tracer inspection).
+        # Host-only static metadata consistency checks (without inspecting JAX tracers).
         if not (static_s.state_id == topo_s.state_id == binding_s.state_id):
             _raise_error(
                 ErrorCode.CONTRACT,

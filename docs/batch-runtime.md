@@ -95,7 +95,9 @@ with hl.ResidentRuntime() as rt:
 
 ## Batch config format and path rules
 
-Batch TOML and JSON files (`version = 1`) and `batch_manifest.json` store data only. Putting `loss_impl`, `eval_loss_impl`, or `optimizer_impl` inside a file is rejected. Declare alias names (`loss_ref`, `eval_loss_ref`, `optimizer_ref`) in `[defaults]` or `[[tasks]]`. Bind those aliases at runtime with `--bind-loss`, `--bind-eval-loss`, and `--bind-optimizer` on the CLI, or with `named_extensions` and `task_extensions` in Python.
+Batch TOML and JSON files (`version = 1`) and `batch_manifest.json` store data only. Putting `loss_impl`, `eval_loss_impl`, or `optimizer_impl` inside a file is rejected.
+
+Instead, declare alias names (`loss_ref`, `eval_loss_ref`, `optimizer_ref`) in `[defaults]` or `[[tasks]]`. Bind them on the CLI with `--bind-loss`, `--bind-eval-loss`, and `--bind-optimizer`. In Python, bind them with `named_extensions` and `task_extensions`.
 
 ```toml
 version = 1
@@ -142,9 +144,9 @@ Every `task_id` must match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (at most 128 chara
 
 ### Relative paths
 
-Inside a batch file, `config_path` and `base_dir` resolve against the batch file's directory, or against `defaults.base_dir` or `tasks[].base_dir` when set.
+Inside a batch file, `base_dir` resolves against the batch file's directory. A `config_path` resolves against `tasks[].base_dir` or `defaults.base_dir` when set, and otherwise against the batch file's directory.
 
-Relative paths in request-level overrides (`--set` or `Request.overrides`) resolve per task against that task's `base_dir`. The fallback order is `tasks[].base_dir`, then `defaults.base_dir`, then the batch or config directory (or `inputs["base_dir"]` / `cwd`). Prefer absolute paths for request-level path overrides.
+Relative paths in request-level overrides (`--set` or `Request.overrides`) resolve per task. Resolution checks `tasks[].base_dir`, then `defaults.base_dir`, then the batch or config directory, and finally `inputs["base_dir"]` or `cwd`. Prefer absolute paths for request-level path overrides.
 
 ## Outputs, statuses, and exit codes
 
@@ -154,7 +156,7 @@ Each batch run writes these files and directories under `<batch_output_dir>/`.
 
 - `batch_manifest.json` stores the frozen queue spec, each task's config SHA-256, `task_identity_digest`, and `queue_digest`.
 - `batch_state.json` updates atomically after each task transition. It stores `attempts[]` for every failure (including failures before a run directory is created), interruption, stop, and retry.
-- `batch_summary.json` records `batch_status` (`COMPLETED`, `STOPPED`, `COMPLETED_WITH_FAILURES`, `FAILED`, `INTERRUPTED`, `INCOMPLETE`), task counts, wall-clock time, throughput (`throughput_newly_completed_tasks_per_hour`), and task wall-time P50/P95. It also stores `backend_plan`, `jax_allocator`, runtime stats, and per-task `final`/`best`.
+- `batch_summary.json` records `batch_status` (`COMPLETED`, `STOPPED`, `COMPLETED_WITH_FAILURES`, `FAILED`, `INTERRUPTED`, or `INCOMPLETE`), task counts, wall-clock time, `throughput_newly_completed_tasks_per_hour`, and task wall-time P50/P95. It also stores `backend_plan`, `jax_allocator`, runtime stats, and per-task `final` and `best` summaries.
 - `tasks/<task_id>/run` is a standard single-task run directory, as are `attempt_XXXX` and `attempt_XXXX_resume` for retries and resumes.
 
 ### Status and exit rules
@@ -203,9 +205,9 @@ JAX's default BFC allocator keeps GPU memory pools until process exit, even when
 
 Before importing JAX, `batch` inspects the queue on CPU and manages `XLA_PYTHON_CLIENT_ALLOCATOR` automatically.
 
-- **Pure CUDA or pure JAX/Native.** `batch` keeps the default BFC allocator and leaves `XLA_PYTHON_CLIENT_ALLOCATOR` unchanged.
-- **Mixed JAX + CUDA in a clean process with the variable unset.** `batch` sets `XLA_PYTHON_CLIENT_ALLOCATOR` to `platform` before `import jax`. This frees JAX memory back to the CUDA driver between tasks, and `batch` records it in `jax_allocator` and `backend_plan` (same on resume).
-- **Caller-set `XLA_PYTHON_CLIENT_ALLOCATOR`.** `batch` preserves the caller's value (`source = "caller_env"`) and never overwrites it. On a mixed queue, any non-`platform` value logs a warning.
-- **`jax` or `jaxlib` already imported before `hl.batch`.** `batch` leaves the allocator unchanged (`status = "jax_already_initialized_cannot_switch"`) and logs a warning. Use a fresh process or set `XLA_PYTHON_CLIENT_ALLOCATOR=platform` before importing `jax`.
+- For pure CUDA or pure JAX/Native queues, `batch` keeps the default BFC allocator and leaves `XLA_PYTHON_CLIENT_ALLOCATOR` unchanged.
+- For mixed JAX and CUDA queues in a clean process with `XLA_PYTHON_CLIENT_ALLOCATOR` unset, `batch` sets it to `platform` before `import jax`. This returns JAX memory to the CUDA driver between tasks. The setting is recorded in `jax_allocator` and `backend_plan`, including on resume.
+- If the caller already set `XLA_PYTHON_CLIENT_ALLOCATOR`, `batch` keeps that value (`source = "caller_env"`) and never overwrites it. On a mixed queue, any value other than `platform` logs a warning.
+- If `jax` or `jaxlib` was imported before `hl.batch`, `batch` leaves the allocator unchanged (`status = "jax_already_initialized_cannot_switch"`) and logs a warning. Use a fresh process or set `XLA_PYTHON_CLIENT_ALLOCATOR=platform` before importing `jax`.
 
 Because `platform` allocates via the CUDA driver on demand, JAX-heavy steps can be slightly slower than under BFC. For peak JAX throughput, run pure-JAX and pure-CUDA queues in separate processes or place CUDA tasks before JAX tasks.

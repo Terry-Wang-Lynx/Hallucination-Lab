@@ -1,4 +1,4 @@
-"""T1 unit tests: stdlib-only contracts, zero JAX import, alphabet, immutability/rep_key/bias invariants & core.pytree."""
+"""Unit tests for pure-stdlib contracts, amino-acid alphabet ordering, digests, and pytree packing."""
 
 from __future__ import annotations
 
@@ -140,7 +140,7 @@ def test_diff_declaration_conservative_aggregation() -> None:
         contracts.DiffDeclaration(diff_kind="analytic", detached_branches=("x",))
 
 
-def test_blocker1_digest_rejection_and_immutable_freeze() -> None:
+def test_digest_rejection_and_immutable_freeze() -> None:
     """Reject forged digests and prevent post-construction Mapping mutation."""
     lig = contracts.LigandSpec(kind="ccd", ccd_ids=("ATP",))
     with pytest.raises(ValueError, match="ligand_digest mismatch"):
@@ -243,7 +243,7 @@ def test_blocker1_digest_rejection_and_immutable_freeze() -> None:
             loss_version="1.0",
             eval_protocol_digest="forged",
         )
-    # r1a #2: pure-hard eval enforces hard_stop across all 3 channels.
+    # pure-hard eval enforces hard_stop across all 3 channels.
     hard_rep = proto.pure_hard_rep_params()
     assert hard_rep.mode == "hard"
     assert hard_rep.ste_backend == "none"
@@ -253,7 +253,7 @@ def test_blocker1_digest_rejection_and_immutable_freeze() -> None:
     assert hard_rep.msa_query_grad is False and hard_rep.profile_grad is False
 
 
-def test_blocker2_shared_rep_key_signatures() -> None:
+def test_shared_rep_key_signatures() -> None:
     """Representation.project_hard/apply and Backward.value_and_grad expose rep_key."""
     sig_proj = inspect.signature(contracts.RepresentationProtocol.project_hard)
     sig_apply = inspect.signature(contracts.RepresentationProtocol.apply)
@@ -346,7 +346,7 @@ def test_receipt_and_chain_spec_invariants() -> None:
     assert contracts.ERROR_EXIT_CODES[contracts.ErrorCode.EXECUTION] == 5
 
 
-def test_blocker3_aa_bias_and_mask_validation_and_normalization() -> None:
+def test_aa_bias_and_mask_validation_and_normalization() -> None:
     """Global (20,) & multi-var Mapping[VarId, (L_v, 20)] bias; reject implicit broadcast."""
     import jax.numpy as jnp
     from hallucination_lab.core import pytree
@@ -397,8 +397,8 @@ def test_blocker3_aa_bias_and_mask_validation_and_normalization() -> None:
         pytree.normalize_allowed_aa_mask({"v_short": jnp.ones((4, 20), dtype=jnp.float32)}, ds)
 
 
-def test_blocker4_pytree_pack_unpack_zero_recompile_and_full_aux_vjp() -> None:
-    """Zero recompile across dynamic digests & full Y_s cotangents incl. aux (r1a #3)."""
+def test_pytree_pack_unpack_zero_recompile_and_full_aux_vjp() -> None:
+    """Zero recompile across dynamic digests and full Y_s cotangents including aux outputs."""
     import jax
     import jax.numpy as jnp
     from hallucination_lab.core import pytree
@@ -571,7 +571,7 @@ def test_precheck_contracts_backward_kwargs_loop_state_spec_digest_and_canonical
             schedule_spec_digest=123,  # type: ignore[arg-type]
         )
 
-    # B6: Canonical 0..N history enforces source_step == commit_seq.
+    # Canonical 0..N history enforces source_step == commit_seq.
     proto = contracts.EvalProtocol(
         atomic_feature_mode="fixed_x",
         recycle_count=0,

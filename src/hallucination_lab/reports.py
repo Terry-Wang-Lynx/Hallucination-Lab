@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
 from hallucination_lab.contracts import (
-    CandidateEval,
     Diagnostic,
     DiscreteCandidate,
     ErrorCode,
@@ -31,8 +30,6 @@ from hallucination_lab.contracts import (
     iter_manifest_indexed_artifacts,
     iter_snapshot_indexed_artifacts,
     loads_json_strict,
-    reconstruct_candidate_eval_strict,
-    reconstruct_eval_protocol_strict,
     reconstruct_hard_decision_strict,
     resolve_distogram_ref_paths,
     select_final_and_best,
@@ -262,16 +259,6 @@ def _read_source_json_verified(
     return obj, actual_sha
 
 
-def _reconstruct_eval_protocol(doc: Mapping[str, Any], *, field: str = "config/eval_protocol.json") -> EvalProtocol:
-    """Strictly reconstruct frozen ``EvalProtocol`` via shared pure-contract validator."""
-    return reconstruct_eval_protocol_strict(doc, field=field, phase="reports.integrity")
-
-
-def _reconstruct_candidate_eval(doc: Mapping[str, Any], *, field: str) -> CandidateEval:
-    """Strictly reconstruct ``CandidateEval`` via shared pure-contract validator."""
-    return reconstruct_candidate_eval_strict(doc, field=field, phase="reports.integrity")
-
-
 def _fsync_dir(dir_path: Path) -> None:
     try:
         fd = os.open(str(dir_path), os.O_RDONLY)
@@ -326,7 +313,7 @@ def _atomic_write_json(target: Path, payload: Mapping[str, Any], *, tmp_dir: Pat
 
 
 # ---------------------------------------------------------------------------
-# Strict Read-Only Export Verification (ZERO fallback on missing index/hash)
+# Read-Only Export Verification (requires complete index and hashes)
 # ---------------------------------------------------------------------------
 
 def _validate_exportable_result(
@@ -470,10 +457,6 @@ def _verify_and_map_commit_distograms(
 
 def _is_nonbool_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _is_finite_real(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
 
 
 def _load_and_verify_full_history(
@@ -708,7 +691,7 @@ def verify_exportable_run(
         )
 
     # 1b. INTEGRITY (shared committed-manifest semantic invariant from contracts):
-    #     Validates terminal/record consistency BEFORE CONTRACT exportability checks so forged
+    #     Validates terminal/record consistency before CONTRACT exportability checks so
     #     incomplete COMPLETED manifests fail INTEGRITY (4) instead of misclassifying as CONTRACT,
     #     while legitimate RUNNING/STOPPED(exportable=False)/INTERRUPTED/FAILED proceed to CONTRACT.
     run_status = validate_committed_manifest_semantics(manifest, phase="reports.integrity")
@@ -753,7 +736,7 @@ def verify_exportable_run(
     best_res = _validate_exportable_result(manifest.get("best_result"), role="best")
 
     # 3. INTEGRITY: verify ALL confirmed manifest-indexed artifacts, config/protocol digests,
-    #    full commit history & ranking, and every commit's Distogram bindings (ZERO fallbacks!)
+    #    full commit history and ranking, and every commit's Distogram bindings (without fallbacks)
     expected_state_ids = sorted(
         str(s) for s in final_res["candidate_eval"].get("topology_digests", {}).keys()
     )

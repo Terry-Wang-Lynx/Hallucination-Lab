@@ -1,24 +1,4 @@
-"""CPU FP64 total-gradient VJP tests: Joint vs Two-Pass, direct deps, nonlinear multistate, STE & negative controls.
-
-Verifies ``BackwardEngine`` (Joint baseline & exact Two-Pass Multistate VJP),
-``LossProtocol``, ``MultistateBinder``, and ``SequenceRepresentation`` in IEEE FP64:
-- Nonlinear cross-state Loss + ALL 3 direct dependency paths (``design_vars``,
-  ``seq_rep``, ``seq_binding``) + complete differentiable ``Y_s`` PyTree including
-  ``aux_outputs`` (r1a #3).
-- Repeated source variable bindings across chains & states (exact scatter-add).
-- Multi-h central finite differences (``h in {1e-5, 1e-6, 1e-7}``, O(h^2) scaling)
-  and exact JVP-VJP symmetry.
-- Explicit STE proxy chain (``softmax``, ``identity``, ``none``) preserving direct
-  Loss gradients on ``design_vars`` (r1a #2).
-- Known-error negative controls (r1a #4: dropped profile term, dropped direct term,
-  non-accumulated duplicate binding overwrite, dropped aux_outputs cotangent).
-- Conservative ``GradRecord.diff_status`` aggregation & non-finite host error checks.
-- Shared ``rep_key`` propagation across ``project_hard`` / ``apply`` / ``Backward``.
-
-NOTE: Uses an independent smooth FP64 synthetic forward model solely to verify the
-algebraic/VJP machinery in FP64. This does NOT claim or substitute for real AF3
-forward/gradient verification (which is independently tested on GPU in T3/T4).
-"""
+"""CPU FP64 unit tests for joint and two-pass VJP gradients, STE proxies, aux outputs, and negative controls."""
 
 from __future__ import annotations
 
@@ -83,7 +63,7 @@ from hallucination_lab.core.pytree import pack_forward_output
 from hallucination_lab.core.representation import SequenceRepresentation
 from hallucination_lab.core.schedule import make_schedule_state
 
-# Frozen pre-test FP64 thresholds (T2)
+# Fixed FP64 numerical thresholds
 FP64_VJP_ATOL = 1e-12
 FP64_VJP_RTOL = 1e-12
 FD_H_GRID = (1e-5, 1e-6, 1e-7)
@@ -547,7 +527,7 @@ def _make_full_nonlinear_loss() -> FunctionalLoss:
         lse_holo = jax.nn.logsumexp(v_holo.forward_out.distogram.probs[:5, :5, :8])
         t_cross = w_sched * ((c_holo + 0.3) / (c_apo + 0.7) + 0.05 * lse_apo * lse_holo)
 
-        # 2. Aux outputs (pair, single, nested float leaf) -> tests r1a #3 complete Y_s PyTree!
+        # 2. Aux outputs (pair, single, nested float leaf) -> tests complete Y_s PyTree
         t_aux = w_aux * (
             jnp.mean(jnp.square(v_apo.forward_out.aux_outputs["pair"]))
             + jnp.mean(jnp.sin(v_holo.forward_out.aux_outputs["single"]))
@@ -722,7 +702,7 @@ def test_joint_vs_two_pass_vs_multi_h_fd_and_jvp_vjp_symmetry() -> None:
             trunc_errs.append(abs(vjp_dot - fd_val))
         assert trunc_errs[1] < trunc_errs[0] / 50.0, f"Expected O(h^2) FD convergence, got {trunc_errs}"
 
-        # 2b. Multi-h central FD on frozen T2 grid h in {1e-5, 1e-6, 1e-7}.
+        # 2b. Multi-h central FD on grid h in {1e-5, 1e-6, 1e-7}.
         errs = []
         for h in FD_H_GRID:
             dp = {k: dv_plain[k] + h * v_dir[k] for k in dv_plain}
@@ -734,7 +714,7 @@ def test_joint_vs_two_pass_vs_multi_h_fd_and_jvp_vjp_symmetry() -> None:
         assert best_err / (g_norm + abs(vjp_dot) + 1e-12) <= NORM_ERR_TOL
 
 
-def test_ste_explicit_proxy_chain_and_r1a_direct_grad_preservation() -> None:
+def test_ste_explicit_proxy_chain_and_direct_grad_preservation() -> None:
     """Verify STE total grad == manual proxy chain + direct terms in Joint & Two-Pass; ste='none' keeps direct grad."""
     prepared, atom_maps, identities, model_keys = _make_two_state_problem()
     rep = SequenceRepresentation(design_space=prepared.design_space)
@@ -839,7 +819,7 @@ def test_ste_explicit_proxy_chain_and_r1a_direct_grad_preservation() -> None:
         for vid in ("v_shared", "v_repeat"):
             np.testing.assert_allclose(np.asarray(g_tp[vid]), np.asarray(g_manual_total[vid]), atol=FP64_VJP_ATOL, rtol=FP64_VJP_RTOL)
 
-    # r1a #2: ste_backend="none" zeros model-only path, preserves direct design_vars Loss term!
+    # ste_backend="none" zeros model-only path and preserves direct design_vars Loss term
     rp_none = SeqRepresentationParams.pure_hard_eval()
     sched_none = make_schedule_state(
         step_index=0, total_steps=1, is_terminal=False, phase_id="none",
@@ -887,7 +867,7 @@ def test_ste_explicit_proxy_chain_and_r1a_direct_grad_preservation() -> None:
 
 
 def test_known_error_negative_controls_are_unambiguously_rejected() -> None:
-    """r1a #4: Verify dropped profile, dropped direct vars, overwrite-binding, and dropped aux_outputs all FAIL."""
+    """Verify dropped profile, dropped direct vars, overwrite-binding, and dropped aux_outputs all fail."""
     prepared, atom_maps, identities, model_keys = _make_two_state_problem()
     rep = SequenceRepresentation(design_space=prepared.design_space)
     binder = MultistateBinder()
@@ -1153,7 +1133,7 @@ def test_conservative_diff_record_nonfinite_host_errors_and_shared_rep_key() -> 
 
 
 def test_precision_policy_validation_adapter_forward_and_loss_dtype() -> None:
-    """B1+B2: Validate adapter policy before forward, output metadata before Loss, and loss_dtype in Joint & Two-Pass."""
+    """Validate adapter policy before forward, output metadata before Loss, and loss_dtype in Joint and Two-Pass."""
     from types import SimpleNamespace
 
     prepared, atom_maps, identities, model_keys = _make_two_state_problem()
@@ -1326,7 +1306,7 @@ def test_precision_policy_validation_adapter_forward_and_loss_dtype() -> None:
 
 
 def test_return_aux_embeddings_strict_spy_joint_and_two_pass_direct_aux_grad() -> None:
-    """B3: Forward return_aux_embeddings identically in Joint, Two-Pass Pass 1b, and Two-Pass Pass 2b."""
+    """Forward return_aux_embeddings identically in Joint, Two-Pass Pass 1b, and Two-Pass Pass 2b."""
     prepared, atom_maps, identities, model_keys = _make_two_state_problem()
     rep = SequenceRepresentation(design_space=prepared.design_space)
     binder = MultistateBinder()
@@ -1461,7 +1441,7 @@ def test_return_aux_embeddings_strict_spy_joint_and_two_pass_direct_aux_grad() -
 
 
 def test_backward_direct_continuous_and_hard_loss_gradients_and_labels() -> None:
-    """B4: Direct continuous_seq/hard_one_hot Loss gradients match exact STE/blocked formulas & conservative labels."""
+    """Direct continuous_seq and hard_one_hot Loss gradients match exact STE/blocked formulas and conservative labels."""
     prepared, atom_maps, identities, model_keys = _make_two_state_problem()
     rep = SequenceRepresentation(design_space=prepared.design_space)
     binder = MultistateBinder()
@@ -1571,7 +1551,7 @@ def test_backward_direct_continuous_and_hard_loss_gradients_and_labels() -> None
 
 
 def test_backward_dynamic_step_masks_parity_with_eval_and_no_stale_reuse() -> None:
-    """D2: Both Joint and Two-Pass build dynamic concrete readonly atom_valid_mask via D1 make_step_masks."""
+    """Both Joint and Two-Pass build dynamic concrete readonly atom_valid_mask via make_step_masks."""
     import dataclasses
 
     prepared, atom_maps_a, identities, model_keys = _make_two_state_problem()

@@ -1,22 +1,4 @@
-"""CPU unit & real-AF3-sampling-entrypoint tests for model.msa_sampling = af3 | fixed.
-
-Covers:
-1. Boundary depths (V=1, V=2, V<B, V==B, V==B+1, V>B), padding exclusion, order preservation,
-   and an independent bijection oracle against unmodified AF3 preprocessing.
-2. Seed/state determinism, multi-state independence, sibling-state invariance, reproducibility
-   of selection seed/digest, uniform without-replacement sampling without force-pinning query.
-3. Multi-chain paired/unpaired/ligand/homolog-mask column & row metadata consistency, zero-leakage
-   masking, and dynamic Query/profile updates across optimization steps.
-4. Real production `_DifferentiableEvoformer._embed_process_msa` on CPU:
-   - Original "af3" bit-exact regression against independent gumbel_argsort_sample_idx oracle
-     and RNG split verification.
-   - "fixed" mode RNG-key invariance in forward and reverse-mode value_and_grad, multi-recycle
-     remat consistency, independent forward-mode jax.jvp + central FD gradient verification,
-     query-selected vs query-omitted gradient behavior, and non-freezing of external RNG.
-5. `AF3Adapter` guards & Tier 1b compile key isolation on CPU (synthetic LoadedAF3Params).
-6. Config schema defaults, TOML/mapping/override precedence, merged msa_crop_size >= num_msa
-   boundary, invalid config rejection, and zero-JAX import isolation.
-"""
+"""CPU unit tests for fixed and AF3 MSA row sampling, padding exclusion, determinism, and adapter guards."""
 
 from __future__ import annotations
 
@@ -68,7 +50,7 @@ from hallucination_lab.core.multistate import MultistateBinder
 from hallucination_lab.core.pytree import pack_step_features
 from hallucination_lab.core.representation import SequenceRepresentation
 from hallucination_lab.core.schedule import make_schedule_state
-from tests.m4_fixtures.configs import (
+from tests.support.configs import (
     assert_diagnostic_redacted,
     make_compact_single_state_config,
     write_toml_config,
@@ -774,7 +756,7 @@ def test_config_schema_defaults_merged_constraint_invalid_matrix_and_import_isol
 
 
 def test_run_config_optional_num_msa_validation() -> None:
-    """Contract §1: M3 typed RunConfig supports optional num_msa: int | None = None."""
+    """Verify typed RunConfig supports optional num_msa: int | None = None."""
     rc = RunConfig(msa_sampling="fixed", num_msa=8)
     assert rc.msa_sampling == "fixed" and rc.num_msa == 8
     with pytest.raises(HallucinationLabError) as exc:

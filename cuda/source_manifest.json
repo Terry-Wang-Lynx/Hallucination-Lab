@@ -10,8 +10,8 @@
       "sha256": "4a90e63e6cc66cb7867493c38b8b31fab0df3608f23b7e2007c4b05afcfbe49e"
     },
     "forward/build.sh": {
-      "bytes": 3318,
-      "sha256": "bcb78d176c80201d810146a2eb22d88fe12983aa9eacce47c17ec64b403e1c23"
+      "bytes": 3448,
+      "sha256": "58833447d8c0763f7d88e151d2c93901c85f631ffd5cbc2bf9493a472ed7c6f5"
     },
     "forward/sbp_trunk_cli.cpp": {
       "bytes": 21857,
@@ -30,8 +30,8 @@
       "sha256": "a2b28e8ed108d0a1663479b0e1803888313b940f544bef94a80e7c770fa45b7b"
     },
     "gradient/build.sh": {
-      "bytes": 3794,
-      "sha256": "34c0dd125ecfbdced9e094e7ab1c17612957400e0c8b6eba78a188542e424d39"
+      "bytes": 3924,
+      "sha256": "c0afc3bbd10ea5e9d04a9e846d94efb4963c9aac2ac4e2dcf784c9512f2b3353"
     },
     "gradient/sbp_trunk_grad.cu": {
       "bytes": 139299,
@@ -238,7 +238,7 @@
       "sha256": "698dbd735bc51b8d9d7465e4c82615e9b4e17d9882381ca6a87167b2dd766df4"
     }
   },
-  "total_bytes": 2768655,
+  "total_bytes": 2768915,
   "upstream_commits": {
     "cpp": "0356327bb18325f7c4403c9d7d4f65bb9b63bbb0",
     "upstream": "11f29c46747a7c20627436b85bf5c46a70245545"

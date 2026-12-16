@@ -1,16 +1,4 @@
-"""Device-portable (CPU/GPU) regression tests for production AF3Adapter fixed-MSA sampling.
-
-Exact scope (no overclaim): compact randomly initialized AF3 Trunk + Distogram (no real
-``af3.bin`` weights, no biological sequence optimization/design, no duplicated resume loop).
-Runs identically on CPU or GPU under ``PrecisionPolicy.fp32_verification()`` (XLA attention):
-1. Preparation-time layout guard (``validate_adapter_msa_sampling(..., check_layout=True)``)
-   rejects padding rows preceding valid rows, and ``AF3Adapter.forward`` O(1) guards reject
-   strategy mismatch, bucket != num_msa overflow, and missing ``msa_selection_digest``.
-2. Production ``AF3Adapter.forward`` -> ``_DifferentiableEvoformer._embed_process_msa``:
-   - ``fixed``: forward logits & input grads stay invariant across keys for recycles=0,1 while
-     dynamic Query/profile changes still propagate non-zero outputs and editable-only grads.
-   - ``af3`` (positive control): forward logits & input grads vary across keys on over-budget MSA.
-"""
+"""Device-portable regression tests for AF3Adapter fixed-MSA sampling using a compact initialized trunk."""
 from __future__ import annotations
 
 import dataclasses

@@ -1,17 +1,20 @@
-"""Example custom Loss and custom Optimizer usable from the Python API and CLI.
+r"""Example custom loss and optimizer for the Python API and CLI.
 
-Demonstrates how to implement ``LossProtocol`` (``ContactEntropyLoss``) and
-``OptimizerProtocol`` (``ClippedRMSPropOptimizer``, including reversible host
-state serialization for checkpoint/resume).
+Shows how to implement ``LossProtocol`` (``ContactEntropyLoss``) and
+``OptimizerProtocol`` (``ClippedRMSPropOptimizer``), including state
+serialization for checkpoint and resume.
 
-Usage from CLI (requires ``PYTHONPATH=.`` or an installed package on ``sys.path``):
-    hallucination-lab check --operation run \
+Run from the source repository root with ``PYTHONPATH="$PWD"``; the wheel does
+not include ``examples/``.
+
+CLI example:
+    PYTHONPATH="$PWD" hallucination-lab check --operation run \
         --config examples/custom_extensions.toml \
         --set 'model.weights_path="/path/to/af3.bin"' \
         --loss-impl examples.custom_extensions:build_contact_loss \
         --optimizer-impl examples.custom_extensions:build_clipped_rmsprop
 
-Python API example
+Python API example:
     from hallucination_lab import ExtensionBindings, ExtensionRef, Request, check
     receipt = check(
         Request(

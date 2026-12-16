@@ -47,7 +47,9 @@ hallucination-lab --help
 
 ## 引用与许可
 
-在研究中使用 Hallucination Lab 时，请注明[所用的软件版本](CITATION.cff)，并引用 AlphaFold 3。项目代码采用 [Apache 2.0 许可](LICENSE)，第三方贡献见 [NOTICE](NOTICE)。
+在研究中使用 Hallucination Lab 时，请引用[所用的软件版本](CITATION.cff)和原始 [AlphaFold 3](https://doi.org/10.1038/s41586-024-07487-w) 论文（Abramson et al., Nature, 2024）。
+
+项目代码采用 [Apache 2.0 许可](LICENSE)，第三方贡献见 [NOTICE](NOTICE)。
 
 ---
 

@@ -24,7 +24,7 @@ from types import MappingProxyType
 from typing import Any, Collection, Final, Literal, Mapping, Protocol, Sequence, TypeAlias, runtime_checkable
 
 # ---------------------------------------------------------------------------
-# Fundamental aliases and array Protocols (zero backend coupling)
+# Fundamental aliases and array Protocols (without numerical backend dependencies)
 # ---------------------------------------------------------------------------
 
 SCHEMA_VERSION: Final[int] = 1
@@ -172,7 +172,7 @@ def to_canonical_json_value(
     Accepts nested ``Mapping``/``MappingProxyType`` (converted to sorted-key ``dict``) and
     ``tuple``/``list`` (converted to ``list``), preserving deep immutability of the source.
     Handles arbitrary-precision Python ``int`` without ``float()`` overflow and detects reference
-    cycles cleanly. Exception messages are strictly type-level/static (zero raw key/value echo).
+    cycles cleanly. Exception messages are static and type-level (without echoing raw keys or values).
     """
     active_ids: set[int] = set()
 
@@ -584,8 +584,8 @@ CUDA_IMPLEMENTATIONS: Final[frozenset[str]] = frozenset({"balanced_cuda", "fast"
 # (FP16/BF16 non-diff recycle prefix, TF32 diff last-recycle fwd/bwd, FP32 vars/loss/optimizer).
 DEFAULT_PRECISION_TIER: Final[PrecisionTier] = "balanced"
 DEFAULT_IMPLEMENTATION: Final[Implementation] = "balanced_cuda"
-# Explicit precision switch for the differentiable / last-recycle SBP CUDA trunk pass
-# (libsbp_af3_grad_r10.so). Controls BOTH forward and backward precision of that CUDA
+# Explicit precision switch for the differentiable / last-recycle CUDA runtime trunk pass
+# (libsbp_af3_grad_r10.so). Controls both forward and backward precision of that CUDA
 # pass (not backward-only). Valid only for CUDA implementations ('balanced_cuda', 'fast');
 # None selects 'tf32' on balanced_cuda and 'bf16' on advanced fast.
 CudaGradPrecision: TypeAlias = Literal["bf16", "tf32", "fp32"]
@@ -615,7 +615,7 @@ def normalize_cuda_grad_precision(
 ) -> CudaGradPrecision | None:
     """Validate and normalize explicit CUDA differentiable/last-recycle precision.
 
-    Controls BOTH forward and backward precision of the SBP CUDA differentiable pass.
+    Controls both forward and backward precision of the CUDA runtime differentiable pass.
     Returns ``None`` when ``raw is None``; rejects non-``None`` values on non-CUDA
     implementations (``native``, ``balanced_jax``) when ``implementation`` is given.
     """
@@ -767,7 +767,7 @@ def resolve_tier_and_implementation(
     precision_tier: PrecisionTier | None = None,
     implementation: Implementation | None = None,
 ) -> tuple[PrecisionTier, Implementation]:
-    """Validate and resolve ``(precision_tier, implementation)`` with zero silent overrides."""
+    """Validate and resolve ``(precision_tier, implementation)`` without silent overrides."""
     if precision_tier is not None and (
         not isinstance(precision_tier, str) or precision_tier not in VALID_PRECISION_TIERS
     ):
@@ -823,7 +823,7 @@ def configure_deterministic_xla_flags() -> dict[str, Any]:
     """Request deterministic XLA flags in ``XLA_FLAGS`` strictly before first ``import jax``.
 
     Pure stdlib helper:
-    - Never mutates ``HOME``, ``home``, ``CODEX_HOME``, or cache env vars.
+    - Never mutates ``HOME``, user home, or cache environment variables.
     - Respects any user-supplied flag of the same name already present in ``XLA_FLAGS``
       and flags conflicts honestly rather than silently overwriting or claiming determinism.
     - If ``jax`` is already imported, does NOT mutate ``XLA_FLAGS`` and honestly marks
@@ -1448,7 +1448,7 @@ def validate_destination_outside_sources(
 ) -> Path:
     """Resolve symlinks/``..`` and reject if ``destination`` is any source dir or inside its subtree.
 
-    Strictly read-only (performs zero filesystem writes) and depends only on Python stdlib so
+    Strictly read-only (performs no filesystem writes) and depends only on Python stdlib so
     ``storage``, ``reports``, ``runtime``, and ``api`` share one authoritative path constraint
     without violating the dependency DAG.
 
@@ -1941,7 +1941,7 @@ def compute_schedule_total_steps(
     Supports all 5 built-in schedule kinds (``constant``, ``phased`` incl. ``terminal_spec`` and
     empty ``phases``, ``colabdesign_3stage``, ``bindcraft2_3stage``, ``switchcraft_4stage``) plus
     the ``AdaptivePlateauSchedule`` wrapper (which preserves ``base_schedule.total_steps``).
-    Zero I/O and zero NumPy/JAX imports; reusable across ``contracts``, ``storage``, ``reports``,
+    No I/O and no NumPy/JAX imports; reusable across ``contracts``, ``storage``, ``reports``,
     ``config``, and ``api``.
     """
     _err = partial(_integrity_error, phase)
@@ -2154,7 +2154,7 @@ def iter_manifest_indexed_artifacts(
     Covers: ``static_files``, ``commits`` (+ commit ``distogram_refs``), ``opt_steps``, ``distograms``,
     ``snapshots``, and ``final_result`` / ``best_result`` ``distogram_refs``.
 
-    Pure stdlib (zero filesystem I/O): validates container types, safe relative paths, 64-char lowercase
+    Pure stdlib (no filesystem I/O): validates container types, safe relative paths, 64-char lowercase
     hex SHA-256 strings, canonical ``artifacts/problem_blobs/<sha>.bin`` naming, and cross-section SHA
     consistency for duplicate ``relpath`` references. Raises ``HallucinationLabError(ErrorCode.INTEGRITY)``
     on any missing, malformed, or conflicting index entry.
@@ -3866,7 +3866,7 @@ def build_af3_effective_kernel_policy_from_precision(
         cuda_allow_graph = False
         cuda_template_gradient = False
     if precision_policy.tier != "native" or execution_mode != "auto" or eff_impl != "native":
-        is_empirical_bf16_m2 = (
+        is_empirical_bf16_remat = (
             precision_policy.tier in ("balanced", "fast")
             and compute_backend == "pr2_m2"
             and use_canonical_vjp_forward
@@ -3914,7 +3914,7 @@ def build_af3_effective_kernel_policy_from_precision(
                 else "fast_tier_jax_pr2_m2_fallback"
             )
             verified_scope = "rtx4090_24gb_single_and_dual_state"
-        elif is_empirical_bf16_m2:
+        elif is_empirical_bf16_remat:
             dtype_profile = "empirical_bf16_pr2_m2_rtx4090"
             tier_status = "empirical_bf16_selected_fp16_pareto_dominated"
             verified_scope = "rtx4090_24gb_single_and_dual_state"
@@ -4246,8 +4246,8 @@ class ModelIdentityFeatures:
     """Per-step AF3 model identity arrays derived from the full discrete chain sequences.
 
     Strictly separated from run-static ``StateTopologyMap`` business identities.
-    Passed as traced arrays to ``AF3Adapter``; ``identity_digest`` MUST NOT enter
-    Tier 1b JIT compilation keys.
+    Passed as traced arrays to ``AF3Adapter``; ``identity_digest`` must not enter
+    JIT compilation keys.
     """
 
     asym_id: IntArray       # int32[(token_bucket,)]
@@ -4292,7 +4292,7 @@ class AF3AtomFeatures:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class StepAtomMap:
-    """Per-build atom-axis layout and AF3 reference-conformer arrays (Tier 1a, v=1).
+    """Per-build atom-axis layout and AF3 reference-conformer arrays (pre-trace, v=1).
 
     Under ``fixed_x``, binds the static UNK backbone carrier (independent of real
     hard candidate identity). Under ``dynamic_argmax``, binds the single pre-trace
@@ -4305,7 +4305,7 @@ class StepAtomMap:
       so all numeric arrays remain shape-stable within ``(token_bucket, atom_bucket)``.
     - ``token_atom_spans`` has logical shape ``(T_s, 2)`` with half-open ``[start, end)``
       ranges inside ``[0, num_active_atoms)``.
-    - Neither ``num_active_atoms`` nor ``atom_map_digest`` may enter Tier 1b JIT compile keys.
+    - Neither ``num_active_atoms`` nor ``atom_map_digest`` may enter JIT compile keys.
     """
 
     atom_to_token: IntArray
@@ -4506,7 +4506,7 @@ def _validate_and_freeze_af3_pipeline_options(
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class StateStaticInput:
-    """Run-static per-state data container (Tier 0, read-only, v=1).
+    """Run-static per-state data container (read-only, v=1).
 
     ``fixed_protein_aa`` is indexed in ``DesignSpace.aa_alphabet`` order
     (``0..19`` at fixed protein residues, sentinel ``-1`` at editable residues).
@@ -4555,7 +4555,7 @@ class StateStaticInput:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class PreparedProblem:
-    """Immutable output of ``InputPrepare.prepare`` (Tier 0)."""
+    """Immutable static output of ``InputPrepare.prepare``."""
 
     design_space: DesignSpace
     init_vars: DesignVars
@@ -4938,7 +4938,7 @@ class DistogramOutput:
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class StateForwardOutput:
-    """Single-state AF3 Trunk + Distogram output (ZERO Diffusion, v=1).
+    """Single-state AF3 Trunk + Distogram output (without Diffusion, v=1).
 
     In Two-Pass VJP, ``core.pytree.pack_forward_output`` extracts ALL
     differentiable leaves (``distogram.{logits,probs,contact_probs}`` plus any
@@ -5723,7 +5723,7 @@ class FeatureStrategyProtocol(Protocol):
 
 @runtime_checkable
 class AF3AdapterProtocol(Protocol):
-    """Locked AF3 b2f3d45 Trunk + Distogram forward adapter (zero Diffusion)."""
+    """AF3 b2f3d45 Trunk + Distogram forward adapter (without Diffusion)."""
 
     def forward(
         self,
@@ -5839,7 +5839,7 @@ class LoopHooksProtocol(Protocol):
 # ---------------------------------------------------------------------------
 # Result validation, comparison, resume and evaluation cache
 # (Single pure-stdlib source of truth shared by results.py and core/engine.py
-#  while preserving the unidirectional DAG.)
+#  without introducing circular imports.)
 # ---------------------------------------------------------------------------
 
 
@@ -7097,7 +7097,7 @@ def validate_static_config_docs(
 ) -> tuple[EvalProtocol, int]:
     """Validate all 4 required persisted static config JSON documents against ``manifest``.
 
-    Pure stdlib, zero I/O. Verifies:
+    Pure stdlib, no I/O. Verifies:
     - ``config/resolved_config.json``: ``version == 1``, recomputed
       ``sha256_canonical_json(effective) == config_digest == manifest["config_digest"]``.
     - ``config/problem_spec.json``: ``version == 1``, required identity fields, canonical
@@ -8179,20 +8179,20 @@ def loads_json_strict(
         ) from exc
 
 
-_PURE_CANDIDATE_KEYS_V9: Final[frozenset[str]] = frozenset({"version", "var_seqs"})
-_FULL_CANDIDATE_REQUIRED_KEYS_V9: Final[frozenset[str]] = frozenset({
+_PURE_CANDIDATE_KEYS: Final[frozenset[str]] = frozenset({"version", "var_seqs"})
+_FULL_CANDIDATE_REQUIRED_KEYS: Final[frozenset[str]] = frozenset({
     "var_seqs",
     "state_chain_seqs",
     "ligand_digests",
     "alphabet_digest",
     "seq_digest",
 })
-_FULL_CANDIDATE_ALLOWED_KEYS_V9: Final[frozenset[str]] = _FULL_CANDIDATE_REQUIRED_KEYS_V9 | frozenset({"version"})
+_FULL_CANDIDATE_ALLOWED_KEYS: Final[frozenset[str]] = _FULL_CANDIDATE_REQUIRED_KEYS | frozenset({"version"})
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ValidatedCandidateInput:
-    """Result of Stage 3 pure-contract candidate validation (typed object or raw mapping)."""
+    """Result of pure-contract candidate validation (typed object or raw mapping)."""
 
     form: Literal["typed", "full_mapping", "var_seqs"]
     version: int
@@ -8215,7 +8215,7 @@ def validate_candidate_version_contract(
 
     Enforces strict non-bool ``int == SCHEMA_VERSION`` (rejecting ``True``, ``1.0``, ``"1"``, etc.).
     Returns ``SCHEMA_VERSION`` when ``cand_raw`` is ``None``, a mapping without ``"version"``,
-    or a non-mapping/non-candidate value (whose structural rejection belongs to Stage 3e).
+    or a non-mapping/non-candidate value (handled during structural candidate validation).
     """
     if cand_raw is None:
         return SCHEMA_VERSION
@@ -8253,7 +8253,7 @@ def validate_candidate_input_contract(
     Enforces identical version and deterministic alphabetical multi-field validation order
     (``alphabet_digest`` < ``ligand_digests`` < ``seq_digest`` < ``state_chain_seqs`` < ``var_seqs``)
     across typed and mapping inputs, including post-init mutated ``DiscreteCandidate`` objects.
-    Does NOT perform cryptographic ``seq_digest`` comparison (reserved for Stage 4 INTEGRITY).
+    Does not perform cryptographic ``seq_digest`` comparison (performed later during integrity validation).
     """
     if cand_raw is None:
         return None
@@ -8340,10 +8340,10 @@ def validate_candidate_input_contract(
         error_code=error_code,
     )
     keys = frozenset(cand_raw.keys())
-    if not keys.issubset(_FULL_CANDIDATE_ALLOWED_KEYS_V9):
+    if not keys.issubset(_FULL_CANDIDATE_ALLOWED_KEYS):
         raise _err(field_prefix, "Candidate mapping contains unsupported fields.")
 
-    if not require_full_record and keys.issubset(_PURE_CANDIDATE_KEYS_V9):
+    if not require_full_record and keys.issubset(_PURE_CANDIDATE_KEYS):
         if "var_seqs" not in cand_raw:
             raise _err(field_prefix, "Candidate mapping must contain a 'var_seqs' table mapping var_id -> AA sequence.")
         var_seqs = _val_str_map(cand_raw["var_seqs"], f"{field_prefix}.var_seqs")
@@ -8354,7 +8354,7 @@ def validate_candidate_input_contract(
             var_seqs=var_seqs,
         )
 
-    if not _FULL_CANDIDATE_REQUIRED_KEYS_V9.issubset(keys):
+    if not _FULL_CANDIDATE_REQUIRED_KEYS.issubset(keys):
         raise _err(field_prefix, "Full candidate record is missing required identity fields.")
 
     # Strict alphabetical multi-field order: alphabet_digest < ligand_digests < seq_digest < state_chain_seqs < var_seqs
