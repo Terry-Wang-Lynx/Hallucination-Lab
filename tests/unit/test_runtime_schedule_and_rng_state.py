@@ -464,7 +464,7 @@ def test_valid_schedule_boundaries_extras_custom_opt_and_zero_steps(
         },
     }
     cfg["optimizer"] = {
-        "id": "m4_fixture.nested_array_opt",
+        "id": "fixture.nested_array_opt",
         "version": "1.0.0",
         "state_version": 1,
         "params": {"lr": 0.05},

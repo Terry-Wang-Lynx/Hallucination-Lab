@@ -18,7 +18,7 @@ import pytest
 
 from tests.support.adapter import ContractCpuAdapter
 from tests.support.configs import (
-    M3_INPUT_FIXTURES_DIR,
+    INPUT_FIXTURES_DIR,
     assert_diagnostic_redacted,
     make_compact_multistate_config,
     make_compact_single_state_config,
@@ -1030,8 +1030,8 @@ def test_relative_path_anchoring_toml_parent_vs_invocation_cwd(tmp_path: Path) -
     import hallucination_lab as hl
     from hallucination_lab import ExtensionBindings, ExtensionRef, Request, receipt_to_dict
 
-    tpl_src = M3_INPUT_FIXTURES_DIR / "template_helix_6res.cif"
-    assert tpl_src.is_file(), f"Expected M3 fixture {tpl_src}"
+    tpl_src = INPUT_FIXTURES_DIR / "template_helix_6res.cif"
+    assert tpl_src.is_file(), f"Expected input fixture {tpl_src}"
 
     dir_file = tmp_path / "file_tree"
     assets_dir = dir_file / "assets"
@@ -1396,7 +1396,7 @@ def test_direct_config_same_phase_field_sorting(case_id: str) -> None:
     assert diag.code == ErrorCode.CONFIG
     assert diag.phase == expected_phase, f"[{case_id}] Expected phase {expected_phase!r}, got {diag.phase!r} ({diag.field!r})"
     assert diag.field == expected_field, (
-        f"[{case_id}] M1 §5 same-phase sorting violated in {expected_phase}: expected field {expected_field!r}, "
+        f"[{case_id}] Deterministic same-phase error sorting violated in {expected_phase}: expected field {expected_field!r}, "
         f"got {diag.field!r} ({diag.message})"
     )
     if case_id == "top_a_unknown_vs_loss.id":
@@ -1439,7 +1439,7 @@ def test_direct_config_toml_mapping_precedence_and_relative_paths(tmp_path: Path
     from hallucination_lab.config import resolve_config, validate_export_format
     from hallucination_lab.contracts import ErrorCode, HallucinationLabError
 
-    tpl_src = M3_INPUT_FIXTURES_DIR / "template_helix_6res.cif"
+    tpl_src = INPUT_FIXTURES_DIR / "template_helix_6res.cif"
     dir_file = tmp_path / "file_root"
     (dir_file / "assets").mkdir(parents=True)
     (dir_file / "sub").mkdir(parents=True)
@@ -1515,7 +1515,7 @@ def test_direct_config_edge_cases(case_id: str) -> None:
         cfg = make_compact_single_state_config(
             total_steps=2,
             eval_loss={
-                "id": "m4_fixture.eval_b",
+                "id": "fixture.eval_b",
                 "version": "1.0.0",
                 "params": {},
                 "direction": "minimize",
@@ -2081,10 +2081,10 @@ def test_direct_storage_jobstore_locking_control_and_tamper_detection(tmp_path: 
             eval_rng_policy="fixed",
             eval_direction="minimize",
             precision_policy=PrecisionPolicy.fp32_verification(),
-            loss_id="m4_fixture.pure_hard_loss",
+            loss_id="fixture.pure_hard_loss",
             loss_version="1.0.0",
             loss_params={},
-            comparability_scope="m4_fixture.pure_hard_v1",
+            comparability_scope="fixture.pure_hard_v1",
         )
         cfg_dig_d7 = _v8_write_valid_static_configs(store, proto_d7, total_steps=1)
         store.publish_revision(
@@ -2214,7 +2214,7 @@ def test_direct_storage_integrity_and_edge_cases(tmp_path: Path, case_id: str) -
             eval_rng_policy="fixed",
             eval_direction="minimize",
             precision_policy=PrecisionPolicy.fp32_verification(),
-            loss_id="m4_fixture.nested_params_loss",
+            loss_id="fixture.nested_params_loss",
             loss_version="1.0.0",
             loss_params={"nested": {"alpha": 1.0, "weights": [0.2, 0.8]}},
             comparability_scope="scope_nested_v1",
@@ -2268,10 +2268,10 @@ def test_direct_storage_integrity_and_edge_cases(tmp_path: Path, case_id: str) -
                 eval_rng_policy="fixed",
                 eval_direction="minimize",
                 precision_policy=PrecisionPolicy.fp32_verification(),
-                loss_id="m4_fixture.pure_hard_loss",
+                loss_id="fixture.pure_hard_loss",
                 loss_version="1.0.0",
                 loss_params={},
-                comparability_scope="m4_fixture.pure_hard_v1",
+                comparability_scope="fixture.pure_hard_v1",
             )
             cfg_dig_ctrl = _v8_write_valid_static_configs(store_a, proto_ctrl, total_steps=1)
             _v8_write_valid_static_configs(store_b, proto_ctrl, total_steps=1)
@@ -2330,10 +2330,10 @@ def test_direct_storage_integrity_and_edge_cases(tmp_path: Path, case_id: str) -
                 eval_rng_policy="fixed",
                 eval_direction="minimize",
                 precision_policy=pol,
-                loss_id="m4_fixture.pure_hard_loss",
+                loss_id="fixture.pure_hard_loss",
                 loss_version="1.0.0",
                 loss_params={},
-                comparability_scope="m4_fixture.pure_hard_v1",
+                comparability_scope="fixture.pure_hard_v1",
             )
             proto_dig = proto.eval_protocol_digest
             cfg_dig_edge = _v8_write_valid_static_configs(store, proto, total_steps=2)
@@ -2485,8 +2485,8 @@ def test_cross_process_continuous_vs_checkpoint_stop_resume_multistate_custom(
     rtol: float,
 ) -> None:
     """True 3-process test: continuous N-step run vs mid-run checkpoint+stop + cross-process resume (same N)."""
-    tpl_src = M3_INPUT_FIXTURES_DIR / "template_helix_6res.cif"
-    ccd_src = M3_INPUT_FIXTURES_DIR / "user_ccd_myetoh.cif"
+    tpl_src = INPUT_FIXTURES_DIR / "template_helix_6res.cif"
+    ccd_src = INPUT_FIXTURES_DIR / "user_ccd_myetoh.cif"
     cfg = make_compact_multistate_config(
         total_steps=5,
         precision_preset=precision_preset,
@@ -2661,11 +2661,11 @@ def test_tie_break_earliest_commit_preserved_across_resume(tmp_path: Path) -> No
         precision_preset="fp32_verification",
         eval_rng_policy="per_step",
         eval_loss={
-            "id": "m4_fixture.tie_break_eval_loss",
+            "id": "fixture.tie_break_eval_loss",
             "version": "1.0.0",
             "params": {"constant_score": 1.25},
             "direction": "minimize",
-            "comparability_scope": "m4_fixture.tie_break_v1",
+            "comparability_scope": "fixture.tie_break_v1",
         },
     )
     tie_toml = write_toml_config(tmp_path / "tie.toml", cfg_tie)
@@ -2859,11 +2859,11 @@ def test_custom_loss_and_optimizer_api_vs_cli_identity_and_direction_rules(tmp_p
         precision_preset="fp32_verification",
         weights_path=str(dummy_weights),
         eval_loss={
-            "id": "m4_fixture.pure_hard_max_loss",
+            "id": "fixture.pure_hard_max_loss",
             "version": "1.0.0",
             "params": {"target_contact": 0.35, "seq_weight": 0.25},
             "direction": "maximize",
-            "comparability_scope": "m4_fixture.pure_hard_max_v1",
+            "comparability_scope": "fixture.pure_hard_max_v1",
         },
     )
     toml_path = write_toml_config(tmp_path / "custom_max_eval.toml", cfg)
@@ -2924,9 +2924,9 @@ def test_custom_loss_and_optimizer_api_vs_cli_identity_and_direction_rules(tmp_p
     bad_opt_cfg = make_compact_single_state_config(
         total_steps=1,
         weights_path=str(dummy_weights),
-        loss_id="m4_fixture.pure_hard_max_loss",
+        loss_id="fixture.pure_hard_max_loss",
         loss_direction="maximize",
-        loss_scope="m4_fixture.pure_hard_max_v1",
+        loss_scope="fixture.pure_hard_max_v1",
     )
     bad_opt_toml = write_toml_config(tmp_path / "bad_opt_dir.toml", bad_opt_cfg)
     p_bad_dir = _run_real_cli(
@@ -2971,15 +2971,15 @@ def test_inprocess_non_locatable_extensions_not_cross_process_resumable(tmp_path
     cfg = make_compact_single_state_config(
         total_steps=3,
         weights_path=str(dummy_weights),
-        loss_id="m4_fixture.inprocess_loss",
+        loss_id="fixture.inprocess_loss",
         loss_version="1.0.0",
         loss_params={},
-        loss_scope="m4_fixture.inprocess_v1",
-        optimizer_id="m4_fixture.inprocess_opt",
+        loss_scope="fixture.inprocess_v1",
+        optimizer_id="fixture.inprocess_opt",
         optimizer_version="1.0.0",
         optimizer_params={},
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_fixture.inprocess_opt:v1",
+        optimizer_restore_compatibility="fixture.inprocess_opt:v1",
     )
     exts = ExtensionBindings(
         opt_loss=make_inprocess_only_loss(),
@@ -3078,10 +3078,10 @@ def _build_valid_exportable_job_for_reports(run_dir: Path) -> tuple[dict[str, An
             eval_rng_policy="fixed",
             eval_direction="minimize",
             precision_policy=pol,
-            loss_id="m4_fixture.pure_hard_loss",
+            loss_id="fixture.pure_hard_loss",
             loss_version="1.0.0",
             loss_params={},
-            comparability_scope="m4_fixture.pure_hard_v1",
+            comparability_scope="fixture.pure_hard_v1",
         )
         cfg_dig = _v8_write_valid_static_configs(store, proto, total_steps=1)
 
@@ -3296,21 +3296,21 @@ def _make_minimal_runtime_compat_args(*, adapter: Any) -> dict[str, Any]:
         eval_rng_policy="fixed",
         eval_direction="minimize",
         precision_policy=rc.precision_policy,
-        loss_id="m4_fixture.pure_hard_loss",
+        loss_id="fixture.pure_hard_loss",
         loss_version="1.0.0",
         loss_params={},
-        comparability_scope="m4_fixture.pure_hard_v1",
+        comparability_scope="fixture.pure_hard_v1",
     )
     exts = {
         "opt_loss": ExtensionIdentity(
             role="opt_loss",
-            extension_id="m4_fixture.pure_hard_loss",
+            extension_id="fixture.pure_hard_loss",
             extension_version="1.0.0",
             params={},
             cross_process_locatable=True,
             locator=PURE_HARD_LOSS_REF,
             direction="minimize",
-            comparability_scope="m4_fixture.pure_hard_v1",
+            comparability_scope="fixture.pure_hard_v1",
             term_descriptions={"contact_mse": "mse", "aa_preference": "aa"},
         )
     }
@@ -3515,10 +3515,10 @@ def test_direct_runtime_bfloat16_restore_and_nested_optimizer_host_state(
                 eval_rng_policy="fixed",
                 eval_direction="minimize",
                 precision_policy=pol,
-                loss_id="m4_fixture.pure_hard_loss",
+                loss_id="fixture.pure_hard_loss",
                 loss_version="1.0.0",
                 loss_params={},
-                comparability_scope="m4_fixture.pure_hard_v1",
+                comparability_scope="fixture.pure_hard_v1",
             )
             cfg_dig_nested = _v8_write_valid_static_configs(store, proto, total_steps=1)
             cand = DiscreteCandidate(
@@ -3655,11 +3655,11 @@ def test_cross_process_nested_array_optimizer_0d_bf16_and_loaded_params_resume(t
         root_seed=55,
         eval_seed=55,
         eval_rng_policy="per_step",
-        optimizer_id="m4_fixture.nested_array_opt",
+        optimizer_id="fixture.nested_array_opt",
         optimizer_version="1.0.0",
         optimizer_params={"lr": 0.35, "momentum": 0.45},
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_fixture.nested_array_opt:v1",
+        optimizer_restore_compatibility="fixture.nested_array_opt:v1",
     )
     toml_path = write_toml_config(tmp_path / "nested_opt.toml", cfg)
     impl_flags = ["--loss-impl", PURE_HARD_LOSS_REF, "--optimizer-impl", NESTED_ARRAY_OPT_REF]

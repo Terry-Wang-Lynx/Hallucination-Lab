@@ -496,10 +496,10 @@ def test_extension_ad_hoc_alias_vs_persistent_cross_process_resume(
         eval_rng_policy="per_step",
         loss_id="v9.reexport_loss",
         loss_scope="v9.reexport_v1",
-        optimizer_id="m4_fixture.obs_momentum",
+        optimizer_id="fixture.obs_momentum",
         optimizer_params={"learning_rate": 0.8, "beta": 0.2},
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_fixture.obs_momentum:v1",
+        optimizer_restore_compatibility="fixture.obs_momentum:v1",
         root_seed=31,
     )
 

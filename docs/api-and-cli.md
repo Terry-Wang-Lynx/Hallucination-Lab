@@ -72,7 +72,7 @@ Under `native`, `run.vjp_mode = "auto"` uses `joint` for 1 state and `two_pass` 
 
 ### Runtime rules
 
-- Omitting `recycle_grad_mode` in schedule phases resolves to `last_only` on `balanced_cuda` and `fast` and to `full` on JAX backends. Under `last_only`, the recycle prefix runs in FP16/BF16 without gradients and only the final pass is differentiable.
+- Omitting `recycle_grad_mode` in schedule phases resolves to `last_only` on `balanced_cuda` and `fast` and to `full` on JAX backends. Under `last_only`, the recycle prefix runs without gradients and only the final pass is differentiable.
 - Explicit `recycle_grad_mode = "full"` falls back to JAX when `recycle_count > 0`. When `recycle_count = 0`, no recycle prefix exists.
 - When `recycle_count > 0` and `model.num_msa > 1`, native CUDA requires `model.msa_sampling = "fixed"`. Leaving `model.msa_sampling = "af3"` falls back to JAX to preserve per-recycle MSA sampling.
 - `check` previews the backend from configuration alone without checking whether CUDA `.so` files exist. It reports `payload.execution_preview` for single runs and `payload.batch_preview.backend_plan.tasks[task_id]` for batches.

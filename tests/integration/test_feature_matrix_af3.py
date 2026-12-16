@@ -50,12 +50,12 @@ FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "inputs"
 
 def _require_real_af3_gpu() -> Path:
     if os.environ.get("HALLUCINATION_LAB_RUN_REAL_AF3", "") != "1":
-        pytest.skip("Set HALLUCINATION_LAB_RUN_REAL_AF3=1 with GPU authorization to run T5 real AF3 GPU tests.")
+        pytest.skip("Set HALLUCINATION_LAB_RUN_REAL_AF3=1 on a GPU to run AlphaFold 3 feature-matrix tests.")
     weights = os.environ.get("HALLUCINATION_LAB_AF3_WEIGHTS", "").strip()
     if not weights or not Path(weights).is_file():
         pytest.skip("Set HALLUCINATION_LAB_AF3_WEIGHTS to a readable af3.bin file.")
     if jax.default_backend() == "cpu":
-        pytest.skip("T5 real AF3 integration tests require GPU backend (JAX_PLATFORMS != cpu).")
+        pytest.skip("AlphaFold 3 feature-matrix integration tests require a GPU backend (JAX_PLATFORMS != cpu).")
     return Path(weights)
 
 
@@ -65,7 +65,7 @@ def _zero_diffusion_call_guard() -> Iterator[None]:
     from alphafold3.model.network import confidence_head, diffusion_head
 
     def _forbidden(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("PR1 violation: DiffusionHead or ConfidenceHead was called during design!")
+        raise AssertionError("Unexpected head call: DiffusionHead or ConfidenceHead was called during design!")
 
     orig_diff_call = diffusion_head.DiffusionHead.__call__
     orig_diff_sample = getattr(diffusion_head, "sample", None)

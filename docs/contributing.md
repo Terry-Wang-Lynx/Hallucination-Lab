@@ -82,7 +82,7 @@ mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
 
 ### Real-AF3 GPU integration tests (optional)
 
-These four tests are skipped unless `HALLUCINATION_LAB_RUN_REAL_AF3=1` is set. They require an idle GPU (`CUDA_VISIBLE_DEVICES`) and authorized `af3.bin` weights (`HALLUCINATION_LAB_AF3_WEIGHTS`). Built CUDA libraries (`HALLUCINATION_LAB_CUDA_DIR`) are optional. Because the CPU command above runs in a subshell, export the `.tmp/` variables again before running these tests.
+These four test modules are skipped unless `HALLUCINATION_LAB_RUN_REAL_AF3=1` is set. They require an idle GPU (`CUDA_VISIBLE_DEVICES`) and authorized `af3.bin` weights (`HALLUCINATION_LAB_AF3_WEIGHTS`). Built CUDA libraries (`HALLUCINATION_LAB_CUDA_DIR`) are optional. Because the CPU command above runs in a subshell, export the `.tmp/` variables again before running these tests.
 
 ```bash
 mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest

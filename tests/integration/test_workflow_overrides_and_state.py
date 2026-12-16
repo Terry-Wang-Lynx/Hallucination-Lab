@@ -206,11 +206,11 @@ class ContractTupleListStateOptimizer:
         raw_params = {} if params is None else dict(params)
         self._lr = float(raw_params.get("lr", 0.5))
         self._metadata = OptimizerMetadata(
-            optimizer_id="m4_v6.tuple_list_opt",
+            optimizer_id="key_tests.tuple_list_opt",
             optimizer_version="1.0.0",
             state_version=1,
             params=raw_params,
-            restore_compatibility="m4_v6.tuple_list_opt:v1",
+            restore_compatibility="key_tests.tuple_list_opt:v1",
         )
 
     @property
@@ -367,11 +367,11 @@ class ContractCollidingKeyOptimizer(ContractTupleListStateOptimizer):
         super().__init__(params=params)
         raw_params = {} if params is None else dict(params)
         self._metadata = OptimizerMetadata(
-            optimizer_id="m4_v6.colliding_key_opt",
+            optimizer_id="key_tests.colliding_key_opt",
             optimizer_version="1.0.0",
             state_version=1,
             params=raw_params,
-            restore_compatibility="m4_v6.colliding_key_opt:v1",
+            restore_compatibility="key_tests.colliding_key_opt:v1",
         )
 
     def serialize_state(self, state: OptimizerState) -> Mapping[str, Any]:
@@ -906,10 +906,10 @@ def test_shared_integrity_opt_history_export_dest_and_short_write(
                 eval_rng_policy="fixed",
                 eval_direction="minimize",
                 precision_policy=pol,
-                loss_id="m4_fixture.pure_hard_loss",
+                loss_id="fixture.pure_hard_loss",
                 loss_version="1.0.0",
                 loss_params={},
-                comparability_scope="m4_fixture.pure_hard_v1",
+                comparability_scope="fixture.pure_hard_v1",
             )
             from hallucination_lab.contracts import SCHEMA_VERSION, sha256_canonical_json as _sha_canon
             sched_0 = {
@@ -1179,11 +1179,11 @@ def test_optimizer_tuple_list_and_key_semantics_cross_process_resume(tmp_path: P
         total_steps=4,
         precision_preset="fp32_verification",
         eval_rng_policy="per_step",
-        optimizer_id="m4_v6.tuple_list_opt",
+        optimizer_id="key_tests.tuple_list_opt",
         optimizer_version="1.0.0",
         optimizer_params={"lr": 0.5},
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_v6.tuple_list_opt:v1",
+        optimizer_restore_compatibility="key_tests.tuple_list_opt:v1",
         learning_rate=0.5,
     )
     toml_path = write_toml_config(tmp_path / "opt_tuple_list.toml", cfg)
@@ -1277,8 +1277,8 @@ def test_optimizer_tuple_list_and_key_semantics_cross_process_resume(tmp_path: P
 
     # Negative: non-str / colliding mapping keys ({1: ..., "1": ...}) in optimizer serialize_state MUST fail explicitly before publishing snapshot!
     bad_cfg = copy.deepcopy(cfg)
-    bad_cfg["optimizer"]["id"] = "m4_v6.colliding_key_opt"
-    bad_cfg["optimizer"]["restore_compatibility"] = "m4_v6.colliding_key_opt:v1"
+    bad_cfg["optimizer"]["id"] = "key_tests.colliding_key_opt"
+    bad_cfg["optimizer"]["restore_compatibility"] = "key_tests.colliding_key_opt:v1"
     bad_run = tmp_path / "opt_bad_keys_run"
 
     def _queue_cp(_rid: str, rdir: Path) -> None:

@@ -248,10 +248,10 @@ def _make_proto() -> EvalProtocol:
         eval_rng_policy="fixed",
         eval_direction="minimize",
         precision_policy=PrecisionPolicy.fp32_verification(),
-        loss_id="m4_fixture.pure_hard_loss",
+        loss_id="fixture.pure_hard_loss",
         loss_version="1.0.0",
         loss_params={"weight": 1.0},
-        comparability_scope="m4_v12_scope_v1",
+        comparability_scope="artifact_integrity_scope_v1",
     )
 
 
@@ -506,11 +506,11 @@ def real_completed_run_with_snapshot(tmp_path_factory: pytest.TempPathFactory) -
         learning_rate=0.8,
         weights_path=str(weights),
         retain_distograms=True,
-        optimizer_id="m4_fixture.obs_momentum",
+        optimizer_id="fixture.obs_momentum",
         optimizer_version="1.0.0",
         optimizer_params={"learning_rate": 0.8, "beta": 0.2},
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_fixture.obs_momentum:v1",
+        optimizer_restore_compatibility="fixture.obs_momentum:v1",
     )
     cfg_path = write_toml_config(root / "base.toml", cfg)
     run_dir = root / "base_run"

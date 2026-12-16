@@ -51,10 +51,10 @@ class ContractPureHardLoss:
         self,
         *,
         params: Mapping[str, Any] | None = None,
-        loss_id: str = "m4_fixture.pure_hard_loss",
+        loss_id: str = "fixture.pure_hard_loss",
         loss_version: str = "1.0.0",
         direction: EvalDirection = "minimize",
-        comparability_scope: str = "m4_fixture.pure_hard_v1",
+        comparability_scope: str = "fixture.pure_hard_v1",
     ) -> None:
         raw_params = {} if params is None else dict(params)
         self._target_contact = float(raw_params.get("target_contact", 0.35))
@@ -124,30 +124,30 @@ def make_pure_hard_loss(**params: Any) -> ContractPureHardLoss:
 def make_pure_hard_maximize_loss(**params: Any) -> ContractPureHardLoss:
     return ContractPureHardLoss(
         params=params,
-        loss_id="m4_fixture.pure_hard_max_loss",
+        loss_id="fixture.pure_hard_max_loss",
         loss_version="1.0.0",
         direction="maximize",
-        comparability_scope="m4_fixture.pure_hard_max_v1",
+        comparability_scope="fixture.pure_hard_max_v1",
     )
 
 
 def make_altered_version_loss(**params: Any) -> ContractPureHardLoss:
     return ContractPureHardLoss(
         params=params,
-        loss_id="m4_fixture.pure_hard_loss",
+        loss_id="fixture.pure_hard_loss",
         loss_version="2.0.0",
         direction="minimize",
-        comparability_scope="m4_fixture.pure_hard_v1",
+        comparability_scope="fixture.pure_hard_v1",
     )
 
 
 def make_altered_scope_loss(**params: Any) -> ContractPureHardLoss:
     return ContractPureHardLoss(
         params=params,
-        loss_id="m4_fixture.pure_hard_loss",
+        loss_id="fixture.pure_hard_loss",
         loss_version="1.0.0",
         direction="minimize",
-        comparability_scope="m4_fixture.altered_scope_v2",
+        comparability_scope="fixture.altered_scope_v2",
     )
 
 
@@ -160,7 +160,7 @@ class ContractOptHybridLoss:
         self._rep_weight = float(raw_params.get("rep_weight", 0.10))
         self._cross_weight = float(raw_params.get("cross_state_weight", 0.50))
         self._metadata = LossMetadata(
-            loss_id="m4_fixture.opt_hybrid_loss",
+            loss_id="fixture.opt_hybrid_loss",
             loss_version="1.0.0",
             params=raw_params,
             term_descriptions={
@@ -170,7 +170,7 @@ class ContractOptHybridLoss:
                 "cross_state_nonlinear": "Nonlinear squared contrast across states when multistate.",
             },
             direction="minimize",
-            comparability_scope="m4_fixture.opt_hybrid_v1",
+            comparability_scope="fixture.opt_hybrid_v1",
             diff_declaration=DiffDeclaration(diff_kind="analytic"),
         )
 
@@ -253,14 +253,14 @@ class ContractTieBreakEvalLoss:
         raw_params = {} if params is None else dict(params)
         self._constant_score = float(raw_params.get("constant_score", 1.25))
         self._metadata = LossMetadata(
-            loss_id="m4_fixture.tie_break_eval_loss",
+            loss_id="fixture.tie_break_eval_loss",
             loss_version="1.0.0",
             params=raw_params,
             term_descriptions={
                 "constant_plateau": "Exact constant finite score independent of sequence for tie-breaking verification.",
             },
             direction="minimize",
-            comparability_scope="m4_fixture.tie_break_v1",
+            comparability_scope="fixture.tie_break_v1",
             diff_declaration=DiffDeclaration(diff_kind="analytic"),
         )
 
@@ -292,14 +292,14 @@ class ContractTargetSeqEvalLoss:
         raw_params = {} if params is None else dict(params)
         self._target_mean_idx = float(raw_params.get("target_mean_idx", 9.5))
         self._metadata = LossMetadata(
-            loss_id="m4_fixture.target_seq_eval_loss",
+            loss_id="fixture.target_seq_eval_loss",
             loss_version="1.0.0",
             params=raw_params,
             term_descriptions={
                 "idx_target_mse": "Squared distance of mean amino-acid channel index to target_mean_idx.",
             },
             direction="minimize",
-            comparability_scope="m4_fixture.target_seq_v1",
+            comparability_scope="fixture.target_seq_v1",
             diff_declaration=DiffDeclaration(diff_kind="analytic"),
         )
 
@@ -343,10 +343,10 @@ class ContractObsMomentumOptimizer:
         self,
         *,
         params: Mapping[str, Any] | None = None,
-        optimizer_id: str = "m4_fixture.obs_momentum",
+        optimizer_id: str = "fixture.obs_momentum",
         optimizer_version: str = "1.0.0",
         state_version: int = 1,
-        restore_compatibility: str = "m4_fixture.obs_momentum:v1",
+        restore_compatibility: str = "fixture.obs_momentum:v1",
     ) -> None:
         raw_params = {} if params is None else dict(params)
         self._lr = float(raw_params.get("lr", 0.35))
@@ -504,7 +504,7 @@ class ContractObsMomentumOptimizer:
             return HallucinationLabError(
                 Diagnostic(
                     code=ErrorCode.INTEGRITY,
-                    phase="m4_fixture.optimizer.deserialize",
+                    phase="fixture.optimizer.deserialize",
                     field=field,
                     impact="Serialized custom optimizer state is incompatible with active configuration.",
                     message=msg,
@@ -562,10 +562,10 @@ def make_obs_momentum_optimizer(**params: Any) -> ContractObsMomentumOptimizer:
 def make_altered_optimizer(**params: Any) -> ContractObsMomentumOptimizer:
     return ContractObsMomentumOptimizer(
         params=params,
-        optimizer_id="m4_fixture.obs_momentum",
+        optimizer_id="fixture.obs_momentum",
         optimizer_version="1.0.0",
         state_version=2,
-        restore_compatibility="m4_fixture.obs_momentum:v2",
+        restore_compatibility="fixture.obs_momentum:v2",
     )
 
 
@@ -578,10 +578,10 @@ def make_inprocess_only_loss(**params: Any) -> Any:
     """Return a live in-process LossProtocol instance that cannot be located across processes."""
     base = ContractPureHardLoss(
         params=params,
-        loss_id="m4_fixture.inprocess_loss",
+        loss_id="fixture.inprocess_loss",
         loss_version="1.0.0",
         direction="minimize",
-        comparability_scope="m4_fixture.inprocess_v1",
+        comparability_scope="fixture.inprocess_v1",
     )
 
     class _LocalInProcessLoss:
@@ -599,10 +599,10 @@ def make_inprocess_only_optimizer(**params: Any) -> Any:
     """Return a live in-process OptimizerProtocol instance that cannot be located across processes."""
     base = ContractObsMomentumOptimizer(
         params=params,
-        optimizer_id="m4_fixture.inprocess_opt",
+        optimizer_id="fixture.inprocess_opt",
         optimizer_version="1.0.0",
         state_version=1,
-        restore_compatibility="m4_fixture.inprocess_opt:v1",
+        restore_compatibility="fixture.inprocess_opt:v1",
     )
 
     class _LocalInProcessOptimizer:
@@ -662,11 +662,11 @@ class ContractNestedArrayStateOptimizer:
         self._lr = float(raw_params.get("lr", 0.30))
         self._momentum = float(raw_params.get("momentum", 0.45))
         self._metadata = OptimizerMetadata(
-            optimizer_id="m4_fixture.nested_array_opt",
+            optimizer_id="fixture.nested_array_opt",
             optimizer_version="1.0.0",
             state_version=1,
             params=raw_params,
-            restore_compatibility="m4_fixture.nested_array_opt:v1",
+            restore_compatibility="fixture.nested_array_opt:v1",
         )
 
     @property
@@ -808,7 +808,7 @@ class ContractNestedArrayStateOptimizer:
             return HallucinationLabError(
                 Diagnostic(
                     code=ErrorCode.INTEGRITY,
-                    phase="m4_fixture.nested_array_opt.deserialize",
+                    phase="fixture.nested_array_opt.deserialize",
                     field=field,
                     impact="Nested numeric optimizer host state was corrupted or lost shape/dtype.",
                     message=msg,

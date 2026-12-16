@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-M3_INPUT_FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "inputs"
+INPUT_FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "inputs"
 
 
 def precision_dict(preset: str = "fp32_verification") -> dict[str, Any]:
@@ -67,11 +67,11 @@ def make_compact_single_state_config(
     atomic_feature_mode: str = "dynamic_argmax",
     eval_atomic_feature_mode: str = "dynamic_argmax",
     eval_rng_policy: str = "fixed",
-    loss_id: str = "m4_fixture.pure_hard_loss",
+    loss_id: str = "fixture.pure_hard_loss",
     loss_version: str = "1.0.0",
     loss_params: Mapping[str, Any] | None = None,
     loss_direction: str = "minimize",
-    loss_scope: str = "m4_fixture.pure_hard_v1",
+    loss_scope: str = "fixture.pure_hard_v1",
     eval_loss: Mapping[str, Any] | None = None,
     optimizer_id: str = "hallucination_lab.adam",
     optimizer_version: str = "1.0.0",
@@ -230,15 +230,15 @@ def make_compact_multistate_config(
     eval_seed: int = 23,
     template_mmcif_path: str | None = None,
     user_ccd_path: str | None = None,
-    loss_id: str = "m4_fixture.opt_hybrid_loss",
+    loss_id: str = "fixture.opt_hybrid_loss",
     loss_version: str = "1.0.0",
     loss_params: Mapping[str, Any] | None = None,
     eval_loss: Mapping[str, Any] | None = None,
-    optimizer_id: str = "m4_fixture.obs_momentum",
+    optimizer_id: str = "fixture.obs_momentum",
     optimizer_version: str = "1.0.0",
     optimizer_params: Mapping[str, Any] | None = None,
     optimizer_state_version: int = 1,
-    optimizer_restore_compatibility: str | None = "m4_fixture.obs_momentum:v1",
+    optimizer_restore_compatibility: str | None = "fixture.obs_momentum:v1",
     vjp_mode: str = "two_pass",
     eval_rng_policy: str = "fixed",
     weights_path: str | None = None,
@@ -298,11 +298,11 @@ def make_compact_multistate_config(
     eval_loss_cfg = dict(
         eval_loss
         or {
-            "id": "m4_fixture.pure_hard_loss",
+            "id": "fixture.pure_hard_loss",
             "version": "1.0.0",
             "params": {"target_contact": 0.35, "seq_weight": 0.25},
             "direction": "minimize",
-            "comparability_scope": "m4_fixture.pure_hard_v1",
+            "comparability_scope": "fixture.pure_hard_v1",
         }
     )
 
@@ -409,7 +409,7 @@ def make_compact_multistate_config(
             "version": loss_version,
             "params": dict(loss_params) if loss_params is not None else {"var_l2": 0.05, "rep_weight": 0.1, "cross_state_weight": 0.5},
             "direction": "minimize",
-            "comparability_scope": "m4_fixture.opt_hybrid_v1",
+            "comparability_scope": "fixture.opt_hybrid_v1",
         },
         "optimizer": opt_cfg,
     }
@@ -418,7 +418,7 @@ def make_compact_multistate_config(
 def make_zero_var_score_config(
     *,
     precision_preset: str = "fp32_verification",
-    loss_id: str = "m4_fixture.pure_hard_loss",
+    loss_id: str = "fixture.pure_hard_loss",
     loss_version: str = "1.0.0",
     loss_params: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -470,7 +470,7 @@ def make_zero_var_score_config(
             "version": loss_version,
             "params": dict(loss_params) if loss_params is not None else {"target_contact": 0.35, "seq_weight": 0.25},
             "direction": "minimize",
-            "comparability_scope": "m4_fixture.pure_hard_v1",
+            "comparability_scope": "fixture.pure_hard_v1",
         },
     }
 

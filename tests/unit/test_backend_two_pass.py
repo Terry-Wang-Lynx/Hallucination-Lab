@@ -343,12 +343,12 @@ class _CoupledDirectLoss:
         term_descs["dir_rep"] = "direct seq_rep"
         term_descs["dir_bind"] = "direct seq_binding"
         self.metadata = LossMetadata(
-            loss_id="m4_test_coupled_direct",
+            loss_id="two_pass_coupled_direct",
             loss_version="1.0",
             params={"state_weights": self._weights},
             term_descriptions=term_descs,
             direction="minimize",
-            comparability_scope="m4_unit_test",
+            comparability_scope="two_pass_unit_test",
             diff_declaration=DiffDeclaration(diff_kind="analytic"),
         )
 

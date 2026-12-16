@@ -204,10 +204,10 @@ def _build_legitimate_run_via_store(
             eval_rng_policy="fixed",
             eval_direction="minimize",
             precision_policy=pol,
-            loss_id="m4_fixture.pure_hard_loss",
+            loss_id="fixture.pure_hard_loss",
             loss_version="1.0.0",
             loss_params={},
-            comparability_scope="m4_fixture.pure_hard_v1",
+            comparability_scope="fixture.pure_hard_v1",
         )
         from hallucination_lab.contracts import sha256_canonical_json as _sha_canon
         sched_0 = {
@@ -351,13 +351,13 @@ class NestedMetaCustomLoss:
         seq_weight = float(weights.get("seq_weight", 0.25))
         self._inner = ContractPureHardLoss(
             params={"target_contact": target_contact, "seq_weight": seq_weight},
-            loss_id="m4_v7.nested_meta_loss",
+            loss_id="metadata_tests.nested_meta_loss",
             loss_version="1.0.0",
             direction="minimize",
-            comparability_scope="m4_v7.nested_meta_v1",
+            comparability_scope="metadata_tests.nested_meta_v1",
         )
         self._metadata = LossMetadata(
-            loss_id="m4_v7.nested_meta_loss",
+            loss_id="metadata_tests.nested_meta_loss",
             loss_version="1.0.0",
             params=raw_params,
             term_descriptions={
@@ -365,7 +365,7 @@ class NestedMetaCustomLoss:
                 "aa_preference": "Nested-metadata AA preference.",
             },
             direction="minimize",
-            comparability_scope="m4_v7.nested_meta_v1",
+            comparability_scope="metadata_tests.nested_meta_v1",
             diff_declaration=DiffDeclaration(diff_kind="analytic"),
         )
 
@@ -391,11 +391,11 @@ class NestedMetaCustomOptimizer:
         self._base_lr = float(sched_cfg.get("lr", 0.5))
         self._beta = float(sched_cfg.get("beta", 0.4))
         self._metadata = OptimizerMetadata(
-            optimizer_id="m4_v7.nested_meta_opt",
+            optimizer_id="metadata_tests.nested_meta_opt",
             optimizer_version="1.0.0",
             state_version=1,
             params=raw_params,
-            restore_compatibility="m4_v7.nested_meta_opt:v1",
+            restore_compatibility="metadata_tests.nested_meta_opt:v1",
         )
 
     @property
@@ -498,12 +498,12 @@ class SecretLeakingFailingLoss:
     def __init__(self, *, params: Mapping[str, Any] | None = None) -> None:
         raw_params = {} if params is None else dict(params)
         self._metadata = LossMetadata(
-            loss_id="m4_v7.secret_failing_loss",
+            loss_id="metadata_tests.secret_failing_loss",
             loss_version="1.0.0",
             params=raw_params,
             term_descriptions={"dummy": "Always fails with secret-bearing diagnostic."},
             direction="minimize",
-            comparability_scope="m4_v7.secret_failing_v1",
+            comparability_scope="metadata_tests.secret_failing_v1",
             diff_declaration=DiffDeclaration(diff_kind="analytic"),
         )
 
@@ -539,12 +539,12 @@ class TypedFlagLoss:
         if force_meta_flag is not None:
             meta_params["flag"] = force_meta_flag
         self._inner = ContractPureHardLoss(
-            loss_id="m4_v7.typed_flag_loss",
+            loss_id="metadata_tests.typed_flag_loss",
             loss_version="1.0.0",
-            comparability_scope="m4_v7.typed_flag_v1",
+            comparability_scope="metadata_tests.typed_flag_v1",
         )
         self._metadata = LossMetadata(
-            loss_id="m4_v7.typed_flag_loss",
+            loss_id="metadata_tests.typed_flag_loss",
             loss_version="1.0.0",
             params=meta_params,
             term_descriptions={
@@ -552,7 +552,7 @@ class TypedFlagLoss:
                 "aa_preference": "Typed flag AA preference.",
             },
             direction="minimize",
-            comparability_scope="m4_v7.typed_flag_v1",
+            comparability_scope="metadata_tests.typed_flag_v1",
             diff_declaration=DiffDeclaration(diff_kind="analytic"),
         )
 
@@ -818,10 +818,10 @@ def test_default_diagnostics_and_persisted_error_payload_safety(tmp_path: Path) 
     fail_cfg = make_compact_single_state_config(
         total_steps=1,
         precision_preset="fp32_verification",
-        loss_id="m4_v7.secret_failing_loss",
+        loss_id="metadata_tests.secret_failing_loss",
         loss_version="1.0.0",
         loss_params={},
-        loss_scope="m4_v7.secret_failing_v1",
+        loss_scope="metadata_tests.secret_failing_v1",
     )
     fail_run = tmp_path / "run_secret_leaking_loss"
     secret_tokens = (
@@ -912,15 +912,15 @@ def test_nested_metadata_run_resume_and_extension_identity(tmp_path: Path) -> No
         total_steps=4,
         precision_preset="fp32_verification",
         eval_rng_policy="per_step",
-        loss_id="m4_v7.nested_meta_loss",
+        loss_id="metadata_tests.nested_meta_loss",
         loss_version="1.0.0",
         loss_params=nested_loss_params,
-        loss_scope="m4_v7.nested_meta_v1",
-        optimizer_id="m4_v7.nested_meta_opt",
+        loss_scope="metadata_tests.nested_meta_v1",
+        optimizer_id="metadata_tests.nested_meta_opt",
         optimizer_version="1.0.0",
         optimizer_params=nested_opt_params,
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_v7.nested_meta_opt:v1",
+        optimizer_restore_compatibility="metadata_tests.nested_meta_opt:v1",
         learning_rate=0.5,
     )
     toml_path = write_toml_config(tmp_path / "nested_meta_v7.toml", cfg)
@@ -1060,15 +1060,15 @@ local_opt = NestedMetaCustomOptimizer(params={"nested": {"lr": 0.5, "beta": 0.4}
 cfg = make_compact_single_state_config(
     total_steps=1,
     precision_preset="fp32_verification",
-    loss_id="m4_v7.nested_meta_loss",
+    loss_id="metadata_tests.nested_meta_loss",
     loss_version="1.0.0",
     loss_params={"weights": {"target_contact": 0.35, "seq_weight": 0.25}},
-    loss_scope="m4_v7.nested_meta_v1",
-    optimizer_id="m4_v7.nested_meta_opt",
+    loss_scope="metadata_tests.nested_meta_v1",
+    optimizer_id="metadata_tests.nested_meta_opt",
     optimizer_version="1.0.0",
     optimizer_params={"nested": {"lr": 0.5, "beta": 0.4}},
     optimizer_state_version=1,
-    optimizer_restore_compatibility="m4_v7.nested_meta_opt:v1",
+    optimizer_restore_compatibility="metadata_tests.nested_meta_opt:v1",
     learning_rate=0.5,
 )
 chk = api.check(
@@ -1113,7 +1113,7 @@ print(json.dumps(receipt_to_dict(chk)))
     # 3C. Bool state_version=True and blank restore_compatibility rejected
     with pytest.raises((ValueError, TypeError, HallucinationLabError)):
         OptimizerMetadata(
-            optimizer_id="m4_v7.bad_bool_sv",
+            optimizer_id="metadata_tests.bad_bool_sv",
             optimizer_version="1.0.0",
             state_version=True,  # type: ignore[arg-type]
             params={},
@@ -1121,7 +1121,7 @@ print(json.dumps(receipt_to_dict(chk)))
         )
     with pytest.raises((ValueError, TypeError, HallucinationLabError)):
         OptimizerMetadata(
-            optimizer_id="m4_v7.bad_blank_rc",
+            optimizer_id="metadata_tests.bad_blank_rc",
             optimizer_version="1.0.0",
             state_version=1,
             params={},
@@ -1132,18 +1132,18 @@ print(json.dumps(receipt_to_dict(chk)))
     cfg_flag_int = make_compact_single_state_config(
         total_steps=1,
         precision_preset="fp32_verification",
-        loss_id="m4_v7.typed_flag_loss",
+        loss_id="metadata_tests.typed_flag_loss",
         loss_version="1.0.0",
         loss_params={"flag": 1},
-        loss_scope="m4_v7.typed_flag_v1",
+        loss_scope="metadata_tests.typed_flag_v1",
     )
     cfg_flag_bool = make_compact_single_state_config(
         total_steps=1,
         precision_preset="fp32_verification",
-        loss_id="m4_v7.typed_flag_loss",
+        loss_id="metadata_tests.typed_flag_loss",
         loss_version="1.0.0",
         loss_params={"flag": True},
-        loss_scope="m4_v7.typed_flag_v1",
+        loss_scope="metadata_tests.typed_flag_v1",
     )
     chk_int = api.check(
         Request(operation="check", inputs={"target_operation": "run"}, config=cfg_flag_int),

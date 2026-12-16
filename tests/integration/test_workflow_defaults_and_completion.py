@@ -1064,10 +1064,10 @@ def test_extension_locatability_and_cross_process_resume(tmp_path: Path) -> None
         eval_rng_policy="per_step",
         loss_id="v8.ns_loss",
         loss_scope="v8.ns_v1",
-        optimizer_id="m4_fixture.obs_momentum",
+        optimizer_id="fixture.obs_momentum",
         optimizer_params={"learning_rate": 0.8, "beta": 0.2},
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_fixture.obs_momentum:v1",
+        optimizer_restore_compatibility="fixture.obs_momentum:v1",
         root_seed=37,
     )
     parent_a, rec_pa = _spawn_barrier_run(

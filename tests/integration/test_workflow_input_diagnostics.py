@@ -226,11 +226,11 @@ else:
 
 cfg = make_compact_single_state_config(
     total_steps=2,
-    eval_loss={"id": "m4_fixture.pure_hard_max_loss", "version": "1.0.0"},
-    optimizer_id="m4_fixture.obs_momentum",
+    eval_loss={"id": "fixture.pure_hard_max_loss", "version": "1.0.0"},
+    optimizer_id="fixture.obs_momentum",
     optimizer_version="1.0.0",
     optimizer_state_version=1,
-    optimizer_restore_compatibility="m4_fixture.obs_momentum:v1",
+    optimizer_restore_compatibility="fixture.obs_momentum:v1",
 )
 cfg["loss"].pop("params", None)
 cfg["eval"]["loss"].pop("params", None)
@@ -318,13 +318,13 @@ def test_arbitrary_key_provenance_collision_free_api_and_cli(tmp_path: Path) -> 
             "space key": 5,
         },
         eval_loss={
-            "id": "m4_fixture.pure_hard_max_loss",
+            "id": "fixture.pure_hard_max_loss",
             "version": "1.0.0",
             "direction": "maximize",
-            "comparability_scope": "m4_fixture.pure_hard_max_v1",
+            "comparability_scope": "fixture.pure_hard_max_v1",
             "params": {"g.p": 2, "g": {"p": 1}},
         },
-        optimizer_id="m4_fixture.custom_opt",
+        optimizer_id="fixture.custom_opt",
         optimizer_version="1.0.0",
         optimizer_params={"k.v": 5, "k": {"v": 6}},
     )
@@ -661,10 +661,10 @@ def test_same_stage_ordering_usage_envelope_and_extensions_resolve(tmp_path: Pat
         total_steps=2,
         weights_path=str(dummy_weights),
         eval_loss={
-            "id": "m4_fixture.pure_hard_max_loss",
+            "id": "fixture.pure_hard_max_loss",
             "version": "1.0.0",
             "direction": "maximize",
-            "comparability_scope": "m4_fixture.pure_hard_max_v1",
+            "comparability_scope": "fixture.pure_hard_max_v1",
         },
     )
     # API: explicit dual-loss missing both impls -> eval.loss beats loss
@@ -685,7 +685,7 @@ def test_same_stage_ordering_usage_envelope_and_extensions_resolve(tmp_path: Pat
 
     # Explicit dual-loss + missing custom optimizer -> still eval.loss
     cfg_tri = copy.deepcopy(cfg_dual)
-    cfg_tri["optimizer"] = {"id": "m4_fixture.custom_opt", "version": "1.0.0", "state_version": 1, "params": {}}
+    cfg_tri["optimizer"] = {"id": "fixture.custom_opt", "version": "1.0.0", "state_version": 1, "params": {}}
     with pytest.raises(HallucinationLabError) as ei_tri:
         api.check(Request(operation="check", inputs={"target_operation": "run"}, config=cfg_tri), adapter=adapter)
     assert ei_tri.value.diagnostic.code == ErrorCode.CONTRACT

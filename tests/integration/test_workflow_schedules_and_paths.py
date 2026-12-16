@@ -477,11 +477,11 @@ def test_persisted_schedule_and_rng_strict_types_on_snapshot(tmp_path: Path) -> 
         eval_rng_policy="per_step",
         root_seed=1,
         eval_seed=1,
-        optimizer_id="m4_fixture.obs_momentum",
+        optimizer_id="fixture.obs_momentum",
         optimizer_version="1.0.0",
         optimizer_params={"learning_rate": 0.8, "beta": 0.2},
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_fixture.obs_momentum:v1",
+        optimizer_restore_compatibility="fixture.obs_momentum:v1",
     )
     cfg_path = write_toml_config(tmp_path / "g2.toml", cfg)
     base_run = tmp_path / "g2_base_run"

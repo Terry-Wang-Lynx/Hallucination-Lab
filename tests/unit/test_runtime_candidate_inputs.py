@@ -492,18 +492,18 @@ def test_locator_probe_positives_batch_env_no_cache_and_reexports(
     cfg_batch = make_compact_single_state_config(
         total_steps=2,
         root_seed=17,
-        loss_id="m4_fixture.pure_hard_loss",
+        loss_id="fixture.pure_hard_loss",
         eval_loss={
-            "id": "m4_fixture.pure_hard_loss",
+            "id": "fixture.pure_hard_loss",
             "version": "1.0.0",
             "direction": "minimize",
-            "comparability_scope": "m4_fixture.pure_hard_v1",
+            "comparability_scope": "fixture.pure_hard_v1",
             "params": {},
         },
-        optimizer_id="m4_fixture.obs_momentum",
+        optimizer_id="fixture.obs_momentum",
         optimizer_version="1.0.0",
         optimizer_state_version=1,
-        optimizer_restore_compatibility="m4_fixture.obs_momentum:v1",
+        optimizer_restore_compatibility="fixture.obs_momentum:v1",
     )
     calls: list[dict[str, Any]] = []
     real_run = api.subprocess.run
@@ -1145,10 +1145,10 @@ def test_nested_pep420_namespace_first_reference_in_fresh_subprocesses(tmp_path:
         "    total_steps=2,\n"
         "    loss_id='v9.fresh_ns_reexport',\n"
         "    loss_scope='v9.fresh_ns_v1',\n"
-        "    optimizer_id='m4_fixture.obs_momentum',\n"
+        "    optimizer_id='fixture.obs_momentum',\n"
         "    optimizer_params={'learning_rate': 0.8, 'beta': 0.2},\n"
         "    optimizer_state_version=1,\n"
-        "    optimizer_restore_compatibility='m4_fixture.obs_momentum:v1',\n"
+        "    optimizer_restore_compatibility='fixture.obs_momentum:v1',\n"
         "    root_seed=31,\n"
         ")\n"
         "rec = api.check(\n"

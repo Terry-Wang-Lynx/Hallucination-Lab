@@ -54,14 +54,14 @@ def _require_real_af3_gpu() -> Path:
             "to test the real AF3 workflow."
         )
     if os.environ.get("JAX_PLATFORMS", "").strip().lower() == "cpu":
-        pytest.skip("M4 real AF3 GPU proof skipped when JAX_PLATFORMS=cpu.")
+        pytest.skip("Real AF3 GPU workflow test skipped when JAX_PLATFORMS=cpu.")
     weights = os.environ.get("HALLUCINATION_LAB_AF3_WEIGHTS", "").strip()
     if not weights or not Path(weights).is_file():
         pytest.skip("Set HALLUCINATION_LAB_AF3_WEIGHTS to a readable official af3.bin file.")
     import jax
 
     if jax.default_backend() == "cpu":
-        pytest.skip("M4 real AF3 GPU proof requires a GPU JAX backend.")
+        pytest.skip("Real AF3 GPU workflow test requires a GPU JAX backend.")
     return Path(weights)
 
 
@@ -71,7 +71,7 @@ def _zero_diffusion_call_guard() -> Iterator[None]:
     from alphafold3.model.network import confidence_head, diffusion_head
 
     def _forbidden(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("PR1 violation: DiffusionHead or ConfidenceHead was called!")
+        raise AssertionError("Unexpected head call: DiffusionHead or ConfidenceHead was called!")
 
     orig_diff_call = diffusion_head.DiffusionHead.__call__
     orig_diff_sample = getattr(diffusion_head, "sample", None)
@@ -190,11 +190,11 @@ def _make_ubiquitin_real_af3_config(*, weights_path: Path, total_steps: int = 4)
             "phases": phases,
         },
         "loss": {
-            "id": "m4_fixture.pure_hard_loss",
+            "id": "fixture.pure_hard_loss",
             "version": "1.0.0",
             "params": {"target_contact": 0.35, "seq_weight": 0.25},
             "direction": "minimize",
-            "comparability_scope": "m4_fixture.pure_hard_v1",
+            "comparability_scope": "fixture.pure_hard_v1",
         },
         "optimizer": {
             "id": "hallucination_lab.adam",

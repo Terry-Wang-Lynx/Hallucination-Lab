@@ -31,9 +31,9 @@ def precision_policy_from_preset(preset: str) -> PrecisionPolicy:
 class ContractCpuAdapter:
     """Smooth deterministic CPU adapter conforming to ``AF3AdapterProtocol`` (NOT AF3)."""
 
-    adapter_digest: str = "m4_contract_cpu_adapter_v1"
-    model_digest: str = "m4_contract_cpu_adapter_v1"
-    weights_digest: str = "m4_contract_cpu_weights_v1"
+    adapter_digest: str = "mock_cpu_adapter_v1"
+    model_digest: str = "mock_cpu_adapter_v1"
+    weights_digest: str = "mock_cpu_weights_v1"
 
     def __init__(
         self,
