@@ -104,7 +104,7 @@ mkdir -p .tmp/test-tmp .tmp/test-cache .tmp/pytest
 
 ## Packaging and install check
 
-Verify the sdist, wheel, and isolated install. This check matches `.github/workflows/tests.yml`.
+Build the source distribution and wheel, then check that the wheel installs in a clean environment. CI also checks the archive contents, license files and CLI help.
 
 ```bash
 uv build --sdist --wheel --out-dir .tmp/dist
