@@ -25,7 +25,7 @@ hallucination-lab --version
 hallucination-lab --help
 ```
 
-[快速入门](docs/getting-started.md#run-your-first-job)演示了一次完整运行。没有 GPU 或模型权重时，也可以用[离线 Python 示例](examples/in_memory_reference.py)中的模拟后端试用接口。
+完整运行见[快速入门](docs/getting-started.md#run-your-first-job)，无需 AlphaFold 3、GPU 或权重的检查见[极简 CPU 示例](docs/getting-started.md#minimal-cpu-example)。[离线 Python 示例](examples/in_memory_reference.py)的模拟后端无需 GPU 或权重，但仍需安装 AlphaFold 3。
 
 ## 示例
 

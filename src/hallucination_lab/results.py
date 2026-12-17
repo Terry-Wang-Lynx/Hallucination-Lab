@@ -15,7 +15,6 @@ from typing import Any, Collection, Mapping, Sequence
 from hallucination_lab.contracts import (
     CandidateEval,
     Diagnostic,
-    DiscreteCandidate,
     ErrorCode,
     EvalProtocol,
     HallucinationLabError,

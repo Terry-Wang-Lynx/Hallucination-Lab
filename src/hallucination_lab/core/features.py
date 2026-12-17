@@ -31,7 +31,6 @@ import hashlib
 import threading
 from typing import Any
 
-from alphafold3.constants import mmcif_names
 from alphafold3.model import features as af3_features
 from alphafold3.model.atom_layout import atom_layout as af3_atom_layout
 from alphafold3.structure import chemical_components as af3_struc_ccd

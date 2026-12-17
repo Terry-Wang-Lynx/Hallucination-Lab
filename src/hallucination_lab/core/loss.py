@@ -13,7 +13,6 @@ import math
 from typing import Any, Callable, Mapping
 
 from hallucination_lab.contracts import (
-    DesignVars,
     Diagnostic,
     DiffDeclaration,
     ErrorCode,
@@ -32,11 +31,9 @@ from hallucination_lab.contracts import (
     CUDA_IMPLEMENTATIONS,
     ComputeBackend,
     CudaGradPrecision,
-    DEFAULT_CUDA_GRAD_PRECISION,
     ExecutionMode,
     Implementation,
     VALID_COMPUTE_BACKENDS,
-    VALID_CUDA_GRAD_PRECISIONS,
     VALID_EXECUTION_MODES,
     VALID_IMPLEMENTATIONS,
     VALID_MSA_SAMPLING_MODES,

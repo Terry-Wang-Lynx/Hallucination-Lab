@@ -30,7 +30,6 @@ from hallucination_lab.contracts import (
     ACCELERATED_COMPUTE_BACKENDS,
     AF3AdapterProtocol,
     CUDA_IMPLEMENTATIONS,
-    default_cuda_grad_precision_for_implementation,
     BackwardProtocol,
     CandidateEval,
     DesignSpace,
@@ -1056,7 +1055,8 @@ def evaluate_hard_candidate(
             return materialized
 
     param_dtype = dtype_from_name(eval_protocol.precision_policy.param_dtype)
-    loss_dtype = dtype_from_name(eval_protocol.precision_policy.loss_dtype)
+    # Validate loss_dtype up front (including float64/x64 preconditions).
+    dtype_from_name(eval_protocol.precision_policy.loss_dtype)
     pure_hard_rep_params = eval_protocol.pure_hard_rep_params()
     pure_hard_rep = build_pure_hard_representation(
         active_decision,

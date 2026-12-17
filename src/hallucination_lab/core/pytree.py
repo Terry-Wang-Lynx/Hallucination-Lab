@@ -17,7 +17,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from hallucination_lab.contracts import (
-    AF3AtomFeatures,
     AF3BondArrays,
     AF3TemplateArrays,
     AtomicFeatureMode,

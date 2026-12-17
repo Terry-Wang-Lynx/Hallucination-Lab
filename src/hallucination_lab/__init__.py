@@ -3,17 +3,30 @@
 from __future__ import annotations
 
 import importlib
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _distribution_version
 from typing import Any
 
-try:
-    __version__: str = _distribution_version("hallucination-lab")
-except PackageNotFoundError:
-    __version__ = "0.2.0.dev0"
 
-del PackageNotFoundError
-del _distribution_version
+def _resolve_version() -> str:
+    """Resolve package version from source-tree pyproject.toml or installed metadata."""
+    from importlib import metadata
+    from pathlib import Path
+    import tomllib
+
+    pkg_dir = Path(__file__).resolve().parent
+    pyproject = pkg_dir.parent.parent / "pyproject.toml"
+    if pkg_dir.parent.name == "src" and pyproject.is_file():
+        try:
+            project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project")
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            project = None
+        if isinstance(project, dict) and project.get("name") == "hallucination-lab":
+            ver = project.get("version")
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+    return metadata.version("hallucination-lab")
+
+
+__version__: str = _resolve_version()
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     # Operations (api)

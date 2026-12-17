@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _distribution_version
 import json
 from pathlib import Path
 import re
@@ -18,6 +16,7 @@ import sys
 from typing import Any, Callable, Mapping, Sequence, TextIO
 import uuid
 
+import hallucination_lab
 from hallucination_lab import api
 from hallucination_lab.contracts import (
     AF3AdapterProtocol,
@@ -217,13 +216,6 @@ _SUBCOMMAND_SPECS: dict[str, _SubcommandSpec] = {
         required_flags=frozenset({"--output"}),
     ),
 }
-
-
-def _package_version() -> str:
-    try:
-        return _distribution_version("hallucination-lab")
-    except PackageNotFoundError:
-        return "0.2.0.dev0"
 
 
 def _extract_allowlisted_flag(segment: str) -> str | None:
@@ -804,14 +796,15 @@ def _parse_argv_to_request(
                 parsed_bindings[b_key] = b_map
 
     # 5. Merge shared API request usage rules (reusing shared validation logic)
-    candidate_inputs: dict[str, Any] = {
+    inputs: dict[str, Any] = {
         _FLAG_TO_INPUT_KEY[flag]: val for flag, val in parsed_single.items()
     }
-    for b_key, b_map in parsed_bindings.items():
-        candidate_inputs[b_key] = b_map
+    inputs.update(parsed_bindings)
     if var_seqs_dict:
-        candidate_inputs["candidate"] = {"var_seqs": var_seqs_dict}
-    elif "--var-seq" in seen_multi:
+        inputs["candidate"] = {"var_seqs": var_seqs_dict}
+
+    candidate_inputs = dict(inputs)
+    if not var_seqs_dict and "--var-seq" in seen_multi:
         candidate_inputs["candidate"] = {"var_seqs": {}}
     candidate_overrides: Mapping[str, Any] = (
         overrides if overrides else ({"_cli_set_present": True} if "--set" in seen_multi else {})
@@ -841,14 +834,6 @@ def _parse_argv_to_request(
         usage_errs.sort(key=lambda item: (item[0], item[1].field or "", item[1].message))
         raise HallucinationLabError(usage_errs[0][1])
 
-    inputs: dict[str, Any] = {}
-    for flag, val in parsed_single.items():
-        inputs[_FLAG_TO_INPUT_KEY[flag]] = val
-    if var_seqs_dict:
-        inputs["candidate"] = {"var_seqs": var_seqs_dict}
-    for b_key, b_map in parsed_bindings.items():
-        inputs[b_key] = b_map
-
     return Request(
         operation=cmd,
         version=SCHEMA_VERSION,
@@ -860,6 +845,19 @@ def _parse_argv_to_request(
 def _write_json_line(stream: TextIO, obj: Mapping[str, Any]) -> None:
     stream.write(json.dumps(obj, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n")
     stream.flush()
+
+
+def _failed_receipt(operation: Any, diagnostic: Diagnostic, *, run_id: str | None = None) -> Receipt:
+    return Receipt(
+        version=SCHEMA_VERSION,
+        operation=operation,
+        request_id=f"req_{uuid.uuid4().hex[:16]}",
+        run_id=run_id,
+        request_status=RequestStatus.FAILED,
+        run_status=None,
+        payload=None,
+        error=diagnostic,
+    )
 
 
 def main(
@@ -891,7 +889,7 @@ def main(
         err_stream.flush()
         return 0
     if raw_argv in (["-V"], ["--version"]):
-        err_stream.write(f"hallucination-lab {_package_version()}\n")
+        err_stream.write(f"hallucination-lab {hallucination_lab.__version__}\n")
         err_stream.flush()
         return 0
 
@@ -913,33 +911,15 @@ def main(
             impact="Invalid CLI invocation rejected before execution.",
             message=exc.message,
         )
-        err_receipt = Receipt(
-            version=SCHEMA_VERSION,
-            operation=op_hint,
-            request_id=f"req_{uuid.uuid4().hex[:16]}",
-            run_id=None,
-            request_status=RequestStatus.FAILED,
-            run_status=None,
-            payload=None,
-            error=diag,
-        )
-        _write_json_line(err_stream, receipt_to_dict(err_receipt))
+        _write_json_line(err_stream, receipt_to_dict(_failed_receipt(op_hint, diag)))
         return ERROR_EXIT_CODES[ErrorCode.USAGE]
     except HallucinationLabError as exc:
         diag = exc.diagnostic
-        if exc.receipt is not None:
-            err_receipt = exc.receipt
-        else:
-            err_receipt = Receipt(
-                version=SCHEMA_VERSION,
-                operation=op_hint,
-                request_id=f"req_{uuid.uuid4().hex[:16]}",
-                run_id=diag.related_ids.get("run_id"),
-                request_status=RequestStatus.FAILED,
-                run_status=None,
-                payload=None,
-                error=diag,
-            )
+        err_receipt = (
+            exc.receipt
+            if exc.receipt is not None
+            else _failed_receipt(op_hint, diag, run_id=diag.related_ids.get("run_id"))
+        )
         _write_json_line(err_stream, receipt_to_dict(err_receipt))
         return ERROR_EXIT_CODES[diag.code]
     except Exception as exc:
@@ -950,17 +930,7 @@ def main(
             impact="Unexpected internal error during CLI execution.",
             message=f"Unexpected internal failure: {type(exc).__name__}.",
         )
-        err_receipt = Receipt(
-            version=SCHEMA_VERSION,
-            operation=op_hint,
-            request_id=f"req_{uuid.uuid4().hex[:16]}",
-            run_id=None,
-            request_status=RequestStatus.FAILED,
-            run_status=None,
-            payload=None,
-            error=diag,
-        )
-        _write_json_line(err_stream, receipt_to_dict(err_receipt))
+        _write_json_line(err_stream, receipt_to_dict(_failed_receipt(op_hint, diag)))
         return ERROR_EXIT_CODES[ErrorCode.INTERNAL]
 
 
