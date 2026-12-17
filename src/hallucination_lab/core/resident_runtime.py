@@ -64,8 +64,8 @@ def is_oom_exception(exc: BaseException | None) -> bool:
                 "oom",
                 "resource_exhausted",
                 "cudaerroroutofmemory",
-                "sbp_grad_err_oom",
-                "sbp_trunk_err_oom",
+                "hl_grad_err_oom",
+                "hl_trunk_err_oom",
             )
         ):
             return True
@@ -170,7 +170,7 @@ class ResidentRuntime:
         """Acquire or construct a compatible lightweight AF3Adapter view sharing resident resources.
 
         Accepts any resolved-config object exposing ``.effective``, ``.precision_policy``,
-        and ``.sources`` (duck-typed so ``core/`` never imports ``config.py``).
+        and ``.sources`` (duck-typed so ``core/`` never imports ``config/``).
         """
         if self._closed:
             raise RuntimeError("ResidentRuntime is closed.")

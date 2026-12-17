@@ -197,7 +197,7 @@ Setting `retry_failed = true` with `max_retries = 0` allows one retry.
 
 ### CUDA scratch release
 
-After large tasks (`token_bucket >= large_token_threshold`, default `384`) or when switching backends, `libsbp_af3_grad_r10.so` unmaps VMM scratch pages and trims the CUDA memory pool.
+After large tasks (`token_bucket >= large_token_threshold`, default `384`) or when switching backends, `libhl_af3_grad_r10.so` unmaps VMM scratch pages and trims the CUDA memory pool.
 
 ### Mixed JAX + CUDA queues
 

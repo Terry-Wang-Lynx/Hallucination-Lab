@@ -320,13 +320,13 @@ def load_af3_distogram_params(
             )
         if bundle is not None:
             weights_digest = sha256_canonical_json({
-                "backend": "sbp_cuda_r10",
+                "backend": "hl_cuda_r10",
                 "checkpoint_sha256": bundle.checkpoint_sha256,
                 "manifest_sha256": bundle.manifest_sha256,
             })
             model_digest = sha256_canonical_json({
                 "af3_reference_commit": AF3_REFERENCE_COMMIT,
-                "backend": "sbp_cuda_r10",
+                "backend": "hl_cuda_r10",
                 "checkpoint_sha256": bundle.checkpoint_sha256,
                 "manifest_sha256": bundle.manifest_sha256,
                 "grad_lib_sha256": bundle.grad_lib_sha256,
@@ -336,7 +336,7 @@ def load_af3_distogram_params(
                 params={},
                 scope_count=EXPECTED_TRUNK_DISTOGRAM_SCOPE_COUNT,
                 tensor_count=0,
-                dtype_histogram={"cuda_sbp_r10_bundle": 1},
+                dtype_histogram={"cuda_hl_r10_bundle": 1},
                 identifier_hex=bundle.checkpoint_sha256[:32],
                 weights_digest=weights_digest,
                 model_digest=model_digest,

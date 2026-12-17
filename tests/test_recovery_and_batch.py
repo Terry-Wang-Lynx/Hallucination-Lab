@@ -11,7 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 import hallucination_lab as hl
-from hallucination_lab import Request, _batch, receipt_to_dict, storage
+from hallucination_lab import Request, receipt_to_dict
+from hallucination_lab.runtime import batch as _batch
+from hallucination_lab.storage import store as storage_store
 from hallucination_lab.contracts import ErrorCode, HallucinationLabError, RunStatus, SCHEMA_VERSION
 from hallucination_lab.storage import JobStore, load_run_state, submit_control_request
 
@@ -423,7 +425,7 @@ def test_post_pointer_replace_fault_preserves_committed_terminal(
         resumable=True,
     )
     store: JobStore = info["store"]
-    orig_fsync_dir = storage._fsync_dir
+    orig_fsync_dir = storage_store._fsync_dir
     fired = False
     try:
         def fail_after_replace(directory: Path) -> None:
@@ -437,7 +439,7 @@ def test_post_pointer_replace_fault_preserves_committed_terminal(
             orig_fsync_dir(directory)
 
         with monkeypatch.context() as mp:
-            mp.setattr(storage, "_fsync_dir", fail_after_replace)
+            mp.setattr(storage_store, "_fsync_dir", fail_after_replace)
             with pytest.raises(HallucinationLabError) as exc:
                 info["publish"](RunStatus.COMPLETED)
             assert exc.value.diagnostic.code == ErrorCode.DESTINATION

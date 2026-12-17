@@ -56,7 +56,7 @@ Values: `balanced_cuda`, `native`, `balanced_jax`, `fast`. Default: `balanced_cu
 Values: `auto`, `speed`, `memory`. Default: `auto`. Selects the VJP mode on accelerated tiers when `run.vjp_mode = "auto"` (metadata only under `native`).
 
 **`--cuda-grad-precision`** / **`model.cuda_grad_precision`**<br>
-Values: `tf32`, `bf16`, `fp32`. Default: `tf32` (`balanced_cuda`), `bf16` (`fast`). Forward and backward precision for the differentiable final CUDA recycle (`libsbp_af3_grad_r10.so`). Rejected on `native` and `balanced_jax`.
+Values: `tf32`, `bf16`, `fp32`. Default: `tf32` (`balanced_cuda`), `bf16` (`fast`). Forward and backward precision for the differentiable final CUDA recycle (`libhl_af3_grad_r10.so`). Rejected on `native` and `balanced_jax`.
 
 ### VJP mode selection
 

@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace sbp_packing {
+namespace hl_packing {
 
 inline constexpr int kHybridSchemaVersion = 1;
 inline constexpr int kRestypeWidth = 31;
@@ -230,4 +230,4 @@ inline HybridSegment loadHybridDir(const std::string& dir) {
   return seg;
 }
 
-}  // namespace sbp_packing
+}  // namespace hl_packing

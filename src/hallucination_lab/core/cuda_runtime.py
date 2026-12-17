@@ -43,7 +43,6 @@ from alphafold3.model.scoring import scoring as af3_scoring
 CUDA_DIR_ENV = "HALLUCINATION_LAB_CUDA_DIR"
 CUDA_WEIGHTS_DIR_ENV = "HALLUCINATION_LAB_CUDA_WEIGHTS_DIR"
 FAST_CUDA_DIR_ENV = "HALLUCINATION_LAB_FAST_CUDA_DIR"
-FAST_CUDA_ALT_DIR_ENV = "SBP_AF3_CUDA_DIR"
 CUDA_DISABLE_ENV = "HALLUCINATION_LAB_DISABLE_CUDA"
 FAST_CUDA_DISABLE_ENV = "HALLUCINATION_LAB_DISABLE_FAST_CUDA"
 
@@ -589,8 +588,6 @@ def resolve_fast_cuda_dir(fast_cuda_dir: str | Path | None = None) -> Path | Non
     if not raw:
         raw = os.environ.get(FAST_CUDA_DIR_ENV, "").strip()
     if not raw:
-        raw = os.environ.get(FAST_CUDA_ALT_DIR_ENV, "").strip()
-    if not raw:
         return None
     cand = Path(raw)
     if not cand.is_dir():
@@ -719,7 +716,7 @@ def trim_cuda_mempool(cuda_dir: Path, device_id: int = 0) -> bool:
 
 
 def _probe_grad_lib_ready(cuda_dir: Path) -> tuple[bool, str | None]:
-    """Check whether GPU + Driver >= 580 can actually run libsbp_af3_grad_r10.so."""
+    """Check whether GPU + Driver >= 580 can actually run libhl_af3_grad_r10.so."""
     key = str(cuda_dir)
     if key in _PROBE_ERROR_CACHE:
         err = _PROBE_ERROR_CACHE[key]
@@ -730,16 +727,16 @@ def _probe_grad_lib_ready(cuda_dir: Path) -> tuple[bool, str | None]:
             _PROBE_ERROR_CACHE[key] = "no_gpu_device"
             return False, "no_gpu_device"
         _preload_cuda13_runtime(cuda_dir)
-        grad_so = cuda_dir / "libsbp_af3_grad_r10.so"
+        grad_so = cuda_dir / "libhl_af3_grad_r10.so"
         lib = C.CDLL(str(grad_so))
-        lib.sbp_grad_abi_version.restype = C.c_uint32
-        lib.sbp_grad_probe_readiness.argtypes = [C.c_void_p, C.POINTER(_CGradReadiness)]
-        lib.sbp_grad_probe_readiness.restype = C.c_int32
-        if int(lib.sbp_grad_abi_version()) != ABI_VERSION:
+        lib.hl_grad_abi_version.restype = C.c_uint32
+        lib.hl_grad_probe_readiness.argtypes = [C.c_void_p, C.POINTER(_CGradReadiness)]
+        lib.hl_grad_probe_readiness.restype = C.c_int32
+        if int(lib.hl_grad_abi_version()) != ABI_VERSION:
             _PROBE_ERROR_CACHE[key] = "abi_mismatch"
             return False, "abi_mismatch"
         r = _CGradReadiness(struct_size=C.sizeof(_CGradReadiness))
-        rc = int(lib.sbp_grad_probe_readiness(None, C.byref(r)))
+        rc = int(lib.hl_grad_probe_readiness(None, C.byref(r)))
         if rc != 0 or int(r.cuda_device_count) <= 0:
             _PROBE_ERROR_CACHE[key] = f"cuda_probe_failed_rc={rc}_devs={int(r.cuda_device_count)}"
             return False, _PROBE_ERROR_CACHE[key]
@@ -805,8 +802,8 @@ def try_resolve_verified_bundle(
             ):
                 return None, "fast_cuda_disabled_by_env"
             return None, "fast_cuda_dir_not_configured"
-        grad_lib = cuda_dir / "libsbp_af3_grad_r10.so"
-        fwd_lib = cuda_dir / "libsbp_af3_trunk_r10.so"
+        grad_lib = cuda_dir / "libhl_af3_grad_r10.so"
+        fwd_lib = cuda_dir / "libhl_af3_trunk_r10.so"
         wdir = resolve_cuda_weights_dir(cuda_dir, cuda_weights_dir=cuda_weights_dir)
         if not (grad_lib.is_file() and fwd_lib.is_file() and wdir.is_dir()):
             return None, "fast_cuda_artifacts_incomplete"
@@ -1239,11 +1236,11 @@ def check_fast_cuda_recycle_msa_compatibility(
 ) -> tuple[bool, str | None]:
     """Check whether CUDA recycle prefix matches AF3Adapter MSA/query semantics.
 
-    For ``recycles == 0``, ``libsbp_af3_grad_r10.so`` accepts explicit ``msa_feat`` and
+    For ``recycles == 0``, ``libhl_af3_grad_r10.so`` accepts explicit ``msa_feat`` and
     ``msa_soft_mask`` built directly from ``select_msa_indices_exact``, so all valid
     ``msa_sampling`` and ``is_query_cell`` configurations are supported.
 
-    For ``recycles > 0``, ``libsbp_af3_trunk_r10.so`` runs ``MsaDrawMode.PREFIX`` using
+    For ``recycles > 0``, ``libhl_af3_trunk_r10.so`` runs ``MsaDrawMode.PREFIX`` using
     ``pseudo_seq`` on active query rows (either all active rows or row 0). Refuse to
     silently alter multi-recycle random MSA resampling or non-matching query tensors.
     """
@@ -1378,64 +1375,64 @@ def build_packed_carrier(
 
 def _bind_grad_lib(path: Path) -> C.CDLL:
     lib = C.CDLL(str(path))
-    lib.sbp_grad_abi_version.restype = C.c_uint32
-    lib.sbp_grad_last_error.restype = C.c_char_p
-    lib.sbp_grad_probe_readiness.argtypes = [C.c_void_p, C.POINTER(_CGradReadiness)]
-    lib.sbp_grad_probe_readiness.restype = C.c_int32
-    lib.sbp_grad_create.argtypes = [C.POINTER(_CGradConfig), C.POINTER(C.c_void_p)]
-    lib.sbp_grad_create.restype = C.c_int32
-    lib.sbp_grad_destroy.argtypes = [C.c_void_p]
-    lib.sbp_grad_set_carrier.argtypes = [C.c_void_p, C.POINTER(_CCarrier), C.POINTER(_CGradCarrierAux)]
-    lib.sbp_grad_set_carrier.restype = C.c_int32
-    lib.sbp_grad_forward_save.argtypes = [
+    lib.hl_grad_abi_version.restype = C.c_uint32
+    lib.hl_grad_last_error.restype = C.c_char_p
+    lib.hl_grad_probe_readiness.argtypes = [C.c_void_p, C.POINTER(_CGradReadiness)]
+    lib.hl_grad_probe_readiness.restype = C.c_int32
+    lib.hl_grad_create.argtypes = [C.POINTER(_CGradConfig), C.POINTER(C.c_void_p)]
+    lib.hl_grad_create.restype = C.c_int32
+    lib.hl_grad_destroy.argtypes = [C.c_void_p]
+    lib.hl_grad_set_carrier.argtypes = [C.c_void_p, C.POINTER(_CCarrier), C.POINTER(_CGradCarrierAux)]
+    lib.hl_grad_set_carrier.restype = C.c_int32
+    lib.hl_grad_forward_save.argtypes = [
         C.c_void_p, C.POINTER(_CGradPrevState), C.POINTER(_CGradSoftInput),
         C.POINTER(_CGradRunOptions), _c_f32_p, C.c_int32, C.POINTER(_CGradStats),
     ]
-    lib.sbp_grad_forward_save.restype = C.c_int32
-    lib.sbp_grad_backward.argtypes = [
+    lib.hl_grad_forward_save.restype = C.c_int32
+    lib.hl_grad_backward.argtypes = [
         C.c_void_p, _c_f32_p, C.c_int32, C.POINTER(_CGradRunOptions),
         C.POINTER(_CGradOutputs), C.POINTER(_CGradStats),
     ]
-    lib.sbp_grad_backward.restype = C.c_int32
-    lib.sbp_grad_vjp.argtypes = [
+    lib.hl_grad_backward.restype = C.c_int32
+    lib.hl_grad_vjp.argtypes = [
         C.c_void_p, C.POINTER(_CGradPrevState), C.POINTER(_CGradSoftInput),
         _c_f32_p, C.c_int32, C.POINTER(_CGradRunOptions),
         C.POINTER(_CGradOutputs), C.POINTER(_CGradStats),
     ]
-    lib.sbp_grad_vjp.restype = C.c_int32
-    lib.sbp_grad_invalidate_atom_cache.argtypes = [C.c_void_p]
-    lib.sbp_grad_invalidate_atom_cache.restype = C.c_int32
-    lib.sbp_grad_release_saved.argtypes = [C.c_void_p]
-    lib.sbp_grad_release_saved.restype = C.c_int32
-    lib.sbp_grad_release_scratch.argtypes = [C.c_void_p]
-    lib.sbp_grad_release_scratch.restype = C.c_int32
+    lib.hl_grad_vjp.restype = C.c_int32
+    lib.hl_grad_invalidate_atom_cache.argtypes = [C.c_void_p]
+    lib.hl_grad_invalidate_atom_cache.restype = C.c_int32
+    lib.hl_grad_release_saved.argtypes = [C.c_void_p]
+    lib.hl_grad_release_saved.restype = C.c_int32
+    lib.hl_grad_release_scratch.argtypes = [C.c_void_p]
+    lib.hl_grad_release_scratch.restype = C.c_int32
     return lib
 
 
 def _bind_fwd_lib(path: Path) -> C.CDLL:
     lib = C.CDLL(str(path))
-    lib.sbp_trunk_abi_version.restype = C.c_uint32
-    lib.sbp_trunk_last_error.restype = C.c_char_p
-    lib.sbp_trunk_create.argtypes = [C.POINTER(_CFwdConfig), C.POINTER(C.c_void_p)]
-    lib.sbp_trunk_create.restype = C.c_int32
-    lib.sbp_trunk_destroy.argtypes = [C.c_void_p]
-    lib.sbp_trunk_model_info.argtypes = [C.c_void_p, C.POINTER(_CFwdModelInfo)]
-    lib.sbp_trunk_model_info.restype = C.c_int32
-    lib.sbp_trunk_set_carrier.argtypes = [C.c_void_p, C.POINTER(_CCarrier)]
-    lib.sbp_trunk_set_carrier.restype = C.c_int32
-    lib.sbp_trunk_run.argtypes = [
+    lib.hl_trunk_abi_version.restype = C.c_uint32
+    lib.hl_trunk_last_error.restype = C.c_char_p
+    lib.hl_trunk_create.argtypes = [C.POINTER(_CFwdConfig), C.POINTER(C.c_void_p)]
+    lib.hl_trunk_create.restype = C.c_int32
+    lib.hl_trunk_destroy.argtypes = [C.c_void_p]
+    lib.hl_trunk_model_info.argtypes = [C.c_void_p, C.POINTER(_CFwdModelInfo)]
+    lib.hl_trunk_model_info.restype = C.c_int32
+    lib.hl_trunk_set_carrier.argtypes = [C.c_void_p, C.POINTER(_CCarrier)]
+    lib.hl_trunk_set_carrier.restype = C.c_int32
+    lib.hl_trunk_run.argtypes = [
         C.c_void_p, C.POINTER(_CFwdSoftSeq), C.POINTER(_CFwdRunOptions),
         C.POINTER(_CFwdOutputs), C.POINTER(_CFwdStats),
     ]
-    lib.sbp_trunk_run.restype = C.c_int32
-    lib.sbp_trunk_last_device_view.argtypes = [C.c_void_p, C.POINTER(_CFwdDeviceView)]
-    lib.sbp_trunk_last_device_view.restype = C.c_int32
-    lib.sbp_trunk_invalidate_atom_cache.argtypes = [C.c_void_p]
-    lib.sbp_trunk_invalidate_atom_cache.restype = C.c_int32
-    lib.sbp_trunk_invalidate_graph.argtypes = [C.c_void_p]
-    lib.sbp_trunk_invalidate_graph.restype = C.c_int32
-    lib.sbp_trunk_release_scratch.argtypes = [C.c_void_p]
-    lib.sbp_trunk_release_scratch.restype = C.c_int32
+    lib.hl_trunk_run.restype = C.c_int32
+    lib.hl_trunk_last_device_view.argtypes = [C.c_void_p, C.POINTER(_CFwdDeviceView)]
+    lib.hl_trunk_last_device_view.restype = C.c_int32
+    lib.hl_trunk_invalidate_atom_cache.argtypes = [C.c_void_p]
+    lib.hl_trunk_invalidate_atom_cache.restype = C.c_int32
+    lib.hl_trunk_invalidate_graph.argtypes = [C.c_void_p]
+    lib.hl_trunk_invalidate_graph.restype = C.c_int32
+    lib.hl_trunk_release_scratch.argtypes = [C.c_void_p]
+    lib.hl_trunk_release_scratch.restype = C.c_int32
     return lib
 
 
@@ -1509,7 +1506,7 @@ class CudaRuntime:
             use_growable_arena=1,
             allow_non_af3_family=0,
         )
-        self._check_grad(self._grad_lib.sbp_grad_create(C.byref(gcfg), C.byref(self._grad_handle)), "sbp_grad_create")
+        self._check_grad(self._grad_lib.hl_grad_create(C.byref(gcfg), C.byref(self._grad_handle)), "hl_grad_create")
         r = self._grad_readiness()
         if not r.weights_frozen or r.nonzero_weight_grad_ptrs != 0:
             self.close()
@@ -1528,19 +1525,19 @@ class CudaRuntime:
 
     def _check_grad(self, rc: int, name: str) -> None:
         if rc != 0:
-            msg = self._grad_lib.sbp_grad_last_error()
+            msg = self._grad_lib.hl_grad_last_error()
             raise RuntimeError(f"{name} failed ({rc}): {msg.decode() if msg else 'unknown'}")
 
     def _check_fwd(self, rc: int, name: str) -> None:
         if rc != 0:
-            msg = self._fwd_lib.sbp_trunk_last_error() if self._fwd_lib is not None else None
+            msg = self._fwd_lib.hl_trunk_last_error() if self._fwd_lib is not None else None
             raise RuntimeError(f"{name} failed ({rc}): {msg.decode() if msg else 'unknown'}")
 
     def _grad_readiness(self) -> _CGradReadiness:
         r = _CGradReadiness(struct_size=C.sizeof(_CGradReadiness))
         self._check_grad(
-            self._grad_lib.sbp_grad_probe_readiness(self._grad_handle, C.byref(r)),
-            "sbp_grad_probe_readiness",
+            self._grad_lib.hl_grad_probe_readiness(self._grad_handle, C.byref(r)),
+            "hl_grad_probe_readiness",
         )
         return r
 
@@ -1562,8 +1559,8 @@ class CudaRuntime:
             memory_budget_gb=0.0,
         )
         self._check_fwd(
-            self._fwd_lib.sbp_trunk_create(C.byref(fcfg), C.byref(self._fwd_handle)),
-            "sbp_trunk_create",
+            self._fwd_lib.hl_trunk_create(C.byref(fcfg), C.byref(self._fwd_handle)),
+            "hl_trunk_create",
         )
 
     def _bind_grad_carrier(self, carrier: PackedCarrier) -> None:
@@ -1572,8 +1569,8 @@ class CudaRuntime:
         c_obj, keep = carrier.to_c_carrier(validate_gather_bounds=True)
         aux = _CGradCarrierAux(struct_size=C.sizeof(_CGradCarrierAux), memory_space=int(MemorySpace.HOST))
         self._check_grad(
-            self._grad_lib.sbp_grad_set_carrier(self._grad_handle, C.byref(c_obj), C.byref(aux)),
-            "sbp_grad_set_carrier",
+            self._grad_lib.hl_grad_set_carrier(self._grad_handle, C.byref(c_obj), C.byref(aux)),
+            "hl_grad_set_carrier",
         )
         _ = keep
         self._bound_grad_carrier = carrier
@@ -1585,8 +1582,8 @@ class CudaRuntime:
         c_obj, keep = carrier.to_c_carrier(validate_gather_bounds=True)
         assert self._fwd_lib is not None
         self._check_fwd(
-            self._fwd_lib.sbp_trunk_set_carrier(self._fwd_handle, C.byref(c_obj)),
-            "sbp_trunk_set_carrier",
+            self._fwd_lib.hl_trunk_set_carrier(self._fwd_handle, C.byref(c_obj)),
+            "hl_trunk_set_carrier",
         )
         _ = keep
         self._bound_fwd_carrier = carrier
@@ -1625,7 +1622,7 @@ class CudaRuntime:
         assert self._fwd_lib is not None
         N = carrier.tokens
         dmask_u8 = np.ascontiguousarray(hyb.design_mask != 0, dtype=np.uint8)
-        # sbp_trunk_run forbids non-NULL profile_seq under QUERY_ONLY (which forces
+        # hl_trunk_run forbids non-NULL profile_seq under QUERY_ONLY (which forces
         # target_feat.profile[designed] = pseudo_seq), while REPLACE injects pseudo_seq
         # into MSA row 0 only. Never silently drop a distinct design profile under QUERY_ONLY.
         profile_matches_aatype = (hyb.design_tokens.size == 0) or bool(
@@ -1674,17 +1671,17 @@ class CudaRuntime:
         )
         st = _CFwdStats()
         self._check_fwd(
-            self._fwd_lib.sbp_trunk_run(
+            self._fwd_lib.hl_trunk_run(
                 self._fwd_handle, C.byref(soft_seq), C.byref(opts), C.byref(outs), C.byref(st)
             ),
-            "sbp_trunk_run",
+            "hl_trunk_run",
         )
         if int(st.passes_run) != int(recycles):
             raise RuntimeError(f"Expected {recycles} CUDA prefix passes, got {st.passes_run}")
         dv = _CFwdDeviceView()
         self._check_fwd(
-            self._fwd_lib.sbp_trunk_last_device_view(self._fwd_handle, C.byref(dv)),
-            "sbp_trunk_last_device_view",
+            self._fwd_lib.hl_trunk_last_device_view(self._fwd_handle, C.byref(dv)),
+            "hl_trunk_last_device_view",
         )
         return dv, host_pair, host_single
 
@@ -1931,7 +1928,7 @@ class CudaRuntime:
             logits = np.empty((N, N, 64), dtype=np.float32)
             st = _CGradStats()
             self._check_grad(
-                self._grad_lib.sbp_grad_forward_save(
+                self._grad_lib.hl_grad_forward_save(
                     self._grad_handle,
                     C.byref(prev_c),
                     C.byref(soft),
@@ -1940,7 +1937,7 @@ class CudaRuntime:
                     int(MemorySpace.HOST),
                     C.byref(st),
                 ),
-                "sbp_grad_forward_save",
+                "hl_grad_forward_save",
             )
             _ = keep_prev
             gen = int(self._grad_readiness().saved_generation)
@@ -1991,7 +1988,7 @@ class CudaRuntime:
             r = self._grad_readiness()
             if r.saved_forward_valid and int(r.saved_generation) == int(saved_generation):
                 self._check_grad(
-                    self._grad_lib.sbp_grad_backward(
+                    self._grad_lib.hl_grad_backward(
                         self._grad_handle,
                         _f32_p(dl),
                         int(MemorySpace.HOST),
@@ -1999,10 +1996,10 @@ class CudaRuntime:
                         C.byref(out),
                         C.byref(st),
                     ),
-                    "sbp_grad_backward",
+                    "hl_grad_backward",
                 )
             else:
-                # Joint-mode / multi-state fallback: re-bind carrier & run atomic sbp_grad_vjp!
+                # Joint-mode / multi-state fallback: re-bind carrier & run atomic hl_grad_vjp!
                 self._bind_grad_carrier(carrier)
                 prev_c = _CGradPrevState(
                     struct_size=C.sizeof(_CGradPrevState),
@@ -2024,7 +2021,7 @@ class CudaRuntime:
                     )
                 soft = self._build_soft_struct(hyb)
                 self._check_grad(
-                    self._grad_lib.sbp_grad_vjp(
+                    self._grad_lib.hl_grad_vjp(
                         self._grad_handle,
                         C.byref(prev_c),
                         C.byref(soft),
@@ -2034,7 +2031,7 @@ class CudaRuntime:
                         C.byref(out),
                         C.byref(st),
                     ),
-                    "sbp_grad_vjp",
+                    "hl_grad_vjp",
                 )
                 _ = keep_p
 
@@ -2127,8 +2124,8 @@ class CudaRuntime:
                 return
             if self._grad_handle.value:
                 self._check_grad(
-                    self._grad_lib.sbp_grad_release_saved(self._grad_handle),
-                    "sbp_grad_release_saved",
+                    self._grad_lib.hl_grad_release_saved(self._grad_handle),
+                    "hl_grad_release_saved",
                 )
 
     def release_fwd_engine(self, *, trim_mempool: bool = True) -> bool:
@@ -2140,7 +2137,7 @@ class CudaRuntime:
             self._prefix_cache.clear()
             self._bound_fwd_carrier = None
             if self._fwd_lib is not None and self._fwd_handle.value:
-                self._fwd_lib.sbp_trunk_destroy(self._fwd_handle)
+                self._fwd_lib.hl_trunk_destroy(self._fwd_handle)
                 self._fwd_handle = C.c_void_p()
                 released = True
             if released and trim_mempool:
@@ -2162,29 +2159,29 @@ class CudaRuntime:
             self._prefix_cache.clear()
             if self._grad_handle.value:
                 self._check_grad(
-                    self._grad_lib.sbp_grad_release_scratch(self._grad_handle),
-                    "sbp_grad_release_scratch",
+                    self._grad_lib.hl_grad_release_scratch(self._grad_handle),
+                    "hl_grad_release_scratch",
                 )
                 if invalidate_atom_cache:
                     self._check_grad(
-                        self._grad_lib.sbp_grad_invalidate_atom_cache(self._grad_handle),
-                        "sbp_grad_invalidate_atom_cache",
+                        self._grad_lib.hl_grad_invalidate_atom_cache(self._grad_handle),
+                        "hl_grad_invalidate_atom_cache",
                     )
             self._bound_grad_carrier = None
             if release_fwd:
                 if self._fwd_lib is not None and self._fwd_handle.value:
-                    self._fwd_lib.sbp_trunk_destroy(self._fwd_handle)
+                    self._fwd_lib.hl_trunk_destroy(self._fwd_handle)
                     self._fwd_handle = C.c_void_p()
                 self._bound_fwd_carrier = None
             elif self._fwd_lib is not None and self._fwd_handle.value:
                 self._check_fwd(
-                    self._fwd_lib.sbp_trunk_release_scratch(self._fwd_handle),
-                    "sbp_trunk_release_scratch",
+                    self._fwd_lib.hl_trunk_release_scratch(self._fwd_handle),
+                    "hl_trunk_release_scratch",
                 )
                 if invalidate_atom_cache:
                     self._check_fwd(
-                        self._fwd_lib.sbp_trunk_invalidate_atom_cache(self._fwd_handle),
-                        "sbp_trunk_invalidate_atom_cache",
+                        self._fwd_lib.hl_trunk_invalidate_atom_cache(self._fwd_handle),
+                        "hl_trunk_invalidate_atom_cache",
                     )
                 self._bound_fwd_carrier = None
             if clear_host_caches:
@@ -2206,10 +2203,10 @@ class CudaRuntime:
             self._bound_grad_carrier = None
             self._bound_fwd_carrier = None
             if self._grad_handle.value:
-                self._grad_lib.sbp_grad_destroy(self._grad_handle)
+                self._grad_lib.hl_grad_destroy(self._grad_handle)
                 self._grad_handle = C.c_void_p()
             if self._fwd_lib is not None and self._fwd_handle.value:
-                self._fwd_lib.sbp_trunk_destroy(self._fwd_handle)
+                self._fwd_lib.hl_trunk_destroy(self._fwd_handle)
                 self._fwd_handle = C.c_void_p()
             trim_cuda_mempool(self.bundle.cuda_dir, self.device_id)
 

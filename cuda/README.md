@@ -37,9 +37,11 @@ bash cuda/build.sh --arch 89 --bundle-cuda-runtime build/cuda
 
 The build writes these files.
 
-- `build/cuda/libsbp_af3_trunk_r10.so` — forward recycle prefix runtime
-- `build/cuda/libsbp_af3_grad_r10.so` — differentiable final-recycle forward/backward runtime
+- `build/cuda/libhl_af3_trunk_r10.so` — forward recycle prefix runtime
+- `build/cuda/libhl_af3_grad_r10.so` — differentiable final-recycle forward/backward runtime
 - `build/cuda/build_receipt_trunk.json` and `build/cuda/build_receipt_grad.json` — build receipts
+
+Run `cuda/build.sh` again to rebuild the libraries under their new names.
 
 ## Convert and verify AF3 weights
 
@@ -74,7 +76,7 @@ Inputs with `model.msa_sampling = "fixed"` or a single active MSA row do not cal
 
 ## Multi-recycle, MSA, and JAX fallback rules
 
-Under `balanced_cuda` and `fast`, omitting `recycle_grad_mode` defaults to `last_only`, using a non-differentiable prefix and a differentiable final recycle. Explicit `recycle_grad_mode = "full"` and existing saved snapshots keep their original behavior.
+Under `balanced_cuda` and `fast`, omitting `recycle_grad_mode` defaults to `last_only`, using a non-differentiable prefix and a differentiable final recycle.
 
 Multi-recycle native CUDA (`recycle_count > 0`) with `model.num_msa > 1` requires `model.msa_sampling = "fixed"`. Runs fall back to JAX under any of these conditions.
 
