@@ -29,10 +29,10 @@ Source files below live under `src/hallucination_lab/`, and test files live unde
 
 | Area | Source files | Tests |
 | --- | --- | --- |
-| Config defaults | `_config_schema.py`, `_config_validation.py`, `config.py`, `_contracts_base.py` | `test_cli_and_config.py`, `test_example_configs.py` |
-| CLI errors | `cli.py`, `_contracts_base.py`, `_runtime_diagnostics.py`, `api.py` | `test_cli_and_config.py`, `test_diagnostics.py` |
-| Interrupt recovery | `runtime.py`, `storage.py`, `_storage_io.py`, `_batch.py` | `test_recovery_and_batch.py`, `test_interruption.py`, `test_results_selection.py` |
-| Install and imports | `__init__.py`, `contracts.py` | `test_install_and_imports.py`, `release/verify_install.py` |
+| Config defaults | `config/schema.py`, `config/validation.py`, `config/resolve.py`, `contracts/base.py` | `test_cli_and_config.py`, `test_example_configs.py` |
+| CLI errors | `cli.py`, `contracts/base.py`, `runtime/diagnostics.py`, `api/operations.py` | `test_cli_and_config.py`, `test_diagnostics.py` |
+| Interrupt recovery | `runtime/lifecycle.py`, `storage/store.py`, `storage/io.py`, `runtime/batch.py` | `test_recovery_and_batch.py`, `test_interruption.py`, `test_results_selection.py` |
+| Install and imports | `__init__.py`, `contracts/__init__.py` | `test_install_and_imports.py`, `release/verify_install.py` |
 
 ## Before opening a pull request
 

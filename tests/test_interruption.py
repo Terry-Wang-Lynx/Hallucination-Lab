@@ -8,7 +8,8 @@ import signal
 import pytest
 
 import hallucination_lab as hl
-from hallucination_lab import Request, runtime
+from hallucination_lab import Request
+from hallucination_lab.runtime import lifecycle
 from hallucination_lab.contracts import (
     Diagnostic, ErrorCode, HallucinationLabError, RequestStatus, RunStatus, SCHEMA_VERSION,
 )
@@ -26,7 +27,7 @@ def _call_finalize(built: dict, *, cause: BaseException, resumable: bool = False
         message=f"Job interrupted by {getattr(cause, 'sig_name', type(cause).__name__)}.",
         related_ids={"run_id": built["run_id"]},
     )
-    runtime._finalize_execution_exception(
+    lifecycle._finalize_execution_exception(
         operation="run", store=built["store"], run_id=built["run_id"],
         target_abnormal_status=RunStatus.INTERRUPTED, diagnostic=diag, cause=cause,
         config_digest=manifest["config_digest"], input_digest=manifest["input_digest"],
@@ -42,7 +43,7 @@ def test_finalize_exception_preserves_committed_completed_result(build_complete_
     built = build_complete_run(tmp_path / "completed_run", run_status=RunStatus.COMPLETED, keep_open=True)
     try:
         with pytest.raises(HallucinationLabError) as exc_info:
-            _call_finalize(built, cause=runtime._SignalInterrupted(signal.SIGTERM))
+            _call_finalize(built, cause=lifecycle._SignalInterrupted(signal.SIGTERM))
     finally:
         built["store"].close()
 
@@ -73,14 +74,14 @@ def test_finalize_exception_reconciles_staged_artifacts_and_settles_controls(
         with monkeypatch.context() as mp:
             mp.setattr(built["store"], "publish_revision", lambda **_: (_ for _ in ()).throw(OSError("disk full")))
             with pytest.raises(HallucinationLabError) as sec_exc:
-                _call_finalize(built, cause=runtime._SignalInterrupted(signal.SIGINT), resumable=True)
+                _call_finalize(built, cause=lifecycle._SignalInterrupted(signal.SIGINT), resumable=True)
         assert sec_exc.value.receipt is not None and sec_exc.value.receipt.run_status == RunStatus.RUNNING
         assert sec_exc.value.diagnostic.related_ids["terminal_publish_confirmed"] == "false"
         assert load_run_state(built["run_dir"]).revision == built["revision"]
 
         # Normal abnormal settlement reconciles staged opt_step and settles pending control requests.
         with pytest.raises(HallucinationLabError) as exc_info:
-            _call_finalize(built, cause=runtime._SignalInterrupted(signal.SIGINT), resumable=True)
+            _call_finalize(built, cause=lifecycle._SignalInterrupted(signal.SIGINT), resumable=True)
     finally:
         built["store"].close()
 

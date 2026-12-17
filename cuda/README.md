@@ -37,9 +37,11 @@ bash cuda/build.sh --arch 89 --bundle-cuda-runtime build/cuda
 
 The build writes these files.
 
-- `build/cuda/libsbp_af3_trunk_r10.so` — forward recycle prefix runtime
-- `build/cuda/libsbp_af3_grad_r10.so` — differentiable final-recycle forward/backward runtime
+- `build/cuda/libhl_af3_trunk_r10.so` — forward recycle prefix runtime
+- `build/cuda/libhl_af3_grad_r10.so` — differentiable final-recycle forward/backward runtime
 - `build/cuda/build_receipt_trunk.json` and `build/cuda/build_receipt_grad.json` — build receipts
+
+Run `cuda/build.sh` again to rebuild the libraries under their new names.
 
 ## Convert and verify AF3 weights
 

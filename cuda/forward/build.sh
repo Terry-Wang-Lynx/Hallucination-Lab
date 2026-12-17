@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build libsbp_af3_trunk_r10.so and sbp_af3_trunk_r10 against a read-only
+# Build libhl_af3_trunk_r10.so and hl_af3_trunk_r10 against a read-only
 # colabfold-cuda checkout pinned to 11f29c4 (including its cpp/ submodule).
 set -euo pipefail
 
@@ -61,19 +61,19 @@ common_nvcc=(
   -I "$here" -I "$src/af3/src" -I "$src/cpp/featurise"
 )
 
-"$nvcc" "${common_nvcc[@]}" -c "$here/sbp_trunk_forward.cu" -o "$tmp_dir/sbp_trunk_forward.o"
+"$nvcc" "${common_nvcc[@]}" -c "$here/hl_trunk_forward.cu" -o "$tmp_dir/hl_trunk_forward.o"
 "$nvcc" "${common_nvcc[@]}" -c "$src/af3/src/fp8pair.cu" -o "$tmp_dir/fp8pair.o"
 
-lib_out="$out_dir/libsbp_af3_trunk_r10.so"
-"$nvcc" "-arch=$arch" -shared "$tmp_dir/sbp_trunk_forward.o" "$tmp_dir/fp8pair.o" \
-  -lcublas -lcublasLt -ldl -lpthread -o "$tmp_dir/libsbp_af3_trunk_r10.so"
-mv -f -- "$tmp_dir/libsbp_af3_trunk_r10.so" "$lib_out"
+lib_out="$out_dir/libhl_af3_trunk_r10.so"
+"$nvcc" "-arch=$arch" -shared "$tmp_dir/hl_trunk_forward.o" "$tmp_dir/fp8pair.o" \
+  -lcublas -lcublasLt -ldl -lpthread -o "$tmp_dir/libhl_af3_trunk_r10.so"
+mv -f -- "$tmp_dir/libhl_af3_trunk_r10.so" "$lib_out"
 
-cli_out="$out_dir/sbp_af3_trunk_r10"
+cli_out="$out_dir/hl_af3_trunk_r10"
 # Search beside the CLI for both the project library and its bundled CUDA dependencies.
-"$cxx" -O2 -std=c++17 -Wall -Wextra -I "$here" "$here/sbp_trunk_cli.cpp" \
-  -L"$out_dir" "-l:${lib_out##*/}" "-Wl,--disable-new-dtags,-rpath,\$ORIGIN" -o "$tmp_dir/sbp_af3_trunk_r10"
-mv -f -- "$tmp_dir/sbp_af3_trunk_r10" "$cli_out"
+"$cxx" -O2 -std=c++17 -Wall -Wextra -I "$here" "$here/hl_trunk_cli.cpp" \
+  -L"$out_dir" "-l:${lib_out##*/}" "-Wl,--disable-new-dtags,-rpath,\$ORIGIN" -o "$tmp_dir/hl_af3_trunk_r10"
+mv -f -- "$tmp_dir/hl_af3_trunk_r10" "$cli_out"
 
 upstream_rev=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo "unknown")
 cpp_rev=$(git -C "$src/cpp" rev-parse HEAD 2>/dev/null || echo "unknown")

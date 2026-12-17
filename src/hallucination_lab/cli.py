@@ -17,7 +17,7 @@ from typing import Any, Callable, Mapping, Sequence, TextIO
 import uuid
 
 import hallucination_lab
-from hallucination_lab import api
+from hallucination_lab import api, config
 from hallucination_lab.contracts import (
     AF3AdapterProtocol,
     Diagnostic,
@@ -521,7 +521,7 @@ def _parse_set_overrides(raw_sets: Sequence[str]) -> dict[str, Any]:
 
     Collects syntax and duplicate/parent-child USAGE collisions across all ``--set``
     flags and delegates nesting/raw-key sorting/safe-field redaction to
-    ``api.nest_dotted_overrides`` so errors are independent of CLI flag order
+    ``config.nest_dotted_overrides`` so errors are independent of CLI flag order
     and never echo unknown keys.
     """
     if not raw_sets:
@@ -530,7 +530,7 @@ def _parse_set_overrides(raw_sets: Sequence[str]) -> dict[str, Any]:
     parse_errs: list[tuple[str, str, HallucinationLabError]] = []
     for expr in raw_sets:
         try:
-            pairs.append(api.parse_override_assignment(expr, defer_value_parse=True))
+            pairs.append(config.parse_override_assignment(expr, defer_value_parse=True))
         except HallucinationLabError as exc:
             if exc.diagnostic.code != ErrorCode.USAGE:
                 raise
@@ -539,7 +539,7 @@ def _parse_set_overrides(raw_sets: Sequence[str]) -> dict[str, Any]:
     nest_err: HallucinationLabError | None = None
     nested: dict[str, Any] = {}
     try:
-        nested = api.nest_dotted_overrides(pairs)
+        nested = config.nest_dotted_overrides(pairs)
     except HallucinationLabError as exc:
         if exc.diagnostic.code != ErrorCode.USAGE:
             raise

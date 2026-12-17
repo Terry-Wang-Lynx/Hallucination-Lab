@@ -57,7 +57,7 @@ def test_split_module_diagnostics_preserved(
     minimal_config_path: Path,
     tmp_path: Path,
 ) -> None:
-    # _config_validation: trusted message preserved while raw secret value is never echoed
+    # config.validation: trusted message preserved while raw secret value is never echoed
     doc_cfg, err_cfg = _assert_err(
         run_cli,
         ["check", "--operation", "run", "--config", str(minimal_config_path), "--set", f'run.root_seed="{SECRET}"'],
@@ -66,7 +66,7 @@ def test_split_module_diagnostics_preserved(
     assert (doc_cfg["error"]["field"], doc_cfg["error"]["phase"]) == ("run.root_seed", "config.overrides")
     assert "must be int" in doc_cfg["error"]["message"] and SECRET not in err_cfg
 
-    # _api_inputs: duplicate JSON key in candidate file keeps syntax phase and detail
+    # api.inputs: duplicate JSON key in candidate file keeps syntax phase and detail
     cand = tmp_path / "dup.json"
     cand.write_text(f'{{"var_seqs": {{"v0": "{SECRET}"}}, "var_seqs": {{"v0": "CCCC"}}}}', encoding="utf-8")
     doc_inp, err_inp = _assert_err(

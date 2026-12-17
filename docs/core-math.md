@@ -17,7 +17,7 @@ TOML / Python Spec (inputs.py)
   -> Reverse-Mode VJP (backward.py / multistate.py: joint or two_pass)
   -> Optimizer Step (optimizer.py: Adam / SGD / custom)
   -> Advance the schedule and score the discrete sequence (schedule.py / engine.py)
-  -> Record the result and update final and best (storage.py / results.py)
+  -> Record the result and update final and best (storage/store.py / results/tracker.py)
 ```
 
 Only the editable protein sequence tensors in `DesignVars` are differentiable optimization variables.
@@ -131,8 +131,8 @@ The forward pass runs the AlphaFold 3 trunk and distogram head based on `b2f3d45
 Four backend implementations are available.
 
 - `balanced_cuda` is the default backend.
-  - Non-differentiable recycle prefix iterations `0 .. R-1`, with `R = recycle_count`, run in `FP16/BF16` through `libsbp_af3_trunk_r10.so`.
-  - The differentiable final recycle forward and backward pass runs through `libsbp_af3_grad_r10.so`, defaulting to `TF32` with `model.cuda_grad_precision` in `{"tf32", "bf16", "fp32"}`.
+  - Non-differentiable recycle prefix iterations `0 .. R-1`, with `R = recycle_count`, run in `FP16/BF16` through `libhl_af3_trunk_r10.so`.
+  - The differentiable final recycle forward and backward pass runs through `libhl_af3_grad_r10.so`, defaulting to `TF32` with `model.cuda_grad_precision` in `{"tf32", "bf16", "fp32"}`.
   - Sequence variables, the loss, and the default optimizer state remain in `FP32`.
   - When `recycle_count == 0`, only the differentiable pass runs.
 - `native` is the unaccelerated official AF3 JAX/XLA path. Trunk computation runs in `bfloat16` with mixed `bf16` and `fp32` weights, while variables, outputs, and the loss stay in `float32`.

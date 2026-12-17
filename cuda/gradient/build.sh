@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build libsbp_af3_grad_r10.so and sbp_af3_grad_r10 (or *_f64 with --f64)
+# Build libhl_af3_grad_r10.so and hl_af3_grad_r10 (or *_f64 with --f64)
 # against a read-only colabfold-cuda checkout pinned to 11f29c4 (with cpp/).
 set -euo pipefail
 
@@ -85,19 +85,19 @@ nvcc_flags=(
   -I "$here" -I "$src/grad" -I "$src/af3/src" -I "$src/cpp/featurise"
 )
 
-"$nvcc" "${nvcc_flags[@]}" -c "$here/sbp_trunk_grad.cu" -o "$tmp_dir/sbp_trunk_grad.o"
+"$nvcc" "${nvcc_flags[@]}" -c "$here/hl_trunk_grad.cu" -o "$tmp_dir/hl_trunk_grad.o"
 
-lib_name="libsbp_af3_grad_r10${suffix}.so"
-cli_name="sbp_af3_grad_r10${suffix}"
+lib_name="libhl_af3_grad_r10${suffix}.so"
+cli_name="hl_af3_grad_r10${suffix}"
 lib_out="$out_dir/$lib_name"
 cli_out="$out_dir/$cli_name"
 
-"$nvcc" "-arch=$arch" -shared "$tmp_dir/sbp_trunk_grad.o" \
+"$nvcc" "-arch=$arch" -shared "$tmp_dir/hl_trunk_grad.o" \
   -lcublas -lcublasLt -ldl -lpthread -o "$tmp_dir/$lib_name"
 mv -f -- "$tmp_dir/$lib_name" "$lib_out"
 
 # Search beside the CLI for both the project library and its bundled CUDA dependencies.
-"$cxx" -O2 -std=c++17 -Wall -Wextra -I "$here" "$here/sbp_trunk_grad_cli.cpp" \
+"$cxx" -O2 -std=c++17 -Wall -Wextra -I "$here" "$here/hl_trunk_grad_cli.cpp" \
   -L"$out_dir" "-l:${lib_out##*/}" "-Wl,--disable-new-dtags,-rpath,\$ORIGIN" -o "$tmp_dir/$cli_name"
 mv -f -- "$tmp_dir/$cli_name" "$cli_out"
 

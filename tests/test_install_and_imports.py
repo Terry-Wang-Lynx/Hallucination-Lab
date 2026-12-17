@@ -26,7 +26,8 @@ NON_COMPUTE_MODULES = (
     "hallucination_lab.runtime",
     "hallucination_lab.api",
     "hallucination_lab.cli",
-    "hallucination_lab._batch",
+    "hallucination_lab.results.reports",
+    "hallucination_lab.runtime.batch",
 )
 FORBIDDEN_EAGER_MODULES = ("jax", "jaxlib", "numpy", "alphafold3")
 
@@ -58,6 +59,14 @@ for mod_name in {NON_COMPUTE_MODULES!r}:
 
 for attr in ("check", "score", "run", "status", "checkpoint", "resume", "stop", "export", "batch", "execute", "CONFIG_SCHEMA", "Request", "ErrorCode"):
     assert getattr(hl, attr) is not None
+
+from hallucination_lab.api import nest_dotted_overrides, parse_override_assignment
+from hallucination_lab.config import (
+    nest_dotted_overrides as cfg_nest_dotted_overrides,
+    parse_override_assignment as cfg_parse_override_assignment,
+)
+assert nest_dotted_overrides is cfg_nest_dotted_overrides
+assert parse_override_assignment is cfg_parse_override_assignment
 
 leaked = [m for m in {FORBIDDEN_EAGER_MODULES!r} if m in sys.modules]
 assert not leaked, f"Eager heavy imports detected: {{leaked}}"

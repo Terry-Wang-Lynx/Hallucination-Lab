@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unified builder for Hallucination-Lab native CUDA AF3 trunk + grad libraries.
-# Builds libsbp_af3_trunk_r10.so (prefix) and libsbp_af3_grad_r10.so (last-recycle fwd/bwd)
+# Builds libhl_af3_trunk_r10.so (prefix) and libhl_af3_grad_r10.so (last-recycle fwd/bwd)
 # directly from the vendored minimal source tree under cuda/.
 set -euo pipefail
 
@@ -61,12 +61,12 @@ if [[ $rc_fwd -ne 0 || $rc_grad -ne 0 ]]; then
   exit 1
 fi
 
-mv -f -- "$stage_fwd/libsbp_af3_trunk_r10.so" "$out_dir/libsbp_af3_trunk_r10.so"
-mv -f -- "$stage_fwd/sbp_af3_trunk_r10" "$out_dir/sbp_af3_trunk_r10"
+mv -f -- "$stage_fwd/libhl_af3_trunk_r10.so" "$out_dir/libhl_af3_trunk_r10.so"
+mv -f -- "$stage_fwd/hl_af3_trunk_r10" "$out_dir/hl_af3_trunk_r10"
 mv -f -- "$stage_fwd/build_receipt.json" "$out_dir/build_receipt_trunk.json"
 
-mv -f -- "$stage_grad/libsbp_af3_grad_r10.so" "$out_dir/libsbp_af3_grad_r10.so"
-mv -f -- "$stage_grad/sbp_af3_grad_r10" "$out_dir/sbp_af3_grad_r10"
+mv -f -- "$stage_grad/libhl_af3_grad_r10.so" "$out_dir/libhl_af3_grad_r10.so"
+mv -f -- "$stage_grad/hl_af3_grad_r10" "$out_dir/hl_af3_grad_r10"
 mv -f -- "$stage_grad/build_receipt.json" "$out_dir/build_receipt_grad.json"
 
 if [[ $bundle_runtime -eq 1 ]]; then
@@ -105,10 +105,10 @@ def sha256_file(p: Path) -> str:
 nvcc_ver = subprocess.check_output([nvcc_bin, "--version"], text=True).strip().splitlines()[-1]
 artifacts = {}
 for name in [
-    "libsbp_af3_trunk_r10.so",
-    "sbp_af3_trunk_r10",
-    "libsbp_af3_grad_r10.so",
-    "sbp_af3_grad_r10",
+    "libhl_af3_trunk_r10.so",
+    "hl_af3_trunk_r10",
+    "libhl_af3_grad_r10.so",
+    "hl_af3_grad_r10",
     "libcudart.so.13",
     "libcublas.so.13",
     "libcublasLt.so.13",

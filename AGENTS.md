@@ -38,11 +38,11 @@ Start with the guide for your task. Open the parameter reference and source file
 
 ### Module boundaries and imports
 
-- Keep `contracts.py`, `core/alphabet.py`, and any pure-stdlib private submodules split out from them restricted to the Python standard library, allowing only one-way, cycle-free imports within their own split-out pure-stdlib private submodules.
-- Non-compute modules (`hallucination_lab`, `contracts`, `core`, `core.alphabet`, `config`, `results`, `storage`, `reports`, `runtime`, `api`, `cli`, `_batch`, and their split-out private submodules) must not eagerly import `jax`, `numpy`, or `alphafold3`.
+- Keep `contracts/` (`hallucination_lab.contracts`), `core/alphabet.py`, and their submodules restricted to the Python standard library, allowing only one-way, cycle-free imports within `contracts/`.
+- Non-compute modules (`hallucination_lab`, `contracts`, `core`, `core.alphabet`, `config`, `results`, `storage`, `reports`, `runtime`, `api`, `cli`, and their submodules including `runtime.batch` and `results.reports`) must not eagerly import `jax`, `numpy`, or `alphafold3`.
 - Importing those non-compute modules must not initialize accelerators.
-- Keep `core/` dependencies one-way. Modules in `core/` may import only `contracts.py` and sibling `core/` modules.
-- Do not import `api`, `cli`, `runtime`, `_batch`, `storage`, `reports`, or external apps from `core/`.
+- Keep `core/` dependencies one-way. Modules in `core/` may import only `contracts` and sibling `core/` modules.
+- Do not import `api`, `cli`, `runtime`, `storage`, `results`, `reports`, or external apps from `core/`.
 
 ### Static configs
 
