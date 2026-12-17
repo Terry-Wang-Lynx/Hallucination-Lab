@@ -21,6 +21,7 @@ license-files = ["LICENSE", "NOTICE"]
 
 [project.scripts]
 hallucination-lab = "hallucination_lab.cli:cli_entrypoint"
+hallucination-lab-sbp = "hallucination_lab.applications.sbp.cli:cli_entrypoint"
 
 [dependency-groups]
 dev = [

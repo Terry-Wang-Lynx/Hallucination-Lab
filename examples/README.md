@@ -8,13 +8,14 @@ When reading a configuration, use the [Parameter Reference](../docs/parameter-re
 
 ## Workflow examples
 
-These three configurations demonstrate the software workflow. They use simple test objectives from [`probe_loss.py`](probe_loss.py).
+These four configurations demonstrate the software workflow. The first three use simple test objectives from [`probe_loss.py`](probe_loss.py); the SBP example uses the packaged `SbpDesignLoss`.
 
 | Topic | Config |
 |---|---|
 | Local editing on a protein complex (NbALFA VHH + ALFA-tag) | [`vhh_alfa_probe.toml`](vhh_alfa_probe.toml) |
 | Editable binder against a fixed target (eGFP) | [`gfp_binder_probe.toml`](gfp_binder_probe.toml) |
 | Pocket redesign around a fixed ligand (NTF2 + caffeine) | [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml) |
+| SBP Design ([Method](../docs/sbp-design.md) · [Guide](../docs/sbp-guide.md)) | [`sbp_rbsb_cortisol.toml`](sbp_rbsb_cortisol.toml) |
 
 ## Custom extensions
 
@@ -50,3 +51,5 @@ PYTHONPATH="$PWD" hallucination-lab check --operation run \
 - [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml) uses the protein scaffold from RCSB PDB [8UQF](https://www.rcsb.org/structure/8UQF), originally a cortisol complex in [Lee et al., Nature Communications (2026)](https://doi.org/10.1038/s41467-026-70953-8).
 
 In [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml), caffeine (CCD [CFF](https://www.rcsb.org/ligand/CFF)) is supplied separately as the example ligand and is not part of 8UQF.
+
+- [`sbp_rbsb_cortisol.toml`](sbp_rbsb_cortisol.toml) uses RbsB open/closed reference structures (RCSB PDB [1URP](https://www.rcsb.org/structure/1URP) and [2DRI](https://www.rcsb.org/structure/2DRI)) with cortisol (CCD [HCY](https://www.rcsb.org/ligand/HCY)).

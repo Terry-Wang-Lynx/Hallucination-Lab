@@ -2,7 +2,7 @@
 
 <p align="center">Hallucination-based protein design with AlphaFold 3</p>
 
-<p align="center"><a href="#installation">Installation</a> · <a href="#usage">Usage</a> · <a href="#examples">Examples</a> · <a href="docs/core-math.md">Method</a> · <a href="https://terry-wang-lynx.github.io/Hallucination-Lab/">Docs</a> · <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><a href="#installation">Installation</a> · <a href="#usage">Usage</a> · <a href="#applications">Applications</a> · <a href="#examples">Examples</a> · <a href="docs/core-math.md">Method</a> · <a href="https://terry-wang-lynx.github.io/Hallucination-Lab/">Docs</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab optimizes protein sequences using AlphaFold 3 distograms."></p>
 
@@ -23,21 +23,27 @@ Check the installed version and list the available commands.
 ```bash
 hallucination-lab --version
 hallucination-lab --help
+hallucination-lab-sbp --help
 ```
 
 Follow the [getting started guide](docs/getting-started.md#run-your-first-job) for a full run, or the [minimal CPU example](docs/getting-started.md#minimal-cpu-example) without AlphaFold 3, a GPU, or weights. The [offline Python example](examples/in_memory_reference.py) uses a mock backend without a GPU or weights, but still requires AlphaFold 3.
+
+## Applications
+
+- **[SBP Design](docs/sbp-design.md)** models the same sequence with and without a ligand. The default example uses *E. coli* RbsB and cortisol. See the [user guide](docs/sbp-guide.md).
 
 ## Examples
 
 | Example | What it covers |
 |---|---|
+| [SBP Design](examples/sbp_rbsb_cortisol.toml) | Small-molecule-guided dual-state design of allosteric proteins |
 | [Binder](examples/gfp_binder_probe.toml) | A binder and a fixed protein target |
 | [Antibody](examples/vhh_alfa_probe.toml) | Selected positions in a single-domain antibody (VHH) |
 | [Pocket redesign](examples/pocket_redesign_probe.toml) | A protein pocket with a fixed ligand |
 | [Custom loss and optimizer](examples/custom_extensions.py) | Python extensions and their [configuration](examples/custom_extensions.toml) |
 | [Batch runs](examples/batch_example.toml) | Independent tasks on one GPU with [checkpoint and resume support](docs/batch-runtime.md) |
 
-The [examples guide](examples/README.md) describes each file. The three protein design examples use simple test objectives to demonstrate the workflow.
+The [examples guide](examples/README.md) describes each file. The binder, antibody, and pocket-redesign examples use simple test objectives; the SBP example uses the packaged `SbpDesignLoss`.
 
 ## Outputs
 

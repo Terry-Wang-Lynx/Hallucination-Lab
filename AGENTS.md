@@ -13,6 +13,8 @@ Start with the guide for your task. Open the parameter reference and source file
 | Batch runtime | [docs/batch-runtime.md](docs/batch-runtime.md) |
 | Parameters | [docs/parameter-reference.md](docs/parameter-reference.md) |
 | Core math | [docs/core-math.md](docs/core-math.md) |
+| SBP design method | [docs/sbp-design.md](docs/sbp-design.md) |
+| SBP user guide | [docs/sbp-guide.md](docs/sbp-guide.md) |
 | Contributing and tests | [docs/contributing.md](docs/contributing.md) |
 | Troubleshooting | [docs/known-limitations.md](docs/known-limitations.md) |
 
