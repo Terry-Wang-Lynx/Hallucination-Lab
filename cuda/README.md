@@ -76,7 +76,7 @@ Inputs with `model.msa_sampling = "fixed"` or a single active MSA row do not cal
 
 ## Multi-recycle, MSA, and JAX fallback rules
 
-Under `balanced_cuda` and `fast`, omitting `recycle_grad_mode` defaults to `last_only`, using a non-differentiable prefix and a differentiable final recycle. Explicit `recycle_grad_mode = "full"` and existing saved snapshots keep their original behavior.
+Under `balanced_cuda` and `fast`, omitting `recycle_grad_mode` defaults to `last_only`, using a non-differentiable prefix and a differentiable final recycle.
 
 Multi-recycle native CUDA (`recycle_count > 0`) with `model.num_msa > 1` requires `model.msa_sampling = "fixed"`. Runs fall back to JAX under any of these conditions.
 
