@@ -21,15 +21,17 @@ python -m pytest -q
 
 Continuous integration runs the same suite against the built wheel and checks packaging and isolated installation in [`.github/workflows/tests.yml`](../.github/workflows/tests.yml).
 
+Extended environment suites are maintained separately with run instructions in `internal/README.md`, and are not needed to run the public tests.
+
 ## Where to start
 
 Source files below live under `src/hallucination_lab/`, and test files live under `tests/`.
 
 | Area | Source files | Tests |
 | --- | --- | --- |
-| Config defaults | `_config_schema.py`, `_config_validation.py`, `config.py` | `test_cli_and_config.py`, `test_example_configs.py` |
-| CLI errors | `cli.py`, `contracts.py`, `api.py` | `test_cli_and_config.py` |
-| Interrupt recovery | `runtime.py`, `storage.py`, `_batch.py` | `test_recovery_and_batch.py`, `test_results_selection.py` |
+| Config defaults | `_config_schema.py`, `_config_validation.py`, `config.py`, `_contracts_base.py` | `test_cli_and_config.py`, `test_example_configs.py` |
+| CLI errors | `cli.py`, `_contracts_base.py`, `_runtime_diagnostics.py`, `api.py` | `test_cli_and_config.py`, `test_diagnostics.py` |
+| Interrupt recovery | `runtime.py`, `storage.py`, `_storage_io.py`, `_batch.py` | `test_recovery_and_batch.py`, `test_interruption.py`, `test_results_selection.py` |
 | Install and imports | `__init__.py`, `contracts.py` | `test_install_and_imports.py`, `release/verify_install.py` |
 
 ## Before opening a pull request

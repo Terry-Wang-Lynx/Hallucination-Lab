@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import tomllib
 from typing import Any, Sequence
@@ -338,28 +339,35 @@ def build_complete_run_dir(
             available=True,
             valid_scope=f"completed_full_trajectory[0..{evals[-1].commit_seq}]",
         )
-        rev, msha = store.publish_revision(
-            run_status=run_status,
-            config_digest=cfg_dig,
-            input_digest=prob_dig,
-            eval_protocol_digest=proto.eval_protocol_digest,
-            provenance={"source": "public_synthetic_fixture"},
-            resumable=bool(resumable),
-            non_resumable_reasons=() if resumable else ("no_snapshots",),
-            parent_ref=None,
-            latest_commit_seq=len(evals) - 1,
-            num_commits=len(evals),
-            num_opt_steps=max(0, len(evals) - 1),
-            final_result=result_to_dict(final_res, distogram_file_refs=drefs_list[-1]) if run_status == RunStatus.COMPLETED else None,
-            best_result=result_to_dict(best_res, distogram_file_refs=drefs_list[best_idx]) if run_status == RunStatus.COMPLETED else None,
-            results_status_note="completed" if run_status == RunStatus.COMPLETED else run_status.value.lower(),
-            stopped_early=False,
-            stop_reason=None,
-            exportable=(run_status == RunStatus.COMPLETED),
-            elapsed_seconds=0.01,
-            control_requests=[],
-            planned_total_steps=total_steps,
-        )
+        final_dict = result_to_dict(final_res, distogram_file_refs=drefs_list[-1])
+        best_dict = result_to_dict(best_res, distogram_file_refs=drefs_list[best_idx])
+
+        def _publish(status: RunStatus = RunStatus.COMPLETED, *, is_resumable: bool = False) -> tuple[int, str]:
+            is_completed = status == RunStatus.COMPLETED
+            return store.publish_revision(
+                run_status=status,
+                config_digest=cfg_dig,
+                input_digest=prob_dig,
+                eval_protocol_digest=proto.eval_protocol_digest,
+                provenance={"source": "public_synthetic_fixture"},
+                resumable=bool(is_resumable),
+                non_resumable_reasons=() if is_resumable else ("no_snapshots",),
+                parent_ref=None,
+                latest_commit_seq=len(evals) - 1,
+                num_commits=len(evals),
+                num_opt_steps=max(0, len(evals) - 1),
+                final_result=final_dict if is_completed else None,
+                best_result=best_dict if is_completed else None,
+                results_status_note="completed" if is_completed else status.value.lower(),
+                stopped_early=False,
+                stop_reason=None,
+                exportable=is_completed,
+                elapsed_seconds=0.01,
+                control_requests=[],
+                planned_total_steps=total_steps,
+            )
+
+        rev, msha = _publish(run_status, is_resumable=resumable)
         return {
             "run_dir": run_dir,
             "run_id": run_id,
@@ -370,6 +378,7 @@ def build_complete_run_dir(
             "manifest_sha256": msha,
             "commit_dicts": [candidate_eval_to_dict(ev, distogram_file_refs=drefs) for ev, drefs in zip(evals, drefs_list)],
             "store": store if keep_open else None,
+            "publish": _publish if keep_open else None,
         }
     except BaseException:
         store.close()
@@ -413,3 +422,50 @@ def run_cli():
         return int(rc), out.getvalue(), err.getvalue()
 
     return _invoke
+_MINIMAL_DEFAULTS_TOML = """\
+version = 1
+[model]
+backend = "af3"
+weights_path = {weights_path}
+[problem]
+init_mode = "sequence"
+init_sequence_logit = 2.0
+init_sequences = {{ v0 = "CDEF" }}
+design_vars = {{ v0 = 4 }}
+[[problem.states]]
+state_id = "state_0"
+chains = [{{ kind = "protein", chain_id = "A", sequence = "ACDEFG", fixed_residues = {{ "0" = "A", "5" = "G" }} }}]
+design_bindings = [{{ var_id = "v0", var_indices = [0, 1, 2, 3], chain_id = "A", residue_indices = [1, 2, 3, 4] }}]
+[schedule]
+kind = "constant"
+total_steps = 2
+mode = "logits"
+alpha = 1.0
+temperature = 1.0
+soft_weight = 0.0
+hard_weight = 0.0
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 0
+[loss]
+id = "synthetic.test_loss"
+version = "1.0.0"
+direction = "minimize"
+comparability_scope = "synthetic.test_v1"
+[optimizer]
+id = "hallucination_lab.adam"
+version = "1.0.0"
+state_version = 1
+params = {{ learning_rate = 0.1 }}
+"""
+
+
+@pytest.fixture
+def minimal_config_path(tmp_path: Path) -> Path:
+    weights = tmp_path / "weights.bin"
+    weights.write_bytes(b"placeholder")
+    cfg_path = tmp_path / "minimal_defaults.toml"
+    cfg_path.write_text(
+        _MINIMAL_DEFAULTS_TOML.format(weights_path=json.dumps(str(weights))),
+        encoding="utf-8",
+    )
+    return cfg_path

@@ -5,14 +5,18 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+import sys
+import tomllib
 
 import pytest
 
 from hallucination_lab.config import (
     CONFIG_SCHEMA,
+    RunConfig,
     nest_dotted_overrides,
     parse_override_assignment,
     resolve_config,
+    resolve_run_config,
 )
 from hallucination_lab.contracts import ERROR_EXIT_CODES, ErrorCode, HallucinationLabError
 
@@ -154,3 +158,60 @@ def test_config_rejects_unknown_fields_bad_version_and_backend_conflicts(make_co
     with pytest.raises(HallucinationLabError) as exc_c:
         resolve_config(config=conflict, operation="run")
     assert exc_c.value.diagnostic.code in (ErrorCode.CONFIG, ErrorCode.USAGE)
+
+
+def test_defaults_parity_across_schema_file_python_and_run_config(minimal_config_path: Path) -> None:
+    """Omitting precision/implementation/run/eval yields identical defaults across schema, TOML, dict, and RunConfig()."""
+    from_file = resolve_config(config_path=minimal_config_path, operation="run")
+    from_dict = resolve_config(
+        config=tomllib.loads(minimal_config_path.read_text(encoding="utf-8")),
+        operation="run",
+    )
+    rc = RunConfig()
+    resolved_rc, _ = resolve_run_config(RunConfig())
+
+    assert from_file.effective == from_dict.effective
+    assert from_file.config_digest == from_dict.config_digest
+
+    eff = from_file.effective
+    assert eff["precision"]["tier"] == CONFIG_SCHEMA["precision.tier"].default == rc.precision_policy.tier == resolved_rc.precision_policy.tier
+    assert eff["model"]["implementation"] == CONFIG_SCHEMA["model.implementation"].default == rc.implementation == resolved_rc.implementation
+    assert eff["model"]["execution_mode"] == CONFIG_SCHEMA["model.execution_mode"].default == rc.execution_mode == resolved_rc.execution_mode
+    assert eff["model"]["cuda_grad_precision"] == rc.cuda_grad_precision == resolved_rc.cuda_grad_precision
+    for field in (
+        "param_dtype", "model_weights_storage_dtype", "model_compute_dtype",
+        "output_dtype", "loss_dtype", "matmul_precision",
+        "flash_attention_implementation", "use_glu_kernel", "index_dtype",
+        "mask_dtype", "policy_digest",
+    ):
+        assert eff["precision"][field] == getattr(rc.precision_policy, field) == getattr(resolved_rc.precision_policy, field)
+
+    for schema_key, eff_val, rc_val in (
+        ("run.root_seed", eff["run"]["root_seed"], rc.root_seed),
+        ("run.eval_seed", eff["run"]["eval_seed"], rc.eval_seed),
+        ("run.vjp_mode", eff["run"]["vjp_mode"], rc.vjp_mode),
+        ("run.return_aux_embeddings", eff["run"]["return_aux_embeddings"], rc.return_aux_embeddings),
+        ("model.msa_sampling", eff["model"]["msa_sampling"], rc.msa_sampling),
+        ("model.remat_pairformer", eff["model"]["remat_pairformer"], rc.remat_pairformer),
+        ("model.remat_recycle", eff["model"]["remat_recycle"], rc.remat_recycle),
+        ("eval.atomic_feature_mode", eff["eval"]["atomic_feature_mode"], rc.eval_atomic_feature_mode),
+        ("eval.recycle_count", eff["eval"]["recycle_count"], rc.eval_recycle_count),
+        ("eval.rng_policy", eff["eval"]["rng_policy"], rc.eval_rng_policy),
+    ):
+        assert eff_val == CONFIG_SCHEMA[schema_key].default == rc_val
+        assert from_file.sources[schema_key] == "default"
+        assert from_dict.sources[schema_key] == "default"
+
+    assert eff["model"]["num_msa"] == CONFIG_SCHEMA["model.num_msa"].default
+    assert eff["run"]["retain_distograms"] == CONFIG_SCHEMA["run.retain_distograms"].default
+    assert "alphafold3" not in sys.modules and "jax" not in sys.modules
+
+
+def test_cli_set_rejects_immutable_version_override(run_cli, minimal_config_path: Path) -> None:
+    rc, out, err = run_cli(["check", "--operation", "run", "--config", str(minimal_config_path), "--set", "version=2"])
+    assert out == "" and rc == ERROR_EXIT_CODES[ErrorCode.CONFIG]
+    doc = json.loads(err)
+    assert doc["request_status"] == "FAILED"
+    assert doc["error"]["code"] == ErrorCode.CONFIG.value
+    assert doc["error"]["field"] == "version"
+    assert doc["error"]["phase"] == "config.overrides"

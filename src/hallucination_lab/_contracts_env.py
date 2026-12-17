@@ -31,6 +31,7 @@ from hallucination_lab._contracts_base import (
     VALID_EXECUTION_MODES,
     VALID_IMPLEMENTATIONS,
     VALID_PRECISION_TIERS,
+    _DEFAULT_IMPLEMENTATION_BY_TIER,
 )
 
 
@@ -47,7 +48,7 @@ def default_cuda_grad_precision_for_implementation(
 ) -> CudaGradPrecision | None:
     """Return the canonical default CUDA differentiable-pass precision for an implementation."""
     if implementation == "balanced_cuda":
-        return "tf32"
+        return DEFAULT_CUDA_GRAD_PRECISION
     if implementation == "fast":
         return "bf16"
     return None
@@ -173,11 +174,6 @@ def resolve_adapter_cuda_grad_precision(
     return None
 
 
-_DEFAULT_IMPLEMENTATION_BY_TIER: Final[dict[PrecisionTier, Implementation]] = {
-    "native": "native",
-    "balanced": "balanced_cuda",
-    "fast": "fast",
-}
 _LEGACY_DEFAULT_IMPLEMENTATION_BY_TIER: Final[dict[PrecisionTier, Implementation]] = {
     "native": "native",
     "balanced": "balanced_jax",
@@ -936,7 +932,7 @@ def build_af3_effective_kernel_policy_from_precision(
             if fast_cuda_info is not None
             else "FAST_FP8"
         )
-        default_ekp_grad_prec = "TF32" if eff_impl == "balanced_cuda" else "BF16"
+        default_ekp_grad_prec = (default_cuda_grad_precision_for_implementation(eff_impl) or "bf16").upper()
         cuda_grad_prec = (
             str(fast_cuda_info.get("grad_precision", default_ekp_grad_prec))
             if fast_cuda_info is not None

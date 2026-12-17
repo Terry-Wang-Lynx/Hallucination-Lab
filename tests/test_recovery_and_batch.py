@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import hallucination_lab as hl
-from hallucination_lab import Request, _batch, receipt_to_dict
+from hallucination_lab import Request, _batch, receipt_to_dict, storage
 from hallucination_lab.contracts import ErrorCode, HallucinationLabError, RunStatus, SCHEMA_VERSION
 from hallucination_lab.storage import JobStore, load_run_state, submit_control_request
 
@@ -351,3 +352,124 @@ def test_batch_root_binding_and_unconfirmed_crash_isolation(
     assert res_task["status"] == "COMPLETED" and not res_task["skipped_completed"]
     assert Path(res_task["active_run_dir"]) != orphan
     assert _snapshot_files(orphan) == orphan_before
+
+
+def test_pre_pointer_replace_fault_keeps_prior_confirmed_revision(
+    build_complete_run,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An OSError before replacing current.json keeps rev 1 intact and lets a retry publish rev 2."""
+    run_dir = tmp_path / "pre_replace_fault"
+    info = build_complete_run(
+        run_dir,
+        run_id="run_pre_fault",
+        seqs=("AC", "AD", "AE"),
+        scores=(1.5, 0.4, 0.9),
+        run_status=RunStatus.RUNNING,
+        keep_open=True,
+        resumable=True,
+    )
+    store: JobStore = info["store"]
+    orig_replace = os.replace
+    fired = False
+    try:
+        def fail_before_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+            nonlocal fired
+            if Path(dst) == run_dir / "current.json" and not fired:
+                fired = True
+                raise OSError("simulated crash before current.json replace")
+            orig_replace(src, dst)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "replace", fail_before_replace)
+            with pytest.raises(HallucinationLabError) as exc:
+                info["publish"](RunStatus.COMPLETED)
+            assert exc.value.diagnostic.code == ErrorCode.DESTINATION
+
+        assert fired is True
+        assert not (run_dir / "revisions" / "manifest_r000002.json").exists()
+        state = load_run_state(run_dir, verify_artifacts=True)
+        assert state.revision == 1 and state.run_status == RunStatus.RUNNING
+        assert state.manifest_sha256 == info["manifest_sha256"]
+        synced = store.sync_committed_state_from_disk()
+        assert synced is not None and synced.revision == 1 and synced.run_status == RunStatus.RUNNING
+
+        rev2, _ = info["publish"](RunStatus.COMPLETED)
+        assert rev2 == 2
+    finally:
+        store.close()
+
+    status = receipt_to_dict(hl.status(Request(operation="status", inputs={"run_dir": str(run_dir)})))
+    assert status["run_status"] == RunStatus.COMPLETED.value
+    assert status["payload"]["revision"] == 2
+    assert status["payload"]["best"]["commit_seq"] == 1
+
+
+def test_post_pointer_replace_fault_preserves_committed_terminal(
+    build_complete_run,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An OSError right after current.json flips to COMPLETED never loses or overwrites the terminal state."""
+    run_dir = tmp_path / "post_replace_fault"
+    info = build_complete_run(
+        run_dir,
+        run_id="run_post_fault",
+        seqs=("AC", "AD", "AE"),
+        scores=(1.5, 0.4, 0.9),
+        run_status=RunStatus.RUNNING,
+        keep_open=True,
+        resumable=True,
+    )
+    store: JobStore = info["store"]
+    orig_fsync_dir = storage._fsync_dir
+    fired = False
+    try:
+        def fail_after_replace(directory: Path) -> None:
+            nonlocal fired
+            ptr = run_dir / "current.json"
+            if directory == run_dir and ptr.exists() and not fired:
+                doc = json.loads(ptr.read_text(encoding="utf-8"))
+                if doc.get("run_status") == RunStatus.COMPLETED.value and int(doc.get("revision", 0)) == 2:
+                    fired = True
+                    raise OSError("simulated crash right after current.json replace")
+            orig_fsync_dir(directory)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(storage, "_fsync_dir", fail_after_replace)
+            with pytest.raises(HallucinationLabError) as exc:
+                info["publish"](RunStatus.COMPLETED)
+            assert exc.value.diagnostic.code == ErrorCode.DESTINATION
+
+        assert fired is True
+        auth_state, auth_diag = store.inspect_authoritative_committed_state()
+        assert auth_diag is None and auth_state is not None
+        assert auth_state.revision == 2 and auth_state.run_status == RunStatus.COMPLETED
+
+        with pytest.raises(HallucinationLabError):
+            info["publish"](RunStatus.FAILED)
+    finally:
+        store.close()
+
+    terminal_revs = [
+        p.name
+        for p in sorted((run_dir / "revisions").glob("manifest_r*.json"))
+        if json.loads(p.read_text(encoding="utf-8")).get("is_terminal")
+    ]
+    assert terminal_revs == ["manifest_r000002.json"]
+
+    recovered = load_run_state(run_dir, verify_artifacts=True)
+    assert recovered.revision == 2 and recovered.run_status == RunStatus.COMPLETED
+    status = receipt_to_dict(hl.status(Request(operation="status", inputs={"run_dir": str(run_dir)})))
+    assert status["run_status"] == RunStatus.COMPLETED.value and status["payload"]["exportable"] is True
+    assert status["payload"]["final"]["commit_seq"] == 2 and status["payload"]["best"]["commit_seq"] == 1
+
+    export_out = tmp_path / "post_fault_export"
+    exp = receipt_to_dict(
+        hl.export(Request(operation="export", inputs={"run_dir": str(run_dir), "output_dir": str(export_out), "format": "json"}))
+    )
+    assert exp["request_status"] == "DONE"
+    summary = json.loads((export_out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["run_status"] == RunStatus.COMPLETED.value
+    assert summary["final"]["commit_seq"] == 2 and summary["best"]["commit_seq"] == 1

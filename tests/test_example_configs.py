@@ -31,7 +31,7 @@ def test_static_single_task_example_tomls_resolve(
     expected_opt: str,
 ) -> None:
     toml_path = repo_root / "examples" / filename
-    raw, _raw_sha = load_toml_config(toml_path)
+    raw, _base_dir = load_toml_config(toml_path)
     assert raw["version"] == SCHEMA_VERSION
 
     fake_w = tmp_path / "af3.bin"

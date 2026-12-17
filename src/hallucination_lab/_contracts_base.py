@@ -575,7 +575,14 @@ CUDA_IMPLEMENTATIONS: Final[frozenset[str]] = frozenset({"balanced_cuda", "fast"
 # Omitting both tier and implementation selects balanced_cuda + TF32 + Auto
 # (FP16/BF16 non-diff recycle prefix, TF32 diff last-recycle fwd/bwd, FP32 vars/loss/optimizer).
 DEFAULT_PRECISION_TIER: Final[PrecisionTier] = "balanced"
-DEFAULT_IMPLEMENTATION: Final[Implementation] = "balanced_cuda"
+_DEFAULT_IMPLEMENTATION_BY_TIER: Final[Mapping[PrecisionTier, Implementation]] = MappingProxyType({
+    "native": "native",
+    "balanced": "balanced_cuda",
+    "fast": "fast",
+})
+DEFAULT_IMPLEMENTATION: Final[Implementation] = _DEFAULT_IMPLEMENTATION_BY_TIER[
+    DEFAULT_PRECISION_TIER
+]
 
 # Explicit precision switch for the differentiable / last-recycle CUDA runtime trunk pass
 # (libsbp_af3_grad_r10.so). Controls both forward and backward precision of that CUDA

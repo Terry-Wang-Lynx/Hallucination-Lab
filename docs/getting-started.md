@@ -89,7 +89,7 @@ The bundled probe configs use a minimal single-bin loss (`examples.probe_loss:bu
 <details>
 <summary>Installed from a wheel outside a source checkout</summary>
 
-Unpack `examples/` from the source distribution first.
+Unpack `examples/` from the source distribution first using GNU `tar` (standard on Linux).
 
 ```bash
 mkdir -p ./hl-quickstart && cd ./hl-quickstart
