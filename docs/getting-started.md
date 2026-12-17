@@ -16,8 +16,10 @@
 Build the package from a checkout, install the wheel into your AlphaFold 3 Python 3.12 environment, and activate it. You can also call `/path/to/af3_venv/bin/hallucination-lab` and `/path/to/af3_venv/bin/python` directly.
 
 ```bash
-uv build --sdist --wheel --out-dir ./dist
-uv pip install --python /path/to/af3_venv/bin/python ./dist/hallucination_lab-0.2.0.dev0-py3-none-any.whl
+mkdir -p .tmp && DIST_DIR=$(mktemp -d .tmp/dist-XXXXXX)
+uv build --sdist --wheel --out-dir "$DIST_DIR"
+uv pip install --python /path/to/af3_venv/bin/python \
+  "$DIST_DIR"/hallucination_lab-*.whl
 source /path/to/af3_venv/bin/activate
 ```
 
@@ -34,7 +36,7 @@ python -c "import alphafold3, alphafold3.cpp; print('AF3 C++ OK')"
 
 ```bash
 uv pip install --python /path/to/af3_venv/bin/python --offline --no-index \
-  ./dist/hallucination_lab-0.2.0.dev0-py3-none-any.whl
+  "$DIST_DIR"/hallucination_lab-*.whl
 source /path/to/af3_venv/bin/activate
 ```
 
@@ -59,6 +61,27 @@ The `python -m hallucination_lab.core.cuda_weights` command above runs from the 
 
 See [CUDA setup](../cuda/README.md) for `--bundle-cuda-runtime`, `HALLUCINATION_LAB_CUDA_WEIGHTS_DIR`, and multi-recycle MSA settings.
 
+## Minimal CPU example
+
+Verify a clean Python 3.12 install without AlphaFold 3, a GPU, or model weights.
+
+```bash
+mkdir -p .tmp && WORK=$(mktemp -d .tmp/cpu-XXXXXX)
+uv build --wheel --out-dir "$WORK/dist"
+uv venv --python 3.12 "$WORK/venv"
+uv pip install --python "$WORK/venv/bin/python" --no-deps \
+  "$WORK/dist"/hallucination_lab-*.whl
+"$WORK/venv/bin/hallucination-lab" --version
+"$WORK/venv/bin/python" - <<'PY'
+import hallucination_lab as hl
+
+cfg, base_dir = hl.load_toml_config("examples/vhh_alfa_probe.toml")
+print(cfg["version"], base_dir.name)
+PY
+```
+
+This prints `hallucination-lab <version>` on stderr and `1 examples` on stdout (schema `version = 1` and resolved directory `examples`, without importing JAX, NumPy, or AlphaFold 3).
+
 ## Run your first job
 
 The bundled probe configs use a minimal single-bin loss (`examples.probe_loss:build_distogram_bin_probe`) to verify the workflow. Replace `/path/to/af3.bin` with your weights path.
@@ -66,12 +89,12 @@ The bundled probe configs use a minimal single-bin loss (`examples.probe_loss:bu
 <details>
 <summary>Installed from a wheel outside a source checkout</summary>
 
-Unpack `examples/` from the source distribution first.
+Unpack `examples/` from the source distribution first using GNU `tar` (standard on Linux).
 
 ```bash
 mkdir -p ./hl-quickstart && cd ./hl-quickstart
-tar -xzf /path/to/dist/hallucination_lab-0.2.0.dev0.tar.gz \
-  --strip-components=1 hallucination_lab-0.2.0.dev0/examples
+tar -xzf /path/to/dist/hallucination_lab-*.tar.gz \
+  --strip-components=1 --wildcards 'hallucination_lab-*/examples'
 ```
 
 </details>
@@ -177,7 +200,7 @@ receipt = hl.check(
 assert receipt.payload["ok"] is True
 ```
 
-For in-memory execution without a run directory (`check_problem`, `score_candidate`, `run_in_memory`), see [`examples/in_memory_reference.py`](../examples/in_memory_reference.py). You can also run its offline CPU walkthrough without a GPU or weights.
+For in-memory execution without a run directory (`check_problem`, `score_candidate`, `run_in_memory`), see [`examples/in_memory_reference.py`](../examples/in_memory_reference.py). Its offline CPU walkthrough uses a mock backend without a GPU or weights, but still requires an installed AlphaFold 3 environment.
 
 ```bash
 JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES="" \

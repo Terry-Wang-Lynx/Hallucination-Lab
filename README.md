@@ -25,7 +25,7 @@ hallucination-lab --version
 hallucination-lab --help
 ```
 
-The [getting started guide](docs/getting-started.md#run-your-first-job) walks through a complete run. To explore the API without a GPU or model weights, use the [offline Python example](examples/in_memory_reference.py) with its mock backend.
+Follow the [getting started guide](docs/getting-started.md#run-your-first-job) for a full run, or the [minimal CPU example](docs/getting-started.md#minimal-cpu-example) without AlphaFold 3, a GPU, or weights. The [offline Python example](examples/in_memory_reference.py) uses a mock backend without a GPU or weights, but still requires AlphaFold 3.
 
 ## Examples
 

@@ -8,58 +8,40 @@ are available for completed runs and stopped runs with complete results.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-import hashlib
-import json
-import math
-import os
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
+from hallucination_lab import _storage_io as _io
+from hallucination_lab import _storage_verify as _verify
 from hallucination_lab.contracts import (
     Diagnostic,
-    DiscreteCandidate,
     ErrorCode,
     EvalProtocol,
     HallucinationLabError,
-    PrecisionPolicy,
     REQUIRED_STATIC_CONFIG_RELPATHS,
     RunStatus,
     SCHEMA_VERSION,
-    canonical_typed_json_equal,
     iter_manifest_indexed_artifacts,
     iter_snapshot_indexed_artifacts,
-    loads_json_strict,
     reconstruct_hard_decision_strict,
     resolve_distogram_ref_paths,
-    select_final_and_best,
     sha256_canonical_json,
     validate_commit_and_opt_prefix,
     validate_commit_index_entry_against_doc,
     validate_committed_manifest_semantics,
-    validate_destination_outside_sources,
     validate_distogram_ref_binding,
-    validate_opt_step_record,
     validate_safe_relative_posix_path,
-    validate_static_config_docs,
 )
 
 ExportFormat = Literal["json", "markdown"]
 _ALLOWED_EXPORT_FORMATS = frozenset({"json", "markdown"})
-_HEX_CHARS = frozenset("0123456789abcdef")
+_EXPORT_INTEGRITY_IMPACT = "Source manifest, history, or artifact failed integrity verification."
+_EXPORT_DEST_IMPACT = "Export destination is unavailable, already exists, or write failed."
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers (safe diagnostics, strict JSON, atomic file writes)
+# Internal helpers delegating to shared _storage_io primitives
 # ---------------------------------------------------------------------------
-
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
-
-
-def _is_valid_sha256(value: Any) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(ch in _HEX_CHARS for ch in value)
-
 
 def _config_error(field: str, message: str, *, phase: str = "reports.config") -> HallucinationLabError:
     return HallucinationLabError(
@@ -74,61 +56,42 @@ def _config_error(field: str, message: str, *, phase: str = "reports.config") ->
 
 
 def _contract_error(field: str, message: str, *, phase: str = "reports.contract") -> HallucinationLabError:
-    return HallucinationLabError(
-        Diagnostic(
-            code=ErrorCode.CONTRACT,
-            phase=phase,
-            field=field,
-            impact="Run state or results are not eligible for export as complete results.",
-            message=message,
-        )
+    return _io.contract_error(
+        field,
+        message,
+        phase=phase,
+        impact="Run state or results are not eligible for export as complete results.",
     )
 
 
 def _integrity_error(field: str, message: str, *, phase: str = "reports.integrity") -> HallucinationLabError:
-    return HallucinationLabError(
-        Diagnostic(
-            code=ErrorCode.INTEGRITY,
-            phase=phase,
-            field=field,
-            impact="Source manifest, history, or artifact failed integrity verification.",
-            message=message,
-        )
+    return _io.integrity_error(
+        field,
+        message,
+        phase=phase,
+        impact=_EXPORT_INTEGRITY_IMPACT,
     )
 
 
 def _dest_error(field: str, message: str, *, phase: str = "reports.destination") -> HallucinationLabError:
-    return HallucinationLabError(
-        Diagnostic(
-            code=ErrorCode.DESTINATION,
-            phase=phase,
-            field=field,
-            impact="Export destination is unavailable, already exists, or write failed.",
-            message=message,
-        )
+    return _io.dest_error(
+        field,
+        message,
+        phase=phase,
+        impact=_EXPORT_DEST_IMPACT,
     )
 
 
 def _thaw_json(value: Any) -> Any:
-    """Recursively convert frozen mappings/tuples to plain JSON-serializable objects."""
-    if value is None or isinstance(value, (bool, int, str)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise _integrity_error("export", "Encountered non-finite float while serializing export.")
-        return value
-    if isinstance(value, Mapping):
-        return {str(k): _thaw_json(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
-    if isinstance(value, (list, tuple)):
-        return [_thaw_json(v) for v in value]
-    raise _integrity_error(
-        "export",
-        f"Encountered non-JSON-serializable type {type(value).__name__} in export payload.",
+    return _io.thaw_json_value(
+        value,
+        field="export",
+        phase="reports.integrity",
+        non_finite_code=ErrorCode.INTEGRITY,
+        bad_type_code=ErrorCode.INTEGRITY,
+        require_str_keys=False,
+        allow_enum=False,
     )
-
-
-def _strict_json_constant(token: str) -> Any:
-    raise ValueError(f"Non-finite JSON constant not allowed: {token!r}")
 
 
 def _read_source_bytes_verified(
@@ -139,42 +102,16 @@ def _read_source_bytes_verified(
     field: str,
     cache: dict[str, tuple[bytes, str]] | None = None,
 ) -> tuple[bytes, str]:
-    """Read a confirmed source artifact strictly inside ``run_dir`` and require exact SHA-256."""
-    if not _is_valid_sha256(expected_sha256):
-        raise _integrity_error(field, f"Manifest is missing a valid SHA-256 digest for {field}.")
-    relpath = validate_safe_relative_posix_path(relpath, field=field, phase="reports.integrity")
-    if cache is not None and relpath in cache:
-        cached_bytes, cached_sha = cache[relpath]
-        if cached_sha != expected_sha256:
-            raise _integrity_error(
-                field,
-                f"SHA-256 mismatch for {field}: got {cached_sha[:12]}, expected {expected_sha256[:12]}.",
-            )
-        return cached_bytes, cached_sha
-    run_root = run_dir.resolve()
-    target = (run_dir / relpath).resolve()
-    try:
-        target.relative_to(run_root)
-    except ValueError as exc:
-        raise _integrity_error(field, f"Artifact reference for {field} escapes source run directory.") from exc
-    if not target.exists() or not target.is_file():
-        raise _integrity_error(field, f"Referenced source artifact for {field} is missing.")
-    try:
-        data = target.read_bytes()
-    except OSError as exc:
-        raise _integrity_error(
-            field,
-            f"Cannot read referenced source artifact for {field}: {type(exc).__name__}.",
-        ) from exc
-    actual_sha = hashlib.sha256(data).hexdigest()
-    if actual_sha != expected_sha256:
-        raise _integrity_error(
-            field,
-            f"SHA-256 mismatch for {field}: got {actual_sha[:12]}, expected {expected_sha256[:12]}.",
-        )
-    if cache is not None:
-        cache[relpath] = (data, actual_sha)
-    return data, actual_sha
+    return _io.read_verified_bytes(
+        run_dir.resolve(),
+        relpath,
+        expected_sha256=expected_sha256,
+        field=field,
+        phase="reports.integrity",
+        impact=_EXPORT_INTEGRITY_IMPACT,
+        cache=cache,
+        validate_posix=True,
+    )
 
 
 def _verify_source_file_sha(
@@ -186,44 +123,17 @@ def _verify_source_file_sha(
     cache: dict[str, tuple[bytes, str]] | None = None,
     keep_bytes: bool = False,
 ) -> str:
-    """Verify an indexed source file strictly inside ``run_dir`` matches ``expected_sha256``."""
-    if keep_bytes or (cache is not None and relpath in cache):
-        _, actual_sha = _read_source_bytes_verified(
-            run_dir,
-            relpath,
-            expected_sha256=expected_sha256,
-            field=field,
-            cache=cache,
-        )
-        return actual_sha
-    if not _is_valid_sha256(expected_sha256):
-        raise _integrity_error(field, f"Manifest is missing a valid SHA-256 digest for {field}.")
-    relpath = validate_safe_relative_posix_path(relpath, field=field, phase="reports.integrity")
-    run_root = run_dir.resolve()
-    target = (run_dir / relpath).resolve()
-    try:
-        target.relative_to(run_root)
-    except ValueError as exc:
-        raise _integrity_error(field, f"Artifact reference for {field} escapes source run directory.") from exc
-    if not target.exists() or not target.is_file():
-        raise _integrity_error(field, f"Referenced source artifact for {field} is missing.")
-    h = hashlib.sha256()
-    try:
-        with target.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-    except OSError as exc:
-        raise _integrity_error(
-            field,
-            f"Cannot read referenced source artifact for {field}: {type(exc).__name__}.",
-        ) from exc
-    actual_sha = h.hexdigest()
-    if actual_sha != expected_sha256:
-        raise _integrity_error(
-            field,
-            f"SHA-256 mismatch for {field}: got {actual_sha[:12]}, expected {expected_sha256[:12]}.",
-        )
-    return actual_sha
+    return _io.verify_file_sha256(
+        run_dir.resolve(),
+        relpath,
+        expected_sha256=expected_sha256,
+        field=field,
+        phase="reports.integrity",
+        impact=_EXPORT_INTEGRITY_IMPACT,
+        cache=cache,
+        keep_bytes=keep_bytes,
+        validate_posix=True,
+    )
 
 
 def _read_source_json_verified(
@@ -234,82 +144,43 @@ def _read_source_json_verified(
     field: str,
     cache: dict[str, tuple[bytes, str]] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    raw_bytes, actual_sha = _read_source_bytes_verified(
-        run_dir,
+    return _io.read_verified_json(
+        run_dir.resolve(),
         relpath,
         expected_sha256=expected_sha256,
         field=field,
-        cache=cache,
-    )
-    try:
-        text = raw_bytes.decode("utf-8", errors="strict")
-    except UnicodeDecodeError as exc:
-        raise _integrity_error(
-            field,
-            f"Corrupt UTF-8 JSON in {field}: {type(exc).__name__}.",
-        ) from exc
-    obj = loads_json_strict(
-        text,
-        field=field,
         phase="reports.integrity",
-        error_code=ErrorCode.INTEGRITY,
+        impact=_EXPORT_INTEGRITY_IMPACT,
+        cache=cache,
+        validate_posix=True,
     )
-    if not isinstance(obj, dict):
-        raise _integrity_error(field, f"Expected JSON object in {field}.")
-    return obj, actual_sha
-
-
-def _fsync_dir(dir_path: Path) -> None:
-    try:
-        fd = os.open(str(dir_path), os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
 
 
 def _atomic_write_bytes(target: Path, data: bytes, *, tmp_dir: Path, field: str) -> str:
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(data).hexdigest()
-    tmp_path = tmp_dir / f".tmp_{os.getpid()}_{target.name}_{digest[:12]}"
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-        try:
-            view = memoryview(data)
-            written_total = 0
-            total_len = len(view)
-            while written_total < total_len:
-                n = os.write(fd, view[written_total:])
-                if n <= 0 or written_total + n > total_len:
-                    raise OSError(f"Incomplete or zero-progress write ({n}) for {field}")
-                written_total += n
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(str(tmp_path), str(target))
-        _fsync_dir(target.parent)
-    except OSError as exc:
-        try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        except OSError:
-            pass
-        raise _dest_error(
-            field,
-            f"Failed to write export artifact {field}: {type(exc).__name__}.",
-        ) from exc
-    return digest
+    return _io.atomic_write_bytes(
+        target,
+        data,
+        tmp_dir=tmp_dir,
+        field=field,
+        error_phase="reports.destination",
+        error_impact=_EXPORT_DEST_IMPACT,
+    )
 
 
 def _atomic_write_json(target: Path, payload: Mapping[str, Any], *, tmp_dir: Path, field: str) -> str:
-    thawed = _thaw_json(payload)
-    encoded = (
-        json.dumps(thawed, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
-    ).encode("utf-8")
-    return _atomic_write_bytes(target, encoded, tmp_dir=tmp_dir, field=field)
+    return _io.atomic_write_json(
+        target,
+        payload,
+        tmp_dir=tmp_dir,
+        field=field,
+        error_phase="reports.destination",
+        error_impact=_EXPORT_DEST_IMPACT,
+        serialize_phase="reports.integrity",
+        non_finite_code=ErrorCode.INTEGRITY,
+        bad_type_code=ErrorCode.INTEGRITY,
+        require_str_keys=False,
+        allow_enum=False,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -332,18 +203,12 @@ def _validate_exportable_result(
             f"Result role {role!r} is marked unavailable and cannot be exported.",
         )
     if res.get("role") != role:
-        raise _integrity_error(
-            role,
-            f"Result role mismatch: expected {role!r}.",
-        )
+        raise _integrity_error(role, f"Result role mismatch: expected {role!r}.")
     ce = res.get("candidate_eval")
     if not isinstance(ce, Mapping):
         raise _integrity_error(role, f"Result {role!r} is missing candidate_eval payload.")
     if ce.get("commit_seq") != res.get("commit_seq"):
-        raise _integrity_error(
-            role,
-            f"Result {role!r} commit_seq disagrees with candidate_eval.commit_seq.",
-        )
+        raise _integrity_error(role, f"Result {role!r} commit_seq disagrees with candidate_eval.commit_seq.")
     if not isinstance(res.get("result_id"), str) or not res["result_id"].strip():
         raise _integrity_error(role, f"Result {role!r} is missing a valid result_id.")
     return _thaw_json(res)
@@ -455,10 +320,6 @@ def _verify_and_map_commit_distograms(
     return exported_refs
 
 
-def _is_nonbool_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _load_and_verify_full_history(
     run_dir: Path,
     manifest: Mapping[str, Any],
@@ -472,9 +333,9 @@ def _load_and_verify_full_history(
     """Verify hashes and ranking across all commits and optimizer steps."""
     raw_final_cseq = final_res.get("commit_seq")
     raw_best_cseq = best_res.get("commit_seq")
-    if not _is_nonbool_int(raw_final_cseq) or raw_final_cseq < 0:
+    if not _io.is_nonbool_int(raw_final_cseq) or raw_final_cseq < 0:
         raise _integrity_error("final.commit_seq", "Invalid commit_seq in final result.")
-    if not _is_nonbool_int(raw_best_cseq) or raw_best_cseq < 0 or raw_best_cseq > raw_final_cseq:
+    if not _io.is_nonbool_int(raw_best_cseq) or raw_best_cseq < 0 or raw_best_cseq > raw_final_cseq:
         raise _integrity_error(
             "best.commit_seq",
             f"best commit_seq ({raw_best_cseq}) lies outside [0, {raw_final_cseq}].",
@@ -482,7 +343,7 @@ def _load_and_verify_full_history(
     final_cseq = int(raw_final_cseq)
     expected_num_commits = final_cseq + 1
     manifest_num_commits = manifest.get("num_commits")
-    if not _is_nonbool_int(manifest_num_commits):
+    if not _io.is_nonbool_int(manifest_num_commits):
         raise _integrity_error("num_commits", "Manifest is missing valid integer num_commits.")
     if manifest_num_commits != expected_num_commits:
         raise _integrity_error(
@@ -490,7 +351,6 @@ def _load_and_verify_full_history(
             f"Manifest num_commits ({manifest_num_commits}) != final commit_seq + 1 ({expected_num_commits}).",
         )
 
-    # Verify resumed parent_ref inherited-history bounds when present
     parent_ref = manifest.get("parent_ref")
     if parent_ref is not None:
         if not isinstance(parent_ref, Mapping):
@@ -503,12 +363,12 @@ def _load_and_verify_full_history(
             raise _integrity_error("parent_ref.parent_run_id", "Manifest parent_ref is missing valid parent_run_id.")
         if not isinstance(p_snap_id, str) or not p_snap_id.strip():
             raise _integrity_error("parent_ref.parent_snapshot_id", "Manifest parent_ref is missing valid parent_snapshot_id.")
-        if not _is_nonbool_int(p_cseq) or p_cseq < 0 or p_cseq > final_cseq:
+        if not _io.is_nonbool_int(p_cseq) or p_cseq < 0 or p_cseq > final_cseq:
             raise _integrity_error(
                 "parent_ref.parent_commit_seq",
                 f"Manifest parent_ref.parent_commit_seq ({p_cseq}) lies outside [0, {final_cseq}].",
             )
-        if not _is_nonbool_int(p_step) or p_step != p_cseq:
+        if not _io.is_nonbool_int(p_step) or p_step != p_cseq:
             raise _integrity_error(
                 "parent_ref.parent_step_index",
                 f"Manifest parent_ref.parent_step_index ({p_step}) disagrees with parent_commit_seq ({p_cseq}).",
@@ -534,19 +394,19 @@ def _load_and_verify_full_history(
         cseq = entry.get("commit_seq")
         rel = entry.get("relpath")
         sha = entry.get("sha256")
-        if not _is_nonbool_int(cseq) or cseq != seq:
+        if not _io.is_nonbool_int(cseq) or cseq != seq:
             raise _integrity_error(
                 f"artifacts.commits[{seq}]",
                 f"Manifest artifacts.commits[{seq}] commit_seq ({cseq}) must equal contiguous sequence {seq}.",
             )
         if "source_step" in entry:
             entry_cstep = entry.get("source_step")
-            if not _is_nonbool_int(entry_cstep) or entry_cstep != seq:
+            if not _io.is_nonbool_int(entry_cstep) or entry_cstep != seq:
                 raise _integrity_error(
                     f"artifacts.commits[{seq}].source_step",
                     f"Manifest artifacts.commits[{seq}] source_step ({entry_cstep}) must equal {seq}.",
                 )
-        if not isinstance(rel, str) or not rel or not _is_valid_sha256(sha):
+        if not isinstance(rel, str) or not rel or not _io.is_valid_sha256_hex(sha):
             raise _integrity_error(
                 f"artifacts.commits[{seq}]",
                 "Manifest commit index entry is missing valid relpath or SHA-256 digest.",
@@ -575,9 +435,8 @@ def _load_and_verify_full_history(
         commits.append(commit_obj)
         commit_fields.append(rel)
 
-    # Strictly verify manifest-indexed opt_steps
     raw_num_opt = manifest.get("num_opt_steps")
-    if not _is_nonbool_int(raw_num_opt) or raw_num_opt < 0:
+    if not _io.is_nonbool_int(raw_num_opt) or raw_num_opt < 0:
         raise _integrity_error("num_opt_steps", "Manifest is missing valid non-negative integer num_opt_steps.")
     if raw_num_opt != final_cseq:
         raise _integrity_error(
@@ -597,21 +456,21 @@ def _load_and_verify_full_history(
         if not isinstance(entry, Mapping):
             raise _integrity_error(f"artifacts.opt_steps[{idx}]", "Malformed opt_steps entry in manifest.")
         entry_step = entry.get("source_step")
-        if not _is_nonbool_int(entry_step) or entry_step != idx:
+        if not _io.is_nonbool_int(entry_step) or entry_step != idx:
             raise _integrity_error(
                 f"artifacts.opt_steps[{idx}].source_step",
                 f"Manifest artifacts.opt_steps[{idx}] source_step ({entry_step}) must equal contiguous index {idx}.",
             )
         if "commit_seq" in entry:
             entry_cseq = entry.get("commit_seq")
-            if not _is_nonbool_int(entry_cseq) or entry_cseq != idx + 1:
+            if not _io.is_nonbool_int(entry_cseq) or entry_cseq != idx + 1:
                 raise _integrity_error(
                     f"artifacts.opt_steps[{idx}].commit_seq",
                     f"Manifest artifacts.opt_steps[{idx}] commit_seq ({entry_cseq}) must equal resulting commit {idx + 1}.",
                 )
         rel = entry.get("relpath")
         sha = entry.get("sha256")
-        if not isinstance(rel, str) or not rel or not _is_valid_sha256(sha):
+        if not isinstance(rel, str) or not rel or not _io.is_valid_sha256_hex(sha):
             raise _integrity_error(
                 f"artifacts.opt_steps[{idx}]",
                 "Manifest opt_steps entry is missing valid relpath or SHA-256 digest.",
@@ -633,8 +492,6 @@ def _load_and_verify_full_history(
         opt_steps.append(step_obj)
         opt_step_fields.append(rel)
 
-    # Single shared pure-contract prefix validation (strict non-bool reconstruction, authoritative
-    # select_final_and_best, canonical_typed_json_equal role comparison, and opt_step validation).
     _parsed_evals, expected_final_eval, expected_best_eval = validate_commit_and_opt_prefix(
         commit_docs=commits,
         opt_step_docs=opt_steps,
@@ -648,22 +505,16 @@ def _load_and_verify_full_history(
         opt_step_fields=opt_step_fields,
         phase="reports.integrity",
     )
-
-    for role_name, role_res, auth_ev in (
-        ("final", final_res, expected_final_eval),
-        ("best", best_res, expected_best_eval),
-    ):
-        if int(role_res["commit_seq"]) != auth_ev.commit_seq:
-            raise _integrity_error(
-                f"{role_name}.commit_seq",
-                f"Manifest {role_name} commit_seq ({role_res['commit_seq']}) disagrees with authoritative full-history selection ({auth_ev.commit_seq}).",
-            )
-        if role_res.get("comparability_scope") != eval_protocol.comparability_scope:
-            raise _integrity_error(
-                f"{role_name}.comparability_scope",
-                f"Manifest {role_name} comparability_scope disagrees with EvalProtocol.",
-            )
-
+    _verify.verify_result_role_bindings(
+        final_res,
+        best_res,
+        expected_final_eval,
+        expected_best_eval,
+        eval_protocol=eval_protocol,
+        phase="reports.integrity",
+        final_label="final",
+        best_label="best",
+    )
     return commits, opt_steps
 
 
@@ -675,12 +526,7 @@ def verify_exportable_run(
 ) -> dict[str, Any]:
     """Strictly read-only verification of export format, contract, indexed artifacts, history, and Distograms.
 
-    Shared by ``check(target_operation="export")`` and ``export_run_bundle(...)``.
     Enforces order: ``CONFIG (format) -> CONTRACT (exportability) -> INTEGRITY (all indexed artifacts + history)``.
-    Consumes the single authoritative ``contracts.iter_manifest_indexed_artifacts`` rule
-    shared with ``storage._verify_manifest_artifacts`` (``status``), then runs export-specific
-    config/protocol digest, full-history ``contracts.select_final_and_best`` ranking,
-    role binding, and content-deduplicated Distogram mapping checks.
     """
     # 1. CONFIG: export format validation
     if not isinstance(export_format, str) or export_format not in _ALLOWED_EXPORT_FORMATS:
@@ -690,14 +536,10 @@ def verify_exportable_run(
             phase="config.export_format",
         )
 
-    # 1b. INTEGRITY (shared committed-manifest semantic invariant from contracts):
-    #     Validates terminal/record consistency before CONTRACT exportability checks so
-    #     incomplete COMPLETED manifests fail INTEGRITY (4) instead of misclassifying as CONTRACT,
-    #     while legitimate RUNNING/STOPPED(exportable=False)/INTERRUPTED/FAILED proceed to CONTRACT.
+    # 1b. INTEGRITY: committed-manifest semantic invariant before CONTRACT exportability checks
     run_status = validate_committed_manifest_semantics(manifest, phase="reports.integrity")
 
     # 2. CONTRACT: run status & exportability checks
-
     if run_status not in (RunStatus.COMPLETED, RunStatus.STOPPED):
         raise _contract_error(
             "run_status",
@@ -717,29 +559,17 @@ def verify_exportable_run(
     stopped_early = bool(manifest.get("stopped_early", False))
     stop_reason = manifest.get("stop_reason")
     if run_status == RunStatus.STOPPED and not stopped_early:
-        raise _integrity_error(
-            "stopped_early",
-            "STOPPED run manifest must record stopped_early=true.",
-        )
+        raise _integrity_error("stopped_early", "STOPPED run manifest must record stopped_early=true.")
     if run_status == RunStatus.COMPLETED and stopped_early:
-        raise _integrity_error(
-            "stopped_early",
-            "COMPLETED run manifest cannot record stopped_early=true.",
-        )
+        raise _integrity_error("stopped_early", "COMPLETED run manifest cannot record stopped_early=true.")
 
     if "final_result" not in manifest or "best_result" not in manifest:
-        raise _integrity_error(
-            "results",
-            "Run manifest is missing required final_result or best_result fields.",
-        )
+        raise _integrity_error("results", "Run manifest is missing required final_result or best_result fields.")
     final_res = _validate_exportable_result(manifest.get("final_result"), role="final")
     best_res = _validate_exportable_result(manifest.get("best_result"), role="best")
 
-    # 3. INTEGRITY: verify ALL confirmed manifest-indexed artifacts, config/protocol digests,
-    #    full commit history and ranking, and every commit's Distogram bindings (without fallbacks)
-    expected_state_ids = sorted(
-        str(s) for s in final_res["candidate_eval"].get("topology_digests", {}).keys()
-    )
+    # 3. INTEGRITY: verify ALL confirmed manifest-indexed artifacts, snapshots, configs, history & Distograms
+    expected_state_ids = sorted(str(s) for s in final_res["candidate_eval"].get("topology_digests", {}).keys())
     if not expected_state_ids:
         raise _integrity_error("final.topology_digests", "Final result has empty state coverage.")
 
@@ -749,17 +579,14 @@ def verify_exportable_run(
         prev_sha = verified_sha_by_rel.get(rel)
         if prev_sha is not None:
             if prev_sha != expected_sha:
-                raise _integrity_error(
-                    label,
-                    f"Conflicting SHA-256 digests in manifest for {rel}.",
-                )
+                raise _integrity_error(label, f"Conflicting SHA-256 digests in manifest for {rel}.")
             continue
         keep = (
             rel in REQUIRED_STATIC_CONFIG_RELPATHS
             or rel.startswith(("commits/", "opt_steps/", "snapshots/"))
             or (rel.startswith("artifacts/distograms/") and rel.endswith(".meta.json"))
         )
-        actual_sha = _verify_source_file_sha(
+        verified_sha_by_rel[rel] = _verify_source_file_sha(
             run_dir,
             rel,
             expected_sha256=expected_sha,
@@ -767,13 +594,11 @@ def verify_exportable_run(
             cache=bytes_cache,
             keep_bytes=keep,
         )
-        verified_sha_by_rel[rel] = actual_sha
 
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, Mapping):
         raise _integrity_error("artifacts", "Manifest is missing required artifacts index.")
 
-    # Verify all confirmed snapshots recursively via shared pure-contract helper
     raw_snapshots = artifacts.get("snapshots")
     if not isinstance(raw_snapshots, (list, tuple)):
         raise _integrity_error("artifacts.snapshots", "Manifest artifacts.snapshots must be a list.")
@@ -800,7 +625,7 @@ def verify_exportable_run(
         seen_snap_ids.add(snap_id)
         snap_rel = snap_entry.get("manifest_relpath")
         snap_sha = snap_entry.get("manifest_sha256")
-        if not isinstance(snap_rel, str) or not snap_rel or not _is_valid_sha256(snap_sha):
+        if not isinstance(snap_rel, str) or not snap_rel or not _io.is_valid_sha256_hex(snap_sha):
             raise _integrity_error(
                 f"artifacts.snapshots[{s_idx}]",
                 "Snapshot entry is missing valid manifest_relpath or manifest_sha256.",
@@ -810,14 +635,14 @@ def verify_exportable_run(
             field=f"artifacts.snapshots[{s_idx}].manifest_relpath",
             phase="reports.integrity",
         )
-        snap_path = (run_root_resolved / snap_rel).resolve()
-        try:
-            snap_path.relative_to(run_root_resolved)
-        except ValueError as exc:
-            raise _integrity_error(
-                f"artifacts.snapshots[{s_idx}].manifest_relpath",
-                "Snapshot manifest_relpath escapes source run directory.",
-            ) from exc
+        _, snap_path = _io.resolve_contained_path(
+            run_root_resolved,
+            snap_rel,
+            field=f"artifacts.snapshots[{s_idx}].manifest_relpath",
+            phase="reports.integrity",
+            impact=_EXPORT_INTEGRITY_IMPACT,
+            escape_message="Snapshot manifest_relpath escapes source run directory.",
+        )
         if snap_path.name != "snapshot.json":
             raise _integrity_error(
                 f"artifacts.snapshots[{s_idx}].manifest_relpath",
@@ -851,7 +676,7 @@ def verify_exportable_run(
                 or s_rel in REQUIRED_STATIC_CONFIG_RELPATHS
                 or s_rel.startswith(("commits/", "opt_steps/"))
             )
-            s_actual_sha = _verify_source_file_sha(
+            verified_sha_by_rel[s_rel] = _verify_source_file_sha(
                 run_dir,
                 s_rel,
                 expected_sha256=s_expected_sha,
@@ -859,8 +684,8 @@ def verify_exportable_run(
                 cache=bytes_cache,
                 keep_bytes=s_keep,
             )
-            verified_sha_by_rel[s_rel] = s_actual_sha
         verified_snap_docs.append(dict(snap_doc))
+
     static_files = artifacts.get("static_files")
     if not isinstance(static_files, Mapping):
         raise _integrity_error("artifacts.static_files", "Manifest is missing required artifacts.static_files index.")
@@ -868,36 +693,17 @@ def verify_exportable_run(
     if not isinstance(manifest_distograms, Mapping) or not manifest_distograms:
         raise _integrity_error("artifacts.distograms", "Manifest is missing required artifacts.distograms index.")
 
-    static_docs: dict[str, dict[str, Any]] = {}
-    for req_rel in REQUIRED_STATIC_CONFIG_RELPATHS:
-        req_sha = static_files.get(req_rel)
-        if not _is_valid_sha256(req_sha):
-            raise _integrity_error(
-                "artifacts.static_files",
-                f"Manifest artifacts.static_files is missing valid SHA-256 for {req_rel}.",
-            )
-        doc_obj, _ = _read_source_json_verified(
-            run_dir,
-            req_rel,
-            expected_sha256=req_sha,
-            field=req_rel,
-            cache=bytes_cache,
-        )
-        static_docs[req_rel] = doc_obj
-
+    static_docs, eval_protocol, planned_total_steps = _verify.load_verified_static_config_docs(
+        run_root_resolved,
+        static_files,
+        manifest=manifest,
+        phase="reports.integrity",
+        bytes_cache=bytes_cache,
+    )
     resolved_cfg_doc = static_docs["config/resolved_config.json"]
     problem_spec_doc = static_docs["config/problem_spec.json"]
     schedule_spec_doc = static_docs["config/schedule_spec.json"]
-    eval_proto_doc = static_docs["config/eval_protocol.json"]
 
-    eval_protocol, planned_total_steps = validate_static_config_docs(
-        manifest=manifest,
-        resolved_config_doc=resolved_cfg_doc,
-        problem_spec_doc=problem_spec_doc,
-        schedule_spec_doc=schedule_spec_doc,
-        eval_protocol_doc=eval_proto_doc,
-        phase="reports.integrity",
-    )
     validate_committed_manifest_semantics(
         manifest,
         planned_total_steps=planned_total_steps,
@@ -922,7 +728,6 @@ def verify_exportable_run(
         bytes_cache=bytes_cache,
     )
 
-    # Verify every confirmed snapshot parent_history & opt_steps prefix [0..snap_k] against verified commits/opt_steps
     sched_spec_dig = schedule_spec_doc.get("schedule_spec_digest")
     for snap_doc in verified_snap_docs:
         snap_cseq = int(snap_doc["commit_seq"])
@@ -975,9 +780,9 @@ def verify_exportable_run(
             cache=bytes_cache,
         )
         if (
-            not _is_nonbool_int(hist_doc.get("version"))
+            not _io.is_nonbool_int(hist_doc.get("version"))
             or hist_doc.get("version") != SCHEMA_VERSION
-            or not _is_nonbool_int(hist_doc.get("commit_seq"))
+            or not _io.is_nonbool_int(hist_doc.get("commit_seq"))
             or hist_doc.get("commit_seq") != snap_cseq
             or not isinstance(hist_doc.get("commits"), list)
             or not isinstance(hist_doc.get("final_eval"), Mapping)
@@ -1000,7 +805,6 @@ def verify_exportable_run(
             phase="reports.integrity",
         )
 
-    # Verify & map Distogram refs for EVERY confirmed commit [0..final] (content-deduplicated!)
     verified_disto_blobs: dict[str, tuple[str, bytes]] = {}
     exported_commits: list[dict[str, Any]] = []
     for commit_obj in commits:
@@ -1019,8 +823,6 @@ def verify_exportable_run(
         exp_commit["distogram_refs"] = mapped_drefs
         exported_commits.append(exp_commit)
 
-    # final_res & best_res were already verified byte-equal to commits[final_cseq] / commits[best_cseq],
-    # so reusing the mapped commit distogram_refs guarantees 100% summary <-> history consistency.
     final_cseq = int(final_res["commit_seq"])
     best_cseq = int(best_res["commit_seq"])
     final_exported_drefs = _thaw_json(exported_commits[final_cseq]["distogram_refs"])
@@ -1129,6 +931,7 @@ def render_markdown_report(
         lines.append(f"- **Valid Scope**: `{res['valid_scope']}`")
         lines.append(f"- **Sequence Digest**: `{cand['seq_digest']}`")
         lines.append("")
+
         if ce.get("eval_terms"):
             lines.append("### Eval Terms")
             lines.append("")
@@ -1185,7 +988,6 @@ def render_markdown_report(
         lines.append(f"| {c_seq} | {s_step} | `{score:.8g}` | `{sdig}` | `{chit}` | {dcell} |")
     lines.append("")
 
-    prov = summary.get("provenance")
     if isinstance(prov, Mapping):
         lines.append("## Provenance & Evidence Gaps")
         lines.append("")
@@ -1239,7 +1041,7 @@ def export_run_bundle(
     best_out = _thaw_json(best_res)
     best_out["candidate_eval"]["distogram_refs"] = verified["best_exported_drefs"]
 
-    exported_at = _utc_now_iso()
+    exported_at = _io._utc_now_iso(timespec="microseconds")
     run_id = str(manifest["run_id"])
     source_revision = int(manifest["revision"])
 
@@ -1280,58 +1082,14 @@ def export_run_bundle(
         "opt_steps": opt_steps,
     }
 
-    # 4. DESTINATION: reject source dir / subtree (resolving symlinks & '..') BEFORE any mkdir!
-    out_path = validate_destination_outside_sources(
+    # 4. DESTINATION: validate isolation & create exclusive output directory via shared helper.
+    out_path = _io.create_exclusive_directory(
         output_dir,
-        (run_dir,),
         field="output_dir",
+        forbidden_source_dirs=(run_dir,),
         phase="reports.destination",
+        impact=_EXPORT_DEST_IMPACT,
     )
-    raw_out = Path(os.path.abspath(str(output_dir)))
-    if raw_out.exists() or raw_out.is_symlink() or out_path.exists() or out_path.is_symlink():
-        raise _dest_error(
-            "output_dir",
-            "Export destination already exists; refusing to overwrite existing output_dir.",
-        )
-    # Match check(export) / storage.precheck_new_destination_readonly: walk up to the
-    # nearest existing ancestor and require a writable directory BEFORE touching disk.
-    ancestor = out_path.parent
-    while not ancestor.exists():
-        if ancestor == ancestor.parent:
-            raise _dest_error(
-                "output_dir",
-                "Destination parent hierarchy is not accessible.",
-            )
-        ancestor = ancestor.parent
-    if not ancestor.is_dir():
-        raise _dest_error(
-            "output_dir",
-            "Parent path for export output_dir is not a directory.",
-        )
-    if not os.access(str(ancestor), os.W_OK | os.X_OK):
-        raise _dest_error(
-            "output_dir",
-            "Parent directory for export output_dir is not writable.",
-        )
-    try:
-        if not out_path.parent.exists():
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-        os.mkdir(out_path, 0o755)
-    except FileExistsError as exc:
-        raise _dest_error(
-            "output_dir",
-            "Export destination already exists; refusing to overwrite existing output_dir.",
-        ) from exc
-    except PermissionError as exc:
-        raise _dest_error(
-            "output_dir",
-            "Permission denied creating export output_dir.",
-        ) from exc
-    except OSError as exc:
-        raise _dest_error(
-            "output_dir",
-            f"Cannot create export output_dir: {type(exc).__name__}.",
-        ) from exc
 
     tmp_dir = out_path / ".tmp_export"
     file_hashes: dict[str, str] = {}
@@ -1391,7 +1149,7 @@ def export_run_bundle(
             tmp_dir=tmp_dir,
             field="export_manifest.json",
         )
-        _fsync_dir(out_path)
+        _io.fsync_dir(out_path)
     finally:
         try:
             if tmp_dir.exists():

@@ -29,7 +29,6 @@ from hallucination_lab.contracts import (
     Diagnostic,
     DiffDeclaration,
     DiscreteCandidate,
-    DiscreteProjectionMode,
     ErrorCode,
     FloatArray,
     HallucinationLabError,
@@ -43,7 +42,6 @@ from hallucination_lab.contracts import (
     StateId,
     StateStaticInput,
     StateTopologyMap,
-    SteBackend,
     VarId,
 )
 from hallucination_lab.core.alphabet import (

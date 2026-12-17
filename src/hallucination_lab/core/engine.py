@@ -30,7 +30,6 @@ from hallucination_lab.contracts import (
     ACCELERATED_COMPUTE_BACKENDS,
     AF3AdapterProtocol,
     CUDA_IMPLEMENTATIONS,
-    default_cuda_grad_precision_for_implementation,
     BackwardProtocol,
     CandidateEval,
     DesignSpace,
@@ -71,6 +70,7 @@ from hallucination_lab.contracts import (
     VarId,
     is_better_candidate,
     resolve_adapter_cuda_grad_precision,
+    resolve_eval_seed,
     sha256_canonical_json,
     validate_candidate_eval,
     validate_resume_parent_history,
@@ -1056,7 +1056,8 @@ def evaluate_hard_candidate(
             return materialized
 
     param_dtype = dtype_from_name(eval_protocol.precision_policy.param_dtype)
-    loss_dtype = dtype_from_name(eval_protocol.precision_policy.loss_dtype)
+    # Validate loss_dtype up front (including float64/x64 preconditions).
+    dtype_from_name(eval_protocol.precision_policy.loss_dtype)
     pure_hard_rep_params = eval_protocol.pure_hard_rep_params()
     pure_hard_rep = build_pure_hard_representation(
         active_decision,
@@ -1724,7 +1725,10 @@ def run_loop(
     validate_eval_loss_matches_protocol(eval_loss_fn, eval_protocol, phase="engine.init")
     validate_optimizer_protocol(optimizer)
     seed_i = _require_int_seed("root_seed", root_seed, phase="engine.init")
-    eval_seed_i = seed_i if eval_seed is None else _require_int_seed("eval_seed", eval_seed, phase="engine.init")
+    eval_seed_i = resolve_eval_seed(
+        seed_i,
+        None if eval_seed is None else _require_int_seed("eval_seed", eval_seed, phase="engine.init"),
+    )
 
     state_ids = tuple(sorted(prepared.topology_maps.keys()))
     if not state_ids:

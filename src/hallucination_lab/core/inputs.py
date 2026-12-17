@@ -49,7 +49,6 @@ from alphafold3.data import parsers as af3_parsers
 from alphafold3.data import templates as af3_templates
 from alphafold3.data.tools import rdkit_utils
 from alphafold3.model import data3 as af3_data3
-from alphafold3.model import data_constants as af3_data_constants
 from alphafold3.model import features as af3_features
 from alphafold3.model.atom_layout import atom_layout as af3_atom_layout
 from alphafold3.model.pipeline import inter_chain_bonds as af3_inter_chain_bonds
@@ -87,7 +86,6 @@ from hallucination_lab.contracts import (
     VALID_MSA_SAMPLING_MODES,
     VarId,
     derive_fixed_msa_seed,
-    freeze_json_value,
     sha256_canonical_json,
 )
 from hallucination_lab.core.alphabet import (

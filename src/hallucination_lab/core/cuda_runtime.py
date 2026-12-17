@@ -19,7 +19,7 @@ import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as C
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import IntEnum
 import hashlib
 import json
@@ -27,14 +27,13 @@ import os
 from pathlib import Path
 import struct
 import threading
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 
 import haiku as hk
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from alphafold3.jax import geometry as af3_geometry
 from alphafold3.model import protein_data_processing as af3_pdp
 from alphafold3.model.network import featurization as af3_featurization
 from alphafold3.model import params as af3_params
@@ -782,9 +781,10 @@ def resolve_cuda_weights_dir(
     return cuda_dir / "weights"
 
 
+# Re-exported from core.cuda_weights for backward-compatible imports.
 from hallucination_lab.core.cuda_weights import (
-    export_cuda_weight_bundle,
-    verify_cuda_weight_bundle,
+    export_cuda_weight_bundle as export_cuda_weight_bundle,
+    verify_cuda_weight_bundle as verify_cuda_weight_bundle,
 )
 
 
@@ -923,9 +923,9 @@ def resolve_fast_cuda_policy_info(
     )
 
 
+# Re-exported from contracts for backward-compatible imports.
 from hallucination_lab.contracts import (  # noqa: E402
-    _max_schedule_int,
-    find_fast_cuda_config_incompatibility,
+    find_fast_cuda_config_incompatibility as find_fast_cuda_config_incompatibility,
 )
 
 

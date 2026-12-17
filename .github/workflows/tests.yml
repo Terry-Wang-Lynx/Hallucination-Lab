@@ -17,10 +17,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip build
           python -m build --outdir "$RUNNER_TEMP/dist"
-      - name: Check sdist and wheel contents and license files
+      - name: Check sdist and wheel contents, version, and license files
         run: |
           python - <<'PY'
-          import os, pathlib, tarfile, zipfile
+          from email.parser import BytesParser
+          import os, pathlib, re, tarfile, tomllib, zipfile
+
+          pyproject = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          expected_version = pyproject["project"]["version"]
+          assert isinstance(expected_version, str) and expected_version
+
           dist = pathlib.Path(os.environ["RUNNER_TEMP"]) / "dist"
           sdists, wheels = sorted(dist.glob("*.tar.gz")), sorted(dist.glob("*.whl"))
           assert len(sdists) == 1 and len(wheels) == 1
@@ -32,6 +38,10 @@ jobs:
           assert {"LICENSE", "NOTICE", "README.md", "README.zh-CN.md", "CITATION.cff"} <= names
           with zipfile.ZipFile(wheels[0]) as zf:
               w = set(zf.namelist())
+              meta_files = [n for n in w if re.fullmatch(r"[^/]+\.dist-info/METADATA", n)]
+              assert len(meta_files) == 1
+              meta = BytesParser().parsebytes(zf.read(meta_files[0]))
+              assert meta.get("Version") == expected_version, (meta.get("Version"), expected_version)
           assert any(n.endswith(".dist-info/licenses/LICENSE") for n in w)
           assert any(n.endswith(".dist-info/licenses/NOTICE") for n in w)
           PY
@@ -42,7 +52,25 @@ jobs:
           venv="$RUNNER_TEMP/wheel-env"
           python -m venv "$venv"
           "$venv/bin/python" -m pip install --no-deps "${whl[0]}"
+          expected_ver="$(python -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"])')"
           cd "$RUNNER_TEMP" && unset PYTHONPATH
-          "$venv/bin/python" -I "$GITHUB_WORKSPACE/tests/release/verify_install.py" --wheel "${whl[0]}" --sha256 "$sha"
-          "$venv/bin/hallucination-lab" --version
-          "$venv/bin/hallucination-lab" --help >/dev/null
+          "$venv/bin/python" -I "$GITHUB_WORKSPACE/tests/release/verify_install.py" \
+            --wheel "${whl[0]}" \
+            --sha256 "$sha" \
+            --pyproject "$GITHUB_WORKSPACE/pyproject.toml"
+          ver_out="$("$venv/bin/hallucination-lab" --version 2>&1)"
+          echo "$ver_out"
+          grep -Fq "$expected_ver" <<<"$ver_out"
+          "$venv/bin/hallucination-lab" --help >/dev/null 2>&1
+      - name: Run all public software tests against installed wheel
+        run: |
+          venv="$RUNNER_TEMP/wheel-env"
+          "$venv/bin/python" -m pip install "pytest>=8" "numpy>=2.4.1,<3"
+          mkdir -p "$RUNNER_TEMP/test-tmp" "$RUNNER_TEMP/test-cache" "$RUNNER_TEMP/pytest"
+          CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 \
+            TMPDIR="$RUNNER_TEMP/test-tmp" TEMP="$RUNNER_TEMP/test-tmp" TMP="$RUNNER_TEMP/test-tmp" \
+            XDG_CACHE_HOME="$RUNNER_TEMP/test-cache" \
+            "$venv/bin/python" -B -m pytest -v \
+            -o cache_dir="$RUNNER_TEMP/pytest" \
+            -o pythonpath= \
+            tests

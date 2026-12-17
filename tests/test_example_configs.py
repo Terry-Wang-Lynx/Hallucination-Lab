@@ -1,0 +1,132 @@
+"""Static example TOML validation, batch example preflight, and examples/ hygiene."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import sys
+
+import pytest
+
+import hallucination_lab as hl
+from hallucination_lab import Request, receipt_to_dict
+from hallucination_lab.config import load_toml_config, resolve_config
+from hallucination_lab.contracts import SCHEMA_VERSION
+
+SINGLE_TASK_EXAMPLES = (
+    ("vhh_alfa_probe.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("gfp_binder_probe.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("pocket_redesign_probe.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("custom_extensions.toml", "examples.contact_entropy_loss", "examples.clipped_rmsprop"),
+)
+
+
+@pytest.mark.parametrize(("filename", "expected_loss", "expected_opt"), SINGLE_TASK_EXAMPLES)
+def test_static_single_task_example_tomls_resolve(
+    repo_root: Path,
+    tmp_path: Path,
+    filename: str,
+    expected_loss: str,
+    expected_opt: str,
+) -> None:
+    toml_path = repo_root / "examples" / filename
+    raw, _base_dir = load_toml_config(toml_path)
+    assert raw["version"] == SCHEMA_VERSION
+
+    fake_w = tmp_path / "af3.bin"
+    fake_w.write_bytes(b"placeholder")
+    resolved = resolve_config(
+        config_path=toml_path,
+        overrides={"model": {"weights_path": str(fake_w)}},
+        operation="run",
+    )
+    assert resolved.effective["loss"]["id"] == expected_loss
+    assert resolved.effective["optimizer"]["id"] == expected_opt
+    assert len(resolved.effective["problem"]["states"]) >= 1
+    assert "alphafold3" not in sys.modules
+
+
+def test_batch_example_preflight_api_and_cli_read_only(
+    repo_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_cli,
+) -> None:
+    monkeypatch.syspath_prepend(str(repo_root))
+    fake_w = tmp_path / "af3.bin"
+    fake_w.write_bytes(b"placeholder")
+    batch_toml = repo_root / "examples" / "batch_example.toml"
+    expected_ids = ["vhh_demo_s101", "vhh_demo_s102", "vhh_lr005", "custom_ext_s104"]
+
+    out_api = tmp_path / "batch_api_not_created"
+    rec = receipt_to_dict(
+        hl.check(
+            Request(
+                operation="check",
+                inputs={
+                    "target_operation": "batch",
+                    "batch_config_path": str(batch_toml),
+                    "output_dir": str(out_api),
+                    "loss_bindings": {
+                        "probe": "examples.probe_loss:build_distogram_bin_probe",
+                        "contact": "examples.custom_extensions:build_contact_loss",
+                    },
+                    "optimizer_bindings": {
+                        "rmsprop": "examples.custom_extensions:build_clipped_rmsprop",
+                    },
+                },
+                overrides={"model": {"weights_path": str(fake_w)}},
+            )
+        )
+    )
+    assert rec["request_status"] == "DONE"
+    assert not out_api.exists()
+    plan_tasks = rec["payload"]["batch_preview"]["backend_plan"]["tasks"]
+    assert sorted(plan_tasks.keys()) == sorted(expected_ids)
+
+    out_cli = tmp_path / "batch_cli_not_created"
+    rc, stdout, stderr = run_cli(
+        [
+            "check",
+            "--operation",
+            "batch",
+            "--batch-config",
+            str(batch_toml),
+            "--output",
+            str(out_cli),
+            "--set",
+            f'model.weights_path="{fake_w}"',
+            "--bind-loss",
+            "probe=examples.probe_loss:build_distogram_bin_probe",
+            "--bind-loss",
+            "contact=examples.custom_extensions:build_contact_loss",
+            "--bind-optimizer",
+            "rmsprop=examples.custom_extensions:build_clipped_rmsprop",
+        ]
+    )
+    assert rc == 0, stderr
+    assert not out_cli.exists()
+    cli_doc = json.loads(stdout)
+    assert cli_doc["request_status"] == "DONE"
+    assert sorted(cli_doc["payload"]["batch_preview"]["backend_plan"]["tasks"].keys()) == sorted(expected_ids)
+    assert "alphafold3" not in sys.modules
+
+
+def test_example_links_and_coverage(repo_root: Path) -> None:
+    examples_dir = repo_root / "examples"
+    readme_text = (examples_dir / "README.md").read_text(encoding="utf-8")
+
+    # Every public example file (.toml / .py) must be documented in examples/README.md
+    for example_file in sorted(
+        f for f in examples_dir.iterdir()
+        if f.is_file() and f.suffix in (".toml", ".py")
+    ):
+        assert example_file.name in readme_text, f"{example_file.name} missing from examples/README.md"
+
+    # Every relative markdown link in examples/README.md must point to an existing file
+    for target in re.findall(r"\]\(([^)#]+)", readme_text):
+        if target.startswith(("http://", "https://", "mailto:")):
+            continue
+        resolved = (examples_dir / target).resolve()
+        assert resolved.exists(), f"Broken link in examples/README.md: {target}"

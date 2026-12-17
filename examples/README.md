@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Getting Started](../docs/getting-started.md) · [API & CLI](../docs/api-and-cli.md) · [Batch Runtime](../docs/batch-runtime.md) · [Troubleshooting](../docs/known-limitations.md)
 
-New here? Follow [Getting Started](../docs/getting-started.md) for installation and a first run. You can also explore the Python API on a CPU with the mock backend in [`in_memory_reference.py`](in_memory_reference.py). Its `--cpu-contract-demo` mode needs no AlphaFold 3 weights.
+New here? Follow the [minimal CPU example](../docs/getting-started.md#minimal-cpu-example) in Getting Started to verify a clean install without AlphaFold 3, a GPU, or model weights. If you already have the AlphaFold 3 Python package installed, [`in_memory_reference.py`](in_memory_reference.py) also provides a `--cpu-contract-demo` mode that exercises the in-memory Python API with a toy mock adapter on CPU without a GPU or model weights (AlphaFold 3 software is still required for input preparation).
 
 When reading a configuration, use the [Parameter Reference](../docs/parameter-reference.md) to look up a field and [API & CLI](../docs/api-and-cli.md) to find its Python or command-line equivalent.
 
@@ -27,10 +27,9 @@ The [extension guide](../docs/api-and-cli.md#custom-losses-and-optimizers) expla
 
 [`batch_example.toml`](batch_example.toml) groups independent tasks and illustrates per-task overrides. See [Batch Runtime](../docs/batch-runtime.md) for how to resume an interrupted queue.
 
-## Python API and utilities
+## Python API
 
-- [`in_memory_reference.py`](in_memory_reference.py) shows how Python returns results directly, without creating a run directory.
-- [`benchmark_summary.py`](benchmark_summary.py) summarizes your own metrics files, compares two runs or times a command. It uses only the Python standard library.
+- [`in_memory_reference.py`](in_memory_reference.py) shows how Python returns results directly without creating a run directory. Its `--cpu-contract-demo` mode skips the GPU and `af3.bin` weights using a toy adapter, but still requires the AlphaFold 3 Python package to be installed.
 
 ## Quick check
 
