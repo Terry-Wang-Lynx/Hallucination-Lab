@@ -177,6 +177,9 @@ def test_defaults_parity_across_schema_file_python_and_run_config(minimal_config
     assert eff["precision"]["tier"] == CONFIG_SCHEMA["precision.tier"].default == rc.precision_policy.tier == resolved_rc.precision_policy.tier
     assert eff["model"]["implementation"] == CONFIG_SCHEMA["model.implementation"].default == rc.implementation == resolved_rc.implementation
     assert eff["model"]["execution_mode"] == CONFIG_SCHEMA["model.execution_mode"].default == rc.execution_mode == resolved_rc.execution_mode
+    assert eff["model"]["compute_backend"] == CONFIG_SCHEMA["model.compute_backend"].default == rc.compute_backend == resolved_rc.compute_backend
+    assert from_file.sources["model.compute_backend"] == "default"
+    assert from_dict.sources["model.compute_backend"] == "default"
     assert eff["model"]["cuda_grad_precision"] == rc.cuda_grad_precision == resolved_rc.cuda_grad_precision
     for field in (
         "param_dtype", "model_weights_storage_dtype", "model_compute_dtype",

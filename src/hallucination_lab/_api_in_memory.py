@@ -70,6 +70,7 @@ def _validate_in_memory_adapter(
     precision_phase: str,
     policy_phase: str,
     mismatch_code: ErrorCode = ErrorCode.CONTRACT,
+    allow_none_adapter: bool = False,
 ) -> None:
     """Validate adapter precision/backend/execution/implementation/MSA contracts against ``RunConfig``."""
     from hallucination_lab.core.loss import (  # noqa: PLC0415
@@ -81,7 +82,7 @@ def _validate_in_memory_adapter(
         validate_adapter_precision_policy,
     )
 
-    if adapter is not None:
+    if not allow_none_adapter or adapter is not None:
         validate_adapter_precision_policy(adapter, target_policy, phase=precision_phase)
         validate_adapter_compute_backend(
             adapter,
@@ -317,6 +318,7 @@ def check_problem(
         target_policy=target_policy,
         precision_phase="api.check",
         policy_phase="api.check",
+        allow_none_adapter=True,
     )
 
     if optimizer is not None:

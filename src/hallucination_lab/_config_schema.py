@@ -20,12 +20,14 @@ from hallucination_lab.contracts import (
     PrecisionPolicy,
     SCHEMA_VERSION,
     freeze_json_value,
+    resolve_execution_plan,
     thaw_json_value,
 )
 
-# Reference PrecisionPolicy instance so non-tier precision.* defaults in
-# CONFIG_SCHEMA stay locked to contracts.PrecisionPolicy without duplication.
+# Reference PrecisionPolicy and execution plan so precision.* and execution
+# defaults in CONFIG_SCHEMA stay locked to contracts without duplication.
 _DEFAULT_PRECISION_POLICY: Final[PrecisionPolicy] = PrecisionPolicy()
+_DEFAULT_EXECUTION_PLAN: Final[Mapping[str, Any]] = resolve_execution_plan()
 
 # ---------------------------------------------------------------------------
 # Shared constants & canonical standard 20-AA set (pure stdlib, no core import)
@@ -248,7 +250,7 @@ _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
     ParameterSpec(
         path="model.execution_mode",
         type_name="str",
-        default="auto",
+        default=_DEFAULT_EXECUTION_PLAN["execution_mode"],
         constraints="one of {'auto', 'speed', 'memory'}",
         description=(
             "For accelerated runs, auto uses a joint backward pass for up to two states and two_pass for "
@@ -270,7 +272,7 @@ _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
     ParameterSpec(
         path="model.compute_backend",
         type_name="str",
-        default="pr2_m2",
+        default=_DEFAULT_EXECUTION_PLAN["effective_compute_backend"],
         constraints="one of {'native', 'pr2_m1', 'pr2_m2'}",
         description=(
             "Advanced execution backend. native uses the reference path. pr2_m1 compiles feature preparation"

@@ -702,12 +702,11 @@ def resolve_execution_plan(
             f"precision_tier={precision_tier!r} cannot be combined with explicit "
             "compute_backend='native'; refusing silent downgrade to native."
         )
+    mode_cb: ComputeBackend = "pr2_m2"
     if execution_mode == "speed":
-        mode_cb: ComputeBackend = "pr2_m2"
         eff_vjp: MultistateVjpMode = "joint" if vjp_mode == "auto" else vjp_mode
         auto_rule = "speed_pr2_m2_joint_vjp"
     elif execution_mode == "memory":
-        mode_cb = "pr2_m2"
         if vjp_mode == "auto":
             eff_vjp = ("two_pass" if num_states >= 2 else "joint") if num_states is not None else "auto"
         else:
@@ -715,7 +714,6 @@ def resolve_execution_plan(
         auto_rule = "memory_pr2_m2_two_pass_multistate"
     else:
         # auto: pr2_m2 single-level template+MSA remat; joint up to 2 states and two_pass for >=3 states.
-        mode_cb = "pr2_m2"
         if vjp_mode == "auto":
             eff_vjp = ("two_pass" if num_states >= 3 else "joint") if num_states is not None else "auto"
         else:

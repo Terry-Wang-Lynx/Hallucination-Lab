@@ -21,7 +21,7 @@ python -m pytest -q
 
 Continuous integration runs the same suite against the built wheel and checks packaging and isolated installation in [`.github/workflows/tests.yml`](../.github/workflows/tests.yml).
 
-Extended environment suites are maintained separately with run instructions in `internal/README.md`, and are not needed to run the public tests.
+Maintainers keep the extended test suite and its run instructions in a separate archive, and it is not needed to run the public tests.
 
 ## Where to start
 

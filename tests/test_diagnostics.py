@@ -76,3 +76,84 @@ def test_split_module_diagnostics_preserved(
     )
     assert (doc_inp["error"]["field"], doc_inp["error"]["phase"]) == ("inputs.candidate_path", "config.syntax")
     assert "duplicate" in doc_inp["error"]["message"].lower() and SECRET not in err_inp
+
+
+def test_in_memory_adapter_none_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only check_problem permits adapter=None; score_candidate and run_in_memory fail first on adapter.precision_policy."""
+    import importlib.util
+    import sys
+    from types import MappingProxyType, ModuleType, SimpleNamespace
+
+    from hallucination_lab.api import check_problem, run_in_memory, score_candidate
+    from hallucination_lab.contracts import DesignSpace, HallucinationLabError, LossMetadata, PreparedProblem
+    from hallucination_lab.core.alphabet import AA_ALPHABET_AF3, AF3_ALPHABET_DIGEST
+
+    prepared = PreparedProblem(
+        design_space=DesignSpace(vars={"v0": 2}, aa_alphabet=AA_ALPHABET_AF3, alphabet_digest=AF3_ALPHABET_DIGEST),
+        init_vars=MappingProxyType({}),
+        state_statics=MappingProxyType(
+            {"s0": SimpleNamespace(token_bucket=16, atom_bucket=16, background_msa=SimpleNamespace(msa_sampling="af3", msa_selection_digest=None))}
+        ),
+        topology_maps=MappingProxyType(
+            {"s0": SimpleNamespace(num_residues=2, num_tokens=2, chains=(), topology_digest="0" * 64)}
+        ),
+        static_masks=MappingProxyType({"s0": SimpleNamespace()}),
+        problem_digest="1" * 64,
+    )
+
+    class _DummyLoss:
+        metadata = LossMetadata(
+            loss_id="synthetic.loss",
+            loss_version="1.0.0",
+            params={},
+            term_descriptions={"total": "dummy"},
+            direction="minimize",
+            comparability_scope="synthetic.v1",
+        )
+
+        def compute(self, _inp):
+            raise AssertionError("compute must never be called")
+
+    assert check_problem(prepared, operation="score", adapter=None).ok is True
+
+    if importlib.util.find_spec("jax") is None or importlib.util.find_spec("numpy") is None:
+        for mod_name, attrs in (
+            (
+                "hallucination_lab.core.engine",
+                {
+                    "evaluate_hard_candidate": None,
+                    "InMemoryHooks": object,
+                    "run_loop": None,
+                    "validate_opt_loss_for_optimization": lambda *_a, **_k: None,
+                },
+            ),
+            ("hallucination_lab.core.multistate", {"MultistateBinder": object}),
+            ("hallucination_lab.core.backward", {"BackwardEngine": object}),
+            ("hallucination_lab.core.representation", {"SequenceRepresentation": object}),
+        ):
+            stub = ModuleType(mod_name)
+            for attr_name, attr_val in attrs.items():
+                setattr(stub, attr_name, attr_val)
+            monkeypatch.setitem(sys.modules, mod_name, stub)
+
+    with pytest.raises(HallucinationLabError) as exc_score:
+        score_candidate(prepared, eval_loss_fn=_DummyLoss(), adapter=None)  # type: ignore[arg-type]
+    assert (exc_score.value.diagnostic.code, exc_score.value.diagnostic.phase, exc_score.value.diagnostic.field) == (
+        ErrorCode.CONTRACT,
+        "api.score",
+        "adapter.precision_policy",
+    )
+
+    with pytest.raises(HallucinationLabError) as exc_run:
+        run_in_memory(
+            prepared,
+            schedule=SimpleNamespace(),  # type: ignore[arg-type]
+            opt_loss_fn=_DummyLoss(),
+            optimizer=SimpleNamespace(),  # type: ignore[arg-type]
+            adapter=None,  # type: ignore[arg-type]
+        )
+    assert (exc_run.value.diagnostic.code, exc_run.value.diagnostic.phase, exc_run.value.diagnostic.field) == (
+        ErrorCode.CONTRACT,
+        "api.run",
+        "adapter.precision_policy",
+    )
