@@ -22,6 +22,10 @@ SINGLE_TASK_EXAMPLES = (
 )
 
 
+def _loaded_af3_modules() -> set[str]:
+    return {name for name in sys.modules if name == "alphafold3" or name.startswith("alphafold3.")}
+
+
 @pytest.mark.parametrize(("filename", "expected_loss", "expected_opt"), SINGLE_TASK_EXAMPLES)
 def test_static_single_task_example_tomls_resolve(
     repo_root: Path,
@@ -30,6 +34,7 @@ def test_static_single_task_example_tomls_resolve(
     expected_loss: str,
     expected_opt: str,
 ) -> None:
+    af3_before = _loaded_af3_modules()
     toml_path = repo_root / "examples" / filename
     raw, _base_dir = load_toml_config(toml_path)
     assert raw["version"] == SCHEMA_VERSION
@@ -44,7 +49,7 @@ def test_static_single_task_example_tomls_resolve(
     assert resolved.effective["loss"]["id"] == expected_loss
     assert resolved.effective["optimizer"]["id"] == expected_opt
     assert len(resolved.effective["problem"]["states"]) >= 1
-    assert "alphafold3" not in sys.modules
+    assert _loaded_af3_modules() - af3_before == set()
 
 
 def test_batch_example_preflight_api_and_cli_read_only(
@@ -53,6 +58,7 @@ def test_batch_example_preflight_api_and_cli_read_only(
     monkeypatch: pytest.MonkeyPatch,
     run_cli,
 ) -> None:
+    af3_before = _loaded_af3_modules()
     monkeypatch.syspath_prepend(str(repo_root))
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
@@ -110,7 +116,7 @@ def test_batch_example_preflight_api_and_cli_read_only(
     cli_doc = json.loads(stdout)
     assert cli_doc["request_status"] == "DONE"
     assert sorted(cli_doc["payload"]["batch_preview"]["backend_plan"]["tasks"].keys()) == sorted(expected_ids)
-    assert "alphafold3" not in sys.modules
+    assert _loaded_af3_modules() - af3_before == set()
 
 
 def test_example_links_and_coverage(repo_root: Path) -> None:

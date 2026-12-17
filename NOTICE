@@ -49,6 +49,31 @@ Documentation Figure Credits
     (https://www.rcsb.org/structure/2DRI; open and closed states of RbsB),
     Small molecules caffeine CFF (https://www.rcsb.org/ligand/CFF), De novo
     design 1QYS (https://www.rcsb.org/structure/1QYS; Top7).
+- docs/assets/sbp-pipeline.svg is an original workflow diagram illustrating
+  built-in SBP Hallucination alongside external full AlphaFold 3, LASErMPNN,
+  and filtering stages.
+- docs/assets/sbp-rbsb-structure.png is rendered in PyMOL from public RCSB PDB
+  crystal structures 1URP (https://www.rcsb.org/structure/1URP; Bjorkman &
+  Mowbray, J. Mol. Biol. 1998) and 2DRI (https://www.rcsb.org/structure/2DRI;
+  Bjorkman et al., J. Biol. Chem. 1994), Chain A.
+- docs/assets/sbp-rbsb-mutable-contact.png and
+  docs/assets/sbp-rbsb-region-partition.png are rendered in PyMOL from public
+  RCSB PDB crystal structure 2DRI (https://www.rcsb.org/structure/2DRI;
+  Bjorkman et al., J. Biol. Chem. 1994), Chain A.
+- docs/assets/sbp-public-atlas-evidence.svg and docs/data/sbp-atlas/ summarize
+  structural-equivalence contact and distance statistics derived from 124
+  native transport SBP complexes across 117 public RCSB PDB entries indexed in
+  docs/data/sbp-atlas/complexes.tsv, plus open-state transfer references 1URP and
+  8WL5 in docs/data/sbp-atlas/open_closed_transfer.tsv (PDB Archive, CC0 1.0).
+
+External Tools Referenced in SBP Documentation (Not Bundled)
+------------------------------------------------------------
+
+- LASErMPNN (MIT License; Fry, Slaw & Polizzi, Nature 2026):
+  https://github.com/polizzilab/LASErMPNN
+- Full AlphaFold 3 inference (Apache-2.0 code; separate model weight and output
+  terms; Abramson et al., Nature 2024):
+  https://github.com/google-deepmind/alphafold3
 
 Historical Release Notices (Preserved from Prior Releases)
 ----------------------------------------------------------

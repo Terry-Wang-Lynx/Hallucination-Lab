@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 426" width="1200" height="426" role="img" aria-labelledby="sbp-pipe-title sbp-pipe-desc">
+  <title id="sbp-pipe-title">Solute Binding Protein (SBP) Design workflow</title>
+  <desc id="sbp-pipe-desc">Six-step SBP Design workflow in two rows. Row 1 shows manual region selection (Choose regions) feeding into Hallucination inside the solid deep-blue Hallucination Lab box, which optimizes a shared sequence across apo and holo AlphaFold 3 distograms and outputs sequences. Row 2 sits inside a dashed External tools frame showing AF3 structures (3D apo and holo backbones with ligand), LASErMPNN (core tied dual-state sequence redesign), AF3 query-only screening, and AF3 + MSA verification.</desc>
+
+  <defs>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 L 2.8 5 Z" fill="#203f63"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 L 2.8 5 Z" fill="#5c6b7a"/>
+    </marker>
+  </defs>
+
+  <!-- Pure white academic canvas -->
+  <rect x="0" y="0" width="1200" height="426" fill="#ffffff"/>
+
+  <!-- ===================================================================== -->
+  <!-- ROW 1: CHOOSE REGIONS  -->  HALLUCINATION (Hallucination Lab)         -->
+  <!-- ===================================================================== -->
+
+  <!-- Step 1: Choose regions (manual setup, outside software box) -->
+  <rect x="116" y="44" width="388" height="122" rx="8" ry="8" fill="#ffffff" stroke="#8a99a8" stroke-width="1.6"/>
+  <text x="142" y="82" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="19" font-weight="700" fill="#1f2933">1. Choose regions</text>
+  <text x="142" y="112" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#475569">Reference SBP scaffold and target ligand</text>
+  <text x="142" y="137" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#475569">Mutable pocket, contact windows, hinge</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="504" y1="105" x2="574" y2="105" stroke="#203f63" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+
+  <!-- Step 2: Hallucination (ONLY built-in step — solid Hallucination Lab box) -->
+  <rect x="582" y="44" width="502" height="122" rx="8" ry="8" fill="#f4f8fc" stroke="#203f63" stroke-width="2.2"/>
+  <rect x="604" y="29" width="164" height="28" rx="4" ry="4" fill="#203f63"/>
+  <text x="686" y="48" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="700" text-anchor="middle" fill="#ffffff">Hallucination Lab</text>
+
+  <text x="608" y="86" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="19" font-weight="700" fill="#203f63">2. Hallucination</text>
+  <text x="608" y="116" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#2b3b4c">Optimize shared sequence on apo &amp; holo AF3 distograms</text>
+  <text x="608" y="141" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#2b3b4c">Outputs candidate sequences and distograms</text>
+
+  <!-- ===================================================================== -->
+  <!-- ROW 2: EXTERNAL TOOLS (Steps 3 -> 4 -> 5 -> 6)                        -->
+  <!-- ===================================================================== -->
+  <rect x="28" y="226" width="1144" height="174" rx="10" ry="10" fill="#fafbfc" stroke="#96a4b2" stroke-width="1.8" stroke-dasharray="8 5"/>
+  <rect x="50" y="211" width="136" height="28" rx="4" ry="4" fill="#ffffff" stroke="#8c9aa8" stroke-width="1.3"/>
+  <text x="118" y="230" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="700" text-anchor="middle" fill="#465564">External tools</text>
+
+  <!-- Connector: Step 2 (Row 1) -> Step 3 (Row 2 left) carrying sequences -->
+  <path d="M 833,166 V 192 H 224 V 251" fill="none" stroke="#203f63" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <rect x="448" y="179" width="110" height="24" rx="4" ry="4" fill="#ffffff"/>
+  <text x="503" y="196" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="700" text-anchor="middle" fill="#203f63">sequences</text>
+
+  <!-- Step 3: AF3 structures -->
+  <rect x="50" y="259" width="230" height="118" rx="8" ry="8" fill="#ffffff" stroke="#7d8c9b" stroke-width="1.6"/>
+  <text x="70" y="294" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#1f2933">3. AF3 structures</text>
+  <text x="70" y="324" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">Predict 3D apo &amp; holo</text>
+  <text x="70" y="347" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">backbones + ligand</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="280" y1="318" x2="326" y2="318" stroke="#5c6b7a" stroke-width="2.2" marker-end="url(#arr-slate)"/>
+
+  <!-- Step 4: LASErMPNN (Core step highlight) -->
+  <rect x="334" y="259" width="256" height="118" rx="8" ry="8" fill="#f4f8fc" stroke="#203f63" stroke-width="2.2"/>
+  <text x="354" y="294" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#203f63">4. LASErMPNN</text>
+  <rect x="518" y="274" width="54" height="23" rx="4" ry="4" fill="#203f63"/>
+  <text x="545" y="290" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" text-anchor="middle" fill="#ffffff">Core</text>
+  <text x="354" y="324" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#2b3b4c">Tied apo + holo redesign</text>
+  <text x="354" y="347" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#2b3b4c">Ligand-aware sequence IF</text>
+
+  <!-- Arrow 4 -> 5 -->
+  <line x1="590" y1="318" x2="636" y2="318" stroke="#5c6b7a" stroke-width="2.2" marker-end="url(#arr-slate)"/>
+
+  <!-- Step 5: AF3 query-only -->
+  <rect x="644" y="259" width="234" height="118" rx="8" ry="8" fill="#ffffff" stroke="#7d8c9b" stroke-width="1.6"/>
+  <text x="664" y="294" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#1f2933">5. AF3 query-only</text>
+  <text x="664" y="324" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">No-extra-MSA screen</text>
+  <text x="664" y="347" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">Fold, switching &amp; pocket</text>
+
+  <!-- Arrow 5 -> 6 -->
+  <line x1="878" y1="318" x2="924" y2="318" stroke="#5c6b7a" stroke-width="2.2" marker-end="url(#arr-slate)"/>
+
+  <!-- Step 6: AF3 + MSA -->
+  <rect x="932" y="259" width="218" height="118" rx="8" ry="8" fill="#ffffff" stroke="#7d8c9b" stroke-width="1.6"/>
+  <text x="952" y="294" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#1f2933">6. AF3 + MSA</text>
+  <text x="952" y="324" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">With-MSA verification</text>
+  <text x="952" y="347" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">Check pose &amp; switching</text>
+</svg>
