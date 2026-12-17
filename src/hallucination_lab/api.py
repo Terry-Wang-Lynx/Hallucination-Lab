@@ -128,6 +128,7 @@ from hallucination_lab.contracts import (
     find_fast_cuda_config_incompatibility,
     freeze_json_value,
     legacy_default_implementation_for_tier,
+    resolve_eval_seed,
     sha256_canonical_json,
     tier_for_implementation,
     validate_candidate_version_contract,
@@ -1801,7 +1802,7 @@ def _prepare_resume_components(
 
         run_cfg = resolved.effective["run"]
         root_seed = int(run_cfg["root_seed"])
-        eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
+        eval_seed = resolve_eval_seed(root_seed, run_cfg.get("eval_seed"))
         probe_adapter = (
             _build_saved_model_probe(resolved, saved_compat) if active_adapter is None else active_adapter
         )
@@ -2111,8 +2112,7 @@ def score(
 
                 fast_cuda_start = snapshot_fast_cuda_execution(active_adapter)
                 run_cfg = resolved.effective["run"]
-                root_seed = int(run_cfg["root_seed"])
-                eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
+                eval_seed = resolve_eval_seed(int(run_cfg["root_seed"]), run_cfg.get("eval_seed"))
                 retain_distos = bool(run_cfg.get("retain_distograms", _schema_default("run.retain_distograms")))
                 return_aux = bool(run_cfg.get("return_aux_embeddings", _schema_default("run.return_aux_embeddings")))
 
@@ -2437,7 +2437,7 @@ def resume(
                     assert active_adapter is not None
                     run_cfg = resolved.effective["run"]
                     root_seed = int(run_cfg["root_seed"])
-                    eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
+                    eval_seed = resolve_eval_seed(root_seed, run_cfg.get("eval_seed"))
                     resume_ctx = prepare_and_verify_resume_state(
                         snapshot_bundle=bundle,
                         resolved_config=resolved,

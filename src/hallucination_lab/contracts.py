@@ -112,6 +112,7 @@ from hallucination_lab._contracts_env import (
     normalize_cuda_grad_precision as normalize_cuda_grad_precision,
     resolve_adapter_cuda_grad_precision as resolve_adapter_cuda_grad_precision,
     resolve_default_precision_tier as resolve_default_precision_tier,
+    resolve_eval_seed as resolve_eval_seed,
     resolve_execution_plan as resolve_execution_plan,
     resolve_tier_and_implementation as resolve_tier_and_implementation,
     summarize_prepared_msa_selection as summarize_prepared_msa_selection,

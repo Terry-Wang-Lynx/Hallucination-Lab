@@ -73,6 +73,7 @@ from hallucination_lab.contracts import (
     ScheduleProtocol,
     ScheduleState,
     configure_deterministic_xla_flags,
+    resolve_eval_seed,
     resolve_execution_plan,
     validate_persisted_rng_state_strict,
     validate_persisted_schedule_state_strict,
@@ -2064,7 +2065,7 @@ def _execute_managed_run(
     run_cfg = resolved_config.effective["run"]
     model_cfg_eff = resolved_config.effective.get("model", {})
     root_seed = int(run_cfg["root_seed"])
-    eval_seed = root_seed if run_cfg.get("eval_seed") is None else int(run_cfg["eval_seed"])
+    eval_seed = resolve_eval_seed(root_seed, run_cfg.get("eval_seed"))
 
     eff_impl, eff_cgp = resolve_effective_model_options(
         resolved_config,

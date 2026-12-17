@@ -18,7 +18,13 @@ from hallucination_lab.config import (
     resolve_config,
     resolve_run_config,
 )
-from hallucination_lab.contracts import ERROR_EXIT_CODES, ErrorCode, HallucinationLabError
+from hallucination_lab.contracts import (
+    ERROR_EXIT_CODES,
+    ErrorCode,
+    HallucinationLabError,
+    VALID_OPERATIONS,
+    resolve_eval_seed,
+)
 
 
 def test_cli_version_and_help(run_cli, pyproject_meta: dict) -> None:
@@ -218,3 +224,28 @@ def test_cli_set_rejects_immutable_version_override(run_cli, minimal_config_path
     assert doc["error"]["code"] == ErrorCode.CONFIG.value
     assert doc["error"]["field"] == "version"
     assert doc["error"]["phase"] == "config.overrides"
+
+
+@pytest.mark.parametrize(
+    ("argv", "prefix"),
+    [([], "Missing required CLI operation"), (["unknown-op"], "Unsupported CLI operation")],
+)
+def test_cli_operation_error_lists_valid_operations(run_cli, argv: list[str], prefix: str) -> None:
+    rc, out, err = run_cli(argv)
+    assert out == "" and rc == ERROR_EXIT_CODES[ErrorCode.USAGE]
+    doc = json.loads(err)
+    assert doc["error"]["code"] == ErrorCode.USAGE.value
+    assert doc["error"]["field"] == "operation"
+    assert "batch" in VALID_OPERATIONS
+    expected_ops = ", ".join(VALID_OPERATIONS)
+    assert doc["error"]["message"] == f"{prefix}; expected one of {expected_ops}."
+
+
+def test_resolve_eval_seed_fallback_and_config_preservation(minimal_config_path: Path) -> None:
+    assert (resolve_eval_seed(17), resolve_eval_seed(17, None), resolve_eval_seed(17, 0), resolve_eval_seed(17, 23)) == (17, 17, 0, 23)
+    eff_none = resolve_config(config_path=minimal_config_path, overrides={"run": {"root_seed": 17}}, operation="run").effective["run"]
+    eff_zero = resolve_config(config_path=minimal_config_path, overrides={"run": {"root_seed": 17, "eval_seed": 0}}, operation="run").effective["run"]
+    assert eff_none["eval_seed"] is None and resolve_eval_seed(eff_none["root_seed"], eff_none["eval_seed"]) == 17
+    assert eff_zero["eval_seed"] == 0 and resolve_eval_seed(eff_zero["root_seed"], eff_zero["eval_seed"]) == 0
+    assert RunConfig(root_seed=17).to_mapping()["eval_seed"] is None
+    assert RunConfig(root_seed=17, eval_seed=0).to_mapping()["eval_seed"] == 0

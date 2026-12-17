@@ -48,6 +48,7 @@ from hallucination_lab.contracts import (
     configure_deterministic_xla_flags,
     extract_msa_selection_digests,
     freeze_json_value,
+    resolve_eval_seed,
     resolve_execution_plan,
 )
 from hallucination_lab.results import (
@@ -487,7 +488,7 @@ def score_candidate(
     effective_eval_seed = (
         eval_seed
         if eval_seed is not None
-        else (run_cfg.eval_seed if run_cfg.eval_seed is not None else run_cfg.root_seed)
+        else resolve_eval_seed(run_cfg.root_seed, run_cfg.eval_seed)
     )
     effective_aux = (
         run_cfg.return_aux_embeddings

@@ -1223,6 +1223,11 @@ def build_execution_backend_preview(effective_cfg: Mapping[str, Any] | None) -> 
     }
 
 
+def resolve_eval_seed(root_seed: int, eval_seed: int | None = None) -> int:
+    """Return ``eval_seed`` when explicitly set, otherwise fall back to ``root_seed``."""
+    return root_seed if eval_seed is None else eval_seed
+
+
 # ---------------------------------------------------------------------------
 # Fixed MSA selection seed and provenance summary
 # ---------------------------------------------------------------------------

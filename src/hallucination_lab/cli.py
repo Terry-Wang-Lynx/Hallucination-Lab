@@ -29,6 +29,7 @@ from hallucination_lab.contracts import (
     Request,
     RequestStatus,
     SCHEMA_VERSION,
+    VALID_OPERATIONS,
     VALID_OPERATION_SET,
     receipt_to_dict,
 )
@@ -37,6 +38,10 @@ from hallucination_lab.contracts import (
 # ---------------------------------------------------------------------------
 # Safe static CLI metadata & option specifications
 # ---------------------------------------------------------------------------
+
+_VALID_OPERATIONS_LIST = ", ".join(VALID_OPERATIONS)
+_MISSING_OPERATION_MSG = f"Missing required CLI operation; expected one of {_VALID_OPERATIONS_LIST}."
+_UNSUPPORTED_OPERATION_MSG = f"Unsupported CLI operation; expected one of {_VALID_OPERATIONS_LIST}."
 
 _FLAG_TO_FIELD: dict[str, str] = {
     "--operation": "inputs.target_operation",
@@ -238,10 +243,7 @@ def _sanitize_argparse_error(message: str) -> tuple[str, str]:
         after = msg.split("the following arguments are required:", 1)[1]
         raw_parts = [p.strip() for p in after.split(",")]
         if "<operation>" in raw_parts:
-            return (
-                "operation",
-                "Missing required CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export, batch.",
-            )
+            return ("operation", _MISSING_OPERATION_MSG)
         safe_flags = sorted(
             (tok for tok in raw_parts if tok in _FLAG_TO_FIELD),
             key=lambda tok: _FLAG_TO_FIELD[tok],
@@ -254,10 +256,7 @@ def _sanitize_argparse_error(message: str) -> tuple[str, str]:
         return ("cli", "Missing required CLI argument(s).")
 
     if "invalid choice:" in msg:
-        return (
-            "operation",
-            "Unsupported CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export, batch.",
-        )
+        return ("operation", _UNSUPPORTED_OPERATION_MSG)
 
     if "unrecognized arguments:" in msg or "ambiguous option:" in msg:
         return ("cli", "Unrecognized CLI option or positional argument.")
@@ -648,10 +647,7 @@ def _parse_argv_to_request(
     tokens, file paths, or secret values.
     """
     if not raw_argv:
-        raise _CliUsageError(
-            "Missing required CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export.",
-            field="operation",
-        )
+        raise _CliUsageError(_MISSING_OPERATION_MSG, field="operation")
 
     cmd = raw_argv[0]
     if cmd not in VALID_OPERATION_SET:
@@ -659,10 +655,7 @@ def _parse_argv_to_request(
             raise _CliUsageError("Unexpected value supplied to a no-value CLI option.", field="cli")
         if cmd.startswith("-"):
             raise _CliUsageError("Unrecognized CLI option or positional argument.", field="cli")
-        raise _CliUsageError(
-            "Unsupported CLI operation; expected one of check, score, run, status, checkpoint, resume, stop, export, batch.",
-            field="operation",
-        )
+        raise _CliUsageError(_UNSUPPORTED_OPERATION_MSG, field="operation")
 
     spec = _SUBCOMMAND_SPECS[cmd]
     all_flags = spec.single_flags | spec.multi_flags
