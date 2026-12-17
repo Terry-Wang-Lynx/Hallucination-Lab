@@ -56,7 +56,8 @@ Historical Release Notices (Preserved from Prior Releases)
 The notices below are preserved from earlier repository releases (through
 commit c9a92537a3132085cc67f3e39b841c33256b9b0e / 0.3.0rc4). The former paths
 src/hallucination_lab/backends/_af3/, optional AF2 backend, and native_cuda/
-are not part of the current source tree.
+are not part of the current source tree. The historical notices that follow
+are quoted verbatim from those prior releases for attribution continuity.
 
 The internal AF3 adapter includes modified code from AlphaFold3 Hallucination
 (Copyright 2026 AlphaFold3 Hallucination Contributors, Apache-2.0), formerly

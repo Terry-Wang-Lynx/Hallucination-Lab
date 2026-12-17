@@ -1,15 +1,4 @@
-"""CPU FP64 mathematical tests for SequenceRepresentation & MultistateBinder.
-
-Tests independent closed-form formulas, analytic Jacobians, multi-h central finite
-differences (O(h^2) convergence on smooth analytic paths only; never FD across
-argmax discontinuities), strict exact-primal custom_jvp STE, logits_argmax vs
-probs_argmax tie behavior, pre_temp vs post_temp aa_bias, allowed_aa_mask
-isolation, non-first-chain chain-local DesignBinding conversion, fixed-region
-immutability, and conservative active-route DiffDeclaration.
-
-NOTE: These are CPU FP64 unit tests for mathematical correctness of representation
-and binding modules. They do NOT substitute for real AF3 forward/gradient tests.
-"""
+"""CPU FP64 unit tests for SequenceRepresentation, MultistateBinder, analytic Jacobians, and custom_jvp STE."""
 
 from __future__ import annotations
 
@@ -52,7 +41,7 @@ from hallucination_lab.core.representation import (
 )
 from hallucination_lab.core.schedule import make_schedule_state
 
-# Frozen pre-test FP64 tolerances (T1/T2)
+# Fixed FP64 numerical tolerances
 EXACT_ZERO = 0.0
 FP64_ANALYTIC_ATOL = 1e-12
 FP64_ANALYTIC_RTOL = 1e-12
@@ -355,7 +344,7 @@ def test_multi_h_central_fd_convergence_on_analytic_representation() -> None:
         trunc_errs.append(abs(ad_dir - fd_dir))
     assert trunc_errs[1] < trunc_errs[0] / 50.0, f"Expected O(h^2) truncation convergence, got {trunc_errs}"
 
-    # Verify frozen T2 grid h in {1e-5, 1e-6, 1e-7} (near IEEE FP64 optimal h* ~ eps^(1/3) ~ 6e-6).
+    # Verify grid h in {1e-5, 1e-6, 1e-7} (near IEEE FP64 optimal h* ~ eps^(1/3) ~ 6e-6).
     errs = []
     for h in FD_H_GRID:
         dp = {k: dv[k] + h * v_dir[k] for k in dv}
@@ -436,7 +425,7 @@ def test_custom_jvp_ste_exact_zero_primal_residual_and_explicit_proxy_jacobians(
     g_id_ref = np.where(mask0_np, w_out, 0.0)
     np.testing.assert_allclose(np.asarray(g_id), g_id_ref, atol=FP64_ANALYTIC_ATOL, rtol=FP64_ANALYTIC_RTOL)
 
-    # 3. ste_backend="none" -> model path grad == 0.0, BUT direct vars Loss term preserved (r1a #2)!
+    # 3. ste_backend="none" -> model path grad == 0.0, while direct vars Loss term is preserved
     rp_none = SeqRepresentationParams(
         mode="hard", alpha=2.0, temperature=0.5, soft_weight=1.0, hard_weight=1.0,
         ste_backend="none", allowed_aa_mask={"v0": mask0_np},
@@ -689,7 +678,7 @@ def test_active_route_diff_declaration_and_aa_bias_validation() -> None:
     g_cont_ref = 2.0 * np.einsum("ijb,ij->ib", _independent_softmax_jacobian_np(p0_u), w)
     np.testing.assert_allclose(np.asarray(g_cont_smooth), g_cont_ref, atol=FP64_ANALYTIC_ATOL, rtol=FP64_ANALYTIC_RTOL)
 
-    # 2. Regression for B4: mode="hard" + ste_backend="identity" + ALL THREE model channels "soft"
+    # 2. Regression: mode="hard" + ste_backend="identity" + all three model channels "soft"
     #    MUST NOT falsely report "analytic" because direct Loss access to continuous_seq/hard_one_hot uses identity STE!
     rp_hard_id_soft_ch = SeqRepresentationParams(
         mode="hard",

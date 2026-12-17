@@ -1,13 +1,16 @@
-"""Minimal single-bin Distogram probe losses for verifying the engine pipeline.
+r"""Minimal single-bin distogram losses for testing the workflow.
 
-These losses compute the mean (or mean squared) probability of a single middle
-Distogram distance bin across all valid token pairs. They do not optimize
-binding affinity, structure quality, or biological function; they exist solely
-to verify end-to-end forward/backward execution, variable updates, fixed-region
-invariance, pure-hard scoring, checkpoint/resume, and export.
+These losses compute the mean (or mean squared) probability of one distogram
+distance bin across all valid token pairs. They do not optimize binding
+affinity, structure quality, or biological function; they only check end-to-end
+execution, parameter updates, fixed regions, discrete scoring, resume, and
+export.
 
-Usage from CLI (requires ``PYTHONPATH=.`` or installed package on ``sys.path``):
-    hallucination-lab check --operation run \
+Run from the source repository root with ``PYTHONPATH="$PWD"``; the wheel does
+not include ``examples/``.
+
+CLI example:
+    PYTHONPATH="$PWD" hallucination-lab check --operation run \
         --config examples/vhh_alfa_probe.toml \
         --set 'model.weights_path="/path/to/af3.bin"' \
         --loss-impl examples.probe_loss:build_distogram_bin_probe

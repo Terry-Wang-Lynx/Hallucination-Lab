@@ -526,7 +526,7 @@ def _build_parser(
 # ---------------------------------------------------------------------------
 
 def _parse_set_overrides(raw_sets: Sequence[str]) -> dict[str, Any]:
-    """Validate Stage 1 USAGE structure of ``--set`` flags deterministically; defer TOML literal decode to Phase 3c.
+    """Validate usage structure of ``--set`` flags deterministically; defer TOML literal decoding to override validation.
 
     Collects syntax and duplicate/parent-child USAGE collisions across all ``--set``
     flags and delegates nesting/raw-key sorting/safe-field redaction to
@@ -604,14 +604,6 @@ def _collect_named_bindings(raw_items: Sequence[str], flag_name: str) -> tuple[d
     return out, errs
 
 
-def _parse_var_seqs(raw_var_seqs: Sequence[str]) -> dict[str, str]:
-    var_seqs, errs = _collect_var_seqs(raw_var_seqs)
-    if errs:
-        errs.sort()
-        raise _CliUsageError(errs[0], field="var_seq")
-    return var_seqs
-
-
 def _looks_like_option_token(tok: str) -> bool:
     """Return True if ``tok`` starts a CLI option (or ``--``) rather than a value token."""
     return tok.startswith("-") and tok != "-" and _ARGPARSE_NEG_NUM_RE.fullmatch(tok) is None
@@ -654,13 +646,13 @@ def _parse_argv_to_request(
     *,
     extensions: ExtensionBindings | None = None,
 ) -> Request:
-    """Parse CLI argv into a ``Request``, merging all CLI + API Stage 1 USAGE errors deterministically.
+    """Parse CLI argv into a ``Request``, merging all CLI and API usage errors deterministically.
 
     Never fails fast on the first duplicate flag, missing value, unknown flag,
     mutual exclusion, ``--var-seq`` error, ``--set`` collision, or request-level
     USAGE error (empty paths, invalid ``check --operation``, unsupported/conflicting
     inputs, extension locator syntax/conflicts). Selects the lexicographically smallest
-    real field across the entire Stage 1 USAGE set without ever echoing untrusted
+    real field across the entire usage validation set without ever echoing untrusted
     tokens, file paths, or secret values.
     """
     if not raw_argv:
@@ -684,7 +676,7 @@ def _parse_argv_to_request(
     all_flags = spec.single_flags | spec.multi_flags
     tokens = raw_argv[1:]
 
-    # Each collected Stage 1 USAGE entry: (sort_key, safe_diagnostic)
+    # Each collected usage validation entry: (sort_key, safe_diagnostic)
     usage_errs: list[tuple[str, Diagnostic]] = []
     seen_single: set[str] = set()
     missing_val_single_flags: set[str] = set()
@@ -782,7 +774,7 @@ def _parse_argv_to_request(
     for v_msg in var_seq_errs:
         usage_errs.append(("inputs.candidate", _cli_usage_diag("var_seq", v_msg)))
 
-    # 4. --set Stage 1 USAGE syntax / duplicate / parent-child checks (all collected)
+    # 4. --set usage syntax, duplicate, and parent-child checks (all collected)
     overrides: dict[str, Any] = {}
     raw_sets = parsed_multi.get("--set", [])
     if raw_sets:
@@ -811,7 +803,7 @@ def _parse_argv_to_request(
             if b_map:
                 parsed_bindings[b_key] = b_map
 
-    # 5. Merge shared API Stage 1 USAGE rules (single source of truth; no business logic duplication)
+    # 5. Merge shared API request usage rules (reusing shared validation logic)
     candidate_inputs: dict[str, Any] = {
         _FLAG_TO_INPUT_KEY[flag]: val for flag, val in parsed_single.items()
     }

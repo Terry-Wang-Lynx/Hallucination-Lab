@@ -1062,7 +1062,7 @@ def _plan_batch_backend_allocator(
     tasks: Sequence[Mapping[str, Any]],
     fail_fast_on_config_error: bool,
 ) -> dict[str, Any]:
-    """Resolve planned task backends purely on CPU (zero JAX/GPU) to choose startup allocator policy."""
+    """Resolve planned task backends on CPU without importing JAX or touching the GPU."""
     t0 = time.perf_counter()
     cuda_task_ids: list[str] = []
     jax_task_ids: list[str] = []
@@ -1294,7 +1294,7 @@ def _resolve_task_extension_bindings(
     task_extensions: Mapping[str, ExtensionBindings] | None,
     named_extensions: Mapping[str, ExtensionBindings] | None,
 ) -> tuple[dict[str, str], ExtensionBindings | None]:
-    """Resolve per-task extensions strictly from explicit caller bindings (zero config-file imports)."""
+    """Resolve per-task extensions strictly from explicit caller bindings without importing from config files."""
     task_id = task["task_id"]
     task_refs = task.get("extension_refs") or {}
     role_specs = (

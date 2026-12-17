@@ -8,8 +8,8 @@ import pytest
 
 from hallucination_lab import _batch
 from hallucination_lab.contracts import ErrorCode, HallucinationLabError, RunStatus, SCHEMA_VERSION
-from tests.m4_fixtures.configs import make_compact_single_state_config
-from tests.unit.test_m4_repair_v12_storage import _build_complete_run
+from tests.support.configs import make_compact_single_state_config
+from tests.unit.test_runtime_artifact_checks import _build_complete_run
 
 
 def _spec(**options):

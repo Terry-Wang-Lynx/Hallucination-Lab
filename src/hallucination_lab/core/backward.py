@@ -266,10 +266,10 @@ def _get_adapter_caches(
     adapter: Any,
 ) -> tuple[OrderedDict[Any, Any], OrderedDict[Any, Any], OrderedDict[Any, Any]]:
     """Bounded LRU caches stored on adapter so repeated run_in_memory passes stay compile-free."""
-    caches = getattr(adapter, "_pr2_bwd_caches", None)
+    caches = getattr(adapter, "_backward_caches", None)
     if caches is None:
         caches = (OrderedDict(), OrderedDict(), OrderedDict())
-        setattr(adapter, "_pr2_bwd_caches", caches)
+        setattr(adapter, "_backward_caches", caches)
     return caches
 
 
@@ -407,7 +407,7 @@ class BackwardEngine(BackwardProtocol):
                     )
                 )
 
-        # Build step-dependent concrete read-only masks BEFORE differentiation (zero tracer->numpy).
+        # Build concrete read-only step masks before differentiation so traced arrays are never converted to NumPy.
         step_masks: dict[StateId, StateMasks] = {
             sid: make_step_masks(prepared.static_masks[sid], atom_maps[sid])
             for sid in state_ids
@@ -512,7 +512,7 @@ class BackwardEngine(BackwardProtocol):
                 return_aux_embeddings=return_aux_embeddings,
             )
 
-        # Host-side finiteness & provenance validation (NEVER silent zeroing!)
+        # Validate finiteness and provenance on the host rather than silently zeroing invalid values.
         _check_forward_outputs_finite(forward_outs)
         validate_loss_output(
             loss_out,
@@ -947,9 +947,10 @@ class BackwardEngine(BackwardProtocol):
 
 
     # -----------------------------------------------------------------------
-    # Accelerated paths keep the requested precision.
-    # pre-trunk JIT (rep+bind & assemble_diff) + device-cached static/atom/identity
-    # packing + exact live native compute_loss (zero stale proto metadata).
+    # Accelerated paths keep the requested precision:
+    # compiled representation, binding, and feature assembly; device-cached
+    # static, atom, and identity packing; and live native compute_loss using
+    # current-step metadata rather than cached compile-time metadata.
     # -----------------------------------------------------------------------
 
     @staticmethod
@@ -1135,7 +1136,7 @@ class BackwardEngine(BackwardProtocol):
                         b_meta.diff_declaration,
                         b_meta.version,
                     )
-                # Store ONLY pure-static non-array metadata (zero JAX arrays / tracers!).
+                # Store static non-array metadata only, without JAX arrays or tracers.
                 meta_box["rep_static_meta"] = (
                     rep_meta.mode,
                     rep_meta.diff_declaration,
@@ -1258,18 +1259,18 @@ class BackwardEngine(BackwardProtocol):
         entry = asm_cache.get(asm_key)
         if entry is None:
             meta_box: dict[str, Any] = {}
-            proto_atom = atom_s
-            proto_ident = ident_s
-            proto_mode = eff_mode
+            captured_atom = atom_s
+            captured_ident = ident_s
+            captured_mode = eff_mode
             rep_params = eff_rp
             import numpy as np  # noqa: PLC0415
 
-            proto_rp = rep_params
+            captured_rp = rep_params
             # FeatureStrategy.assemble_step_features never reads binding_s.hard_aa_ids;
             # use a static dummy numpy array so _jit_asm never captures dynamic JAX arrays.
             dummy_hard = np.zeros((int(topo_s.num_residues),), dtype=np.int32)
             dummy_hard.setflags(write=False)
-            proto_bmeta = SeqBindingMeta(
+            captured_bmeta = SeqBindingMeta(
                 state_id=bind_meta_s.state_id,
                 hard_aa_ids=dummy_hard,
                 diff_declaration=bind_meta_s.diff_declaration,
@@ -1279,17 +1280,17 @@ class BackwardEngine(BackwardProtocol):
 
             @jax.jit
             def _jit_asm(b_num: SeqBindingNumeric) -> StepFeaturesDiff:
-                b_s = unpack_seq_binding(b_num, proto_bmeta)
+                b_s = unpack_seq_binding(b_num, captured_bmeta)
                 fs = static_fs.assemble_step_features(
                     static_s,
                     topo_s,
                     static_masks_s,
-                    proto_atom,
-                    proto_ident,
+                    captured_atom,
+                    captured_ident,
                     b_s,
                     aa_alphabet,
-                    proto_mode,
-                    proto_rp,
+                    captured_mode,
+                    captured_rp,
                 )
                 meta_box["feats_decl"] = fs.diff_declaration
                 return StepFeaturesDiff(
@@ -1593,7 +1594,7 @@ class BackwardEngine(BackwardProtocol):
         )
         hard_ids_in, alpha_arr, temp_arr, ws_arr, wh_arr, bias_in, mask_in = rb_dyn_args
 
-        # Pre-pack device-cached aux/atoms/identities outside AD trace (zero per-step H2D copies).
+        # Pre-pack cached static, atom, and identity arrays outside the autodiff trace to avoid per-step host-to-device copies.
         aux_packed: dict[StateId, Any] = {}
         atom_packed: dict[StateId, AtomFeaturesNumeric] = {}
         ident_packed: dict[StateId, IdentityNumeric] = {}

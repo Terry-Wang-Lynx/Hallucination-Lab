@@ -125,7 +125,7 @@ def validate_af3_precision_policy(precision_policy: PrecisionPolicy) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Parameter loading & strict 173-scope zero-Diffusion pruning
+# Parameter loading and 173-scope trunk/distogram parameter pruning
 # ---------------------------------------------------------------------------
 
 def _is_trunk_or_distogram_scope(scope: str) -> bool:
@@ -168,7 +168,7 @@ def _stream_af3_jax_params(
     if not path.exists():
         raise FileNotFoundError(f"AF3 weights path does not exist: {path}")
 
-    from hallucination_lab.core.sbp_cuda_fast import resolve_af3_model_files  # noqa: PLC0415
+    from hallucination_lab.core.cuda_runtime import resolve_af3_model_files  # noqa: PLC0415
 
     model_files, is_compressed = resolve_af3_model_files(path, model_name=model_name)
 
@@ -302,7 +302,7 @@ def load_af3_distogram_params(
     if not path.exists():
         raise FileNotFoundError(f"AF3 weights path does not exist: {path}")
 
-    from hallucination_lab.core.sbp_cuda_fast import (  # noqa: PLC0415
+    from hallucination_lab.core.cuda_runtime import (  # noqa: PLC0415
         resolve_af3_model_files,
         try_resolve_verified_bundle,
     )
@@ -539,7 +539,7 @@ def _wrap_compiled_with_canonical_vjp(raw_jit):
 
     Both plain forward (scoring) and reverse-mode AD (``value_and_grad`` / ``vjp``) execute the
     exact same ``jax.vjp`` linearization over ``diff``, and backward invokes the exact pullback
-    from that same linearization (zero stop_gradient, zero value splicing, zero algorithm,
+    from that same linearization (without stop_gradient, value splicing, or algorithm,
     weight, dtype, GLU, or RNG modification). Requires eager outer dispatch (as in
     ``AF3Adapter.forward`` and ``BackwardEngine``); outer ``jax.jit`` can DCE unused residuals.
     """
@@ -1150,8 +1150,8 @@ class _DifferentiableEvoformer(hk.Module):
             mask_trunc = aux.msa_mask[trunc_idx]
             is_query_trunc = aux.is_query_cell[trunc_idx]
         elif self.msa_sampling == "fixed":
-            # Fixed-MSA mode: background MSA rows were deterministically selected ONCE at
-            # Tier 0 per (root_seed, state_id) with valid rows packed contiguously before
+            # Fixed-MSA mode: background MSA rows were deterministically selected once during
+            # input preparation per (root_seed, state_id) with valid rows packed contiguously before
             # trailing padding. Reuse the exact prefix [:num_msa] across steps, recycles,
             # scoring, forward/backward recomputation, and resume without per-recycle
             # shuffle_msa resampling, while keeping dynamic query injection & other RNG intact.
@@ -1480,7 +1480,7 @@ class _AF3DistogramModule(hk.Module):
         else:
             raise ValueError(f"Unsupported recycle_grad_mode: {self.recycle_grad_mode!r}")
 
-        # Official DistogramHead (zero DiffusionHead, zero ConfidenceHead).
+        # Official DistogramHead only (without DiffusionHead or ConfidenceHead).
         dgram_raw = distogram_head.DistogramHead(
             self.disto_config, self.global_config, name="distogram_head"
         )(batch, embeddings, return_distogram=True)  # type: ignore[arg-type]
@@ -1698,7 +1698,7 @@ class _AF3HeadModule(hk.Module):
 
 
 # ---------------------------------------------------------------------------
-# Public AF3Adapter with Tier 1b Compilation Cache (zero dynamic digests in key)
+# Public AF3Adapter with compilation cache (dynamic digests excluded from cache keys)
 # ---------------------------------------------------------------------------
 
 @dataclasses.dataclass(frozen=True)
@@ -1974,9 +1974,9 @@ class AF3Adapter:
             cuda_grad_precision=cuda_grad_precision,
         )
         eff_compute_backend: ComputeBackend = plan["effective_compute_backend"]
-        default_m2_remat = eff_compute_backend == "pr2_m2"
-        eff_remat_msa = default_m2_remat if remat_msa_stack is None else bool(remat_msa_stack)
-        eff_remat_tpl = default_m2_remat if remat_template is None else bool(remat_template)
+        default_remat = eff_compute_backend == "pr2_m2"
+        eff_remat_msa = default_remat if remat_msa_stack is None else bool(remat_msa_stack)
+        eff_remat_tpl = default_remat if remat_template is None else bool(remat_template)
         if eff_compute_backend != "pr2_m2" and (eff_remat_msa or eff_remat_tpl):
             raise ValueError(
                 f"compute_backend={eff_compute_backend!r} keeps the non-rematerialized MSA/template trunk "
@@ -2008,8 +2008,8 @@ class AF3Adapter:
         self._cuda_profile: Any = None
         fast_cuda_info: dict[str, Any] | None = None
         if self.implementation in CUDA_IMPLEMENTATIONS and self.compute_backend == "pr2_m2":
-            from hallucination_lab.core.sbp_cuda_fast import (  # noqa: PLC0415
-                SbpCudaFastRuntime,
+            from hallucination_lab.core.cuda_runtime import (  # noqa: PLC0415
+                CudaRuntime,
                 build_fast_cuda_policy_info,
                 cuda_profile_for_implementation,
             )
@@ -2046,11 +2046,11 @@ class AF3Adapter:
                     )
                     if getattr(_shared_fast_cuda_runtime, "runtime_key", None) != expected_rt_key:
                         raise ValueError(
-                            "Shared SbpCudaFastRuntime key mismatch for AF3Adapter view."
+                            "Shared CudaRuntime key mismatch for AF3Adapter view."
                         )
                     self._fast_cuda_runtime = _shared_fast_cuda_runtime
                 else:
-                    self._fast_cuda_runtime = SbpCudaFastRuntime(
+                    self._fast_cuda_runtime = CudaRuntime(
                         bundle,
                         msa_cap=max(1024, self.num_msa),
                         deterministic=profile.deterministic,
@@ -2244,12 +2244,12 @@ class AF3Adapter:
 
     @property
     def compile_key_count(self) -> int:
-        """Number of distinct Tier 1b compiled buckets/configurations cached."""
+        """Number of distinct compiled buckets/configurations cached."""
         return len(self._compiled_fns)
 
     @property
     def total_trace_count(self) -> int:
-        """Total number of JAX JIT traces executed across all Tier 1b keys."""
+        """Total number of JAX JIT traces executed across all compile keys."""
         return sum(self._trace_counts.values())
 
     @property
@@ -2294,9 +2294,9 @@ class AF3Adapter:
             self._stage_init_fns.clear()
             self._stage_recycle_fns.clear()
             self._stage_head_fns.clear()
-            pr2_caches = getattr(self, "_pr2_bwd_caches", None)
-            if isinstance(pr2_caches, tuple):
-                for c in pr2_caches:
+            backward_caches = getattr(self, "_backward_caches", None)
+            if isinstance(backward_caches, tuple):
+                for c in backward_caches:
                     if hasattr(c, "clear"):
                         c.clear()
 
@@ -2323,7 +2323,7 @@ class AF3Adapter:
         msa_query_grad: bool,
         return_aux_embeddings: bool,
     ) -> tuple[Any, ...]:
-        """Unified Tier 1b JIT compile key shared by forward() and forward_prepacked()."""
+        """Unified JIT compile key shared by forward() and forward_prepacked()."""
         return (
             self.precision_policy.policy_digest,
             str(self.precision_tier),
@@ -2355,7 +2355,7 @@ class AF3Adapter:
         recycle_grad_mode: RecycleGradMode,
         return_aux_embeddings: bool,
     ) -> tuple[Any, ...]:
-        """Tier 1b JIT compile key (NEVER includes dynamic digests or num_active_atoms)."""
+        """JIT compile key (never includes dynamic digests or num_active_atoms)."""
         return self._build_compile_key(
             token_bucket=int(feats_s.token_bucket),
             atom_bucket=int(atom_map_s.atom_bucket),
@@ -2446,7 +2446,7 @@ class AF3Adapter:
         return_aux_embeddings: bool,
     ):
         if not self._compiled_fns:
-            # Respect explicit cache clears (e.g. cold-recompile tests calling _compiled_fns.clear()).
+            # Respect explicit cache clears (for example when callers clear _compiled_fns).
             self._raw_compiled_fns.clear()
             self._stage_init_fns.clear()
             self._stage_recycle_fns.clear()
@@ -2924,7 +2924,7 @@ class AF3Adapter:
         topo_s: Any,
         editable_token_mask_np: Any,
     ) -> StepFeaturesAux:
-        """Build or retrieve device-resident ``StepFeaturesAux`` directly from immutable Tier 0 state."""
+        """Build or retrieve device-resident ``StepFeaturesAux`` directly from immutable static state."""
         bg = static_s.background_msa
         tpl = static_s.templates
         bonds = static_s.bonds
@@ -3456,7 +3456,7 @@ class AF3Adapter:
 
         aux_np, aux_content_sha, aux_fin = self._get_fast_cuda_aux_np(aux_p)
         # max_templates == 0 is supported natively via zero-contribution carrier ABI adaptation
-        # (template_total_slots=1, single PackedTemplatePass(repeat=0)) inside sbp_cuda_fast.
+        # (template_total_slots=1, single PackedTemplatePass(repeat=0)) inside cuda_runtime.
         atoms_np, atoms_content_sha, atoms_fin = self._get_fast_cuda_atoms_np(atoms_p)
         ident_np, ident_content_sha, ident_fin = self._get_fast_cuda_ident_np(ident_p)
 
@@ -3465,7 +3465,7 @@ class AF3Adapter:
             if not diff_conc:
                 self._record_fast_cuda_runtime_fallback("traced_non_concrete_diff_multirecycle_unsupported_by_fast_cuda")
                 return None
-            from hallucination_lab.core.sbp_cuda_fast import (  # noqa: PLC0415
+            from hallucination_lab.core.cuda_runtime import (  # noqa: PLC0415
                 check_fast_cuda_recycle_msa_compatibility,
             )
 
@@ -3760,7 +3760,7 @@ class AF3Adapter:
             if not isinstance(sel_dig, str) or not sel_dig.strip():
                 raise ValueError(
                     "Fixed MSA features require a verified non-empty msa_selection_digest "
-                    "from Tier 0 fixed-MSA preparation."
+                    "from static fixed-MSA preparation."
                 )
 
         key = self._build_compile_key(
@@ -3884,7 +3884,7 @@ class AF3Adapter:
                 f"AF3Adapter.msa_sampling={self.msa_sampling!r}; refusing silent strategy mismatch."
             )
         # O(1) shape + provenance verification only (contiguous layout is validated
-        # once at Tier 0 / init entrypoints so forward never triggers host array scans).
+        # once during input preparation and initialization so forward never triggers host array scans).
         if self.msa_sampling == "fixed":
             if msa_bucket != self.num_msa:
                 raise ValueError(
@@ -3895,7 +3895,7 @@ class AF3Adapter:
             if not isinstance(sel_dig, str) or not sel_dig.strip():
                 raise ValueError(
                     "Fixed MSA features require a verified non-empty msa_selection_digest "
-                    "from Tier 0 fixed-MSA preparation."
+                    "from static fixed-MSA preparation."
                 )
 
         if self.compute_backend in ACCELERATED_COMPUTE_BACKENDS:

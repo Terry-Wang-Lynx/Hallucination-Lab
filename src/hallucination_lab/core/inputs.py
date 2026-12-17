@@ -662,7 +662,7 @@ def freeze_readonly_array(
     """Return an independent C-contiguous read-only NumPy copy.
 
     Allocates a fresh buffer (``copy=True``) so caller-owned buffers cannot
-    alias or mutate frozen Tier 0 / Tier 1a records, and clears ``WRITEABLE``
+    alias or mutate frozen static or atom-map records, and clears ``WRITEABLE``
     so ordinary in-place writes raise ``ValueError``.
     """
     out = np.array(arr, dtype=dtype, copy=True, order="C")
@@ -2136,7 +2136,7 @@ def _initialize_design_vars(
 # ---------------------------------------------------------------------------
 
 class InputPrepare:
-    """Tier 0 input validation and static feature preparation engine."""
+    """Input validation and static feature preparation engine."""
 
     def prepare(self, spec: ProblemInputSpec) -> PreparedProblem:
         """Validate ``ProblemInputSpec`` and produce immutable ``PreparedProblem``."""
@@ -2365,7 +2365,7 @@ class InputPrepare:
                 validated_bindings.append(b)
 
             # Build fixed_protein_aa (in DesignSpace.aa_alphabet order; -1 at editable sites!)
-            # plus fallback_chain_seqs (valid 20-AA sequence for Tier 0 static structure/MSA).
+            # plus fallback_chain_seqs (valid 20-AA sequence for static structure and MSA preparation).
             fixed_protein_aa = np.full((num_residues,), -1, dtype=np.int32)
             fixed_af3_aa_global = np.full((num_residues,), -1, dtype=np.int32)
             homolog_mask_global = np.ones((num_residues,), dtype=bool)

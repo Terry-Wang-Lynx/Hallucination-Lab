@@ -45,7 +45,7 @@ from hallucination_lab.results import (
     select_final_and_best,
 )
 
-# Frozen pre-test FP64 numerical tolerances (T2)
+# Fixed FP64 numerical tolerances
 FP64_ATOL = 1e-12
 FP64_RTOL = 1e-12
 
@@ -513,7 +513,7 @@ def test_results_final_best_full_history_earliest_tie_and_resume() -> None:
 
 
 def test_results_dedup_cache_and_status_gating() -> None:
-    """Verify hard-eval dedup cache reuses payload ONLY (never commit_seq) and M1 status gating."""
+    """Verify hard-eval dedup cache reuses payload only (never commit_seq) and enforces status gating."""
     proto_fixed = _make_protocol(direction="minimize", rng_policy="fixed")
     cache = HardEvalDedupCache()
     cand_a = DiscreteCandidate(
@@ -957,7 +957,7 @@ def test_shared_resume_complete_parent_history_and_cache_immutable_isolation() -
 
 
 def test_canonical_history_enforces_source_step_equals_commit_seq() -> None:
-    """B6: Canonical 0..N history validator rejects source_step != commit_seq in select_final_and_best & resume."""
+    """Canonical 0..N history validator rejects source_step != commit_seq in select_final_and_best and resume."""
     import hallucination_lab.contracts as contracts
 
     proto = _make_protocol(direction="minimize", rng_policy="fixed")

@@ -4,16 +4,16 @@
 
 ## Prerequisites
 
-Prepare these before installing or running models:
-
-- System and `uv`: Linux x86-64, an NVIDIA GPU for model runs, and [`uv`](https://docs.astral.sh/uv/) to build and install the wheel.
-- Python 3.12 environment with AlphaFold 3: an existing Python 3.12 (`>=3.12,<3.13`) environment with official AlphaFold 3 installed (commit `b2f3d45fbfcacc5183bd5345d15df93571b8437f`), providing `alphafold3`, `alphafold3.cpp`, `jax[cuda12]==0.9.1`, `tokamax==0.0.11`, and the `libcifpp` `components.cif` dictionary. Adding another venv's `site-packages` to `PYTHONPATH` is not enough unless `alphafold3.cpp` can also find `components.cif` (through `share/libcifpp` or `LIBCIFPP_DATA_DIR`).
-- AlphaFold 3 weights (`af3.bin`): authorized weights passed at runtime through `model.weights_path`.
-- CUDA 13 toolkit (recommended): required only if you build the native CUDA backend ([CUDA setup](../cuda/README.md)). Without it, runs fall back to JAX.
+- Linux x86-64, an NVIDIA GPU for model runs, and [`uv`](https://docs.astral.sh/uv/) to build and install the wheel.
+- An existing Python 3.12 (`>=3.12,<3.13`) environment with official AlphaFold 3 installed at commit `b2f3d45fbfcacc5183bd5345d15df93571b8437f`.
+  - The environment must provide `alphafold3`, `alphafold3.cpp`, `jax[cuda12]==0.9.1`, `tokamax==0.0.11`, and the `libcifpp` `components.cif` dictionary.
+  - Adding another venv's `site-packages` to `PYTHONPATH` is not enough on its own. For that setup to work, `alphafold3.cpp` must also find `components.cif` through `share/libcifpp` or `LIBCIFPP_DATA_DIR`.
+- Authorized AlphaFold 3 weights (`af3.bin`), passed at runtime through `model.weights_path`.
+- CUDA 13 toolkit (recommended), required only if you build the native CUDA backend ([CUDA setup](../cuda/README.md)). Without it, runs fall back to JAX.
 
 ## Install
 
-Build the package from a checkout, install the wheel into your AlphaFold 3 Python 3.12 environment, and activate it (or call `/path/to/af3_venv/bin/hallucination-lab` and `/path/to/af3_venv/bin/python` directly):
+Build the package from a checkout, install the wheel into your AlphaFold 3 Python 3.12 environment, and activate it. You can also call `/path/to/af3_venv/bin/hallucination-lab` and `/path/to/af3_venv/bin/python` directly.
 
 ```bash
 uv build --sdist --wheel --out-dir ./dist
@@ -21,7 +21,7 @@ uv pip install --python /path/to/af3_venv/bin/python ./dist/hallucination_lab-0.
 source /path/to/af3_venv/bin/activate
 ```
 
-Verify the CLI and AlphaFold 3 C++ import (no GPU needed):
+Verify the CLI and the AlphaFold 3 C++ import without a GPU.
 
 ```bash
 hallucination-lab --version
@@ -42,7 +42,7 @@ source /path/to/af3_venv/bin/activate
 
 ### Native CUDA backend (recommended)
 
-Runs default to Balanced CUDA when native libraries are available and fall back to JAX otherwise (pass `--precision native` to force native JAX); see [CUDA setup](../cuda/README.md).
+Runs use Balanced CUDA by default only when `HALLUCINATION_LAB_CUDA_DIR` is set and the config is supported by native CUDA. Otherwise, runs fall back to JAX. See the [JAX fallback rules](../cuda/README.md#multi-recycle-msa-and-jax-fallback-rules) for the exact conditions, or pass `--precision native` to force native JAX.
 
 ```bash
 # Match --arch to your GPU (for example, 89 for RTX 4090)
@@ -55,7 +55,9 @@ python -m hallucination_lab.core.cuda_weights export-weights /path/to/af3.bin bu
 export HALLUCINATION_LAB_CUDA_DIR="$PWD/build/cuda"
 ```
 
-Run `cuda/export_weights.py` from the installed environment or a checkout with `src/`; see [CUDA setup](../cuda/README.md) for `--bundle-cuda-runtime`, `HALLUCINATION_LAB_CUDA_WEIGHTS_DIR`, and multi-recycle MSA settings.
+The `python -m hallucination_lab.core.cuda_weights` command above runs from the installed environment and verifies byte parity automatically. To export weights before installing the wheel, use the separate `cuda/export_weights.py` wrapper from a source checkout with `src/`.
+
+See [CUDA setup](../cuda/README.md) for `--bundle-cuda-runtime`, `HALLUCINATION_LAB_CUDA_WEIGHTS_DIR`, and multi-recycle MSA settings.
 
 ## Run your first job
 
@@ -64,7 +66,7 @@ The bundled probe configs use a minimal single-bin loss (`examples.probe_loss:bu
 <details>
 <summary>Installed from a wheel outside a source checkout</summary>
 
-Unpack `examples/` from the source distribution first:
+Unpack `examples/` from the source distribution first.
 
 ```bash
 mkdir -p ./hl-quickstart && cd ./hl-quickstart
@@ -76,7 +78,7 @@ tar -xzf /path/to/dist/hallucination_lab-0.2.0.dev0.tar.gz \
 
 ### Preflight check
 
-Run a read-only check before allocating a GPU:
+Run a read-only check before allocating a GPU.
 
 ```bash
 PYTHONPATH="$PWD" hallucination-lab check --operation run \
@@ -85,7 +87,7 @@ PYTHONPATH="$PWD" hallucination-lab check --operation run \
   --loss-impl examples.probe_loss:build_distogram_bin_probe
 ```
 
-Look for `"request_status": "DONE"` and `"ok": true` on `stdout`; `payload.execution_preview` reflects config only, while actual backend execution and fallback details are written to `revisions/manifest_*.json` (see [API & CLI](api-and-cli.md)).
+Look for `"request_status": "DONE"` and `"ok": true` on `stdout`. The `payload.execution_preview` field reflects the config only. Actual backend execution and fallback details are written to `revisions/manifest_*.json` (see [API & CLI](api-and-cli.md)).
 
 ### Run on a GPU
 
@@ -98,7 +100,7 @@ PYTHONPATH="$PWD" hallucination-lab run \
   --loss-impl examples.probe_loss:build_distogram_bin_probe
 ```
 
-Keep `JAX_PLATFORMS=cuda,cpu` so CUDA stays primary while CPU remains available for native CUDA MSA selection, and set `PYTHONPATH="$PWD"` when loading local `examples.*` modules (see [API & CLI](api-and-cli.md) and [Troubleshooting](known-limitations.md)).
+Keep `JAX_PLATFORMS=cuda,cpu` so CUDA stays primary while CPU remains available for native CUDA MSA selection. Set `PYTHONPATH="$PWD"` when loading local `examples.*` modules. See [API & CLI](api-and-cli.md) and [Troubleshooting](known-limitations.md).
 
 ### Inspect results
 
@@ -106,17 +108,20 @@ Keep `JAX_PLATFORMS=cuda,cpu` so CUDA stays primary while CPU remains available 
 hallucination-lab status --run-dir ./runs/vhh_probe
 ```
 
-A finished run directory (`./runs/vhh_probe`) contains:
+A finished run directory (`./runs/vhh_probe`) contains these files and directories.
 
-- `current.json` and `revisions/manifest_*.json` — run state, backend provenance (`fast_cuda_execution` and `model.effective_kernel_policy`), and `final` / `best` summaries.
-- `config/resolved_config.json` — resolved `version = 1` config and digest.
-- `commits/` and `opt_steps/` — per-step evaluation scores, sequences, distograms, and optimization records.
-- `snapshots/snap_XXXXXX/` — written only when you run `hallucination-lab checkpoint` during an active run; see [API & CLI](api-and-cli.md).
+- `current.json` and `revisions/manifest_*.json` record run state, backend provenance (`fast_cuda_execution` and `model.effective_kernel_policy`), and `final` / `best` summaries.
+- `config/resolved_config.json` stores the resolved `version = 1` config and its digest.
+- `commits/` and `opt_steps/` store per-step evaluation scores, sequences, distograms, and optimization records.
+- `snapshots/snap_XXXXXX/` is written only when you run `hallucination-lab checkpoint` during an active run (see [API & CLI](api-and-cli.md)).
 
-`final` is the last completed commit (`commit_seq = N`). `best` is the lowest evaluation score across the run (or highest when `direction = "maximize"`), breaking ties toward the earliest `commit_seq`.
+The `final` and `best` summaries pick two sequences from the run.
+
+- `final` is the sequence from the last completed step (`commit_seq = N`).
+- `best` is the sequence with the lowest evaluation score, or the highest if `direction = "maximize"`. If scores tie, the earliest result wins (lowest `commit_seq`).
 
 <details>
-<summary>More commands: export, score, and multi-seed batch</summary>
+<summary>Export, score, and multi-seed batch</summary>
 
 ```bash
 # Export summary.json, history.json, distograms/, and report.md
@@ -150,7 +155,7 @@ For heterogeneous queues, custom extension aliases, and batch resume, see [Batch
 <details>
 <summary>Python API and offline CPU walkthrough</summary>
 
-Every CLI operation has a matching function in `hallucination_lab`:
+Every CLI operation has a matching function in `hallucination_lab`.
 
 ```python
 import hallucination_lab as hl
@@ -172,7 +177,7 @@ receipt = hl.check(
 assert receipt.payload["ok"] is True
 ```
 
-To run in memory without creating a run directory (`check_problem`, `score_candidate`, `run_in_memory`), see [`examples/in_memory_reference.py`](../examples/in_memory_reference.py), or run its offline CPU walkthrough without a GPU or weights:
+For in-memory execution without a run directory (`check_problem`, `score_candidate`, `run_in_memory`), see [`examples/in_memory_reference.py`](../examples/in_memory_reference.py). You can also run its offline CPU walkthrough without a GPU or weights.
 
 ```bash
 JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES="" \
@@ -181,4 +186,4 @@ PYTHONPATH="$PWD" python examples/in_memory_reference.py --cpu-contract-demo
 
 </details>
 
-More docs: [Parameter reference](parameter-reference.md) · [CUDA setup](../cuda/README.md) · [Contributing](contributing.md)
+See also [Parameter reference](parameter-reference.md), [CUDA setup](../cuda/README.md), and [Contributing](contributing.md).

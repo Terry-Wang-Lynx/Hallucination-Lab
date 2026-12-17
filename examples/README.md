@@ -6,8 +6,6 @@ New here? Follow [Getting Started](../docs/getting-started.md) for installation 
 
 When reading a configuration, use the [Parameter Reference](../docs/parameter-reference.md) to look up a field and [API & CLI](../docs/api-and-cli.md) to find its Python or command-line equivalent.
 
-<a id="files"></a>
-
 ## Workflow examples
 
 These three configurations demonstrate the software workflow. They use simple test objectives from [`probe_loss.py`](probe_loss.py).
@@ -48,21 +46,8 @@ PYTHONPATH="$PWD" hallucination-lab check --operation run \
 
 ## Source structures
 
-- [`vhh_alfa_probe.toml`](vhh_alfa_probe.toml) — RCSB PDB `6I2G` (*Nat Commun* 2019, DOI `10.1038/s41467-019-12301-7`)
-- [`gfp_binder_probe.toml`](gfp_binder_probe.toml) — RCSB PDB `9F22` (*Commun Biol* 2025, DOI `10.1038/s42003-025-08352-w`)
-- [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml) — RCSB PDB `8UQF` (*Nat Commun* 2026, DOI `10.1038/s41467-026-70953-8`) and CCD `CFF`
+- [`vhh_alfa_probe.toml`](vhh_alfa_probe.toml) uses RCSB PDB [6I2G](https://www.rcsb.org/structure/6I2G) from [Götzke et al., Nature Communications (2019)](https://doi.org/10.1038/s41467-019-12301-7).
+- [`gfp_binder_probe.toml`](gfp_binder_probe.toml) uses RCSB PDB [9F22](https://www.rcsb.org/structure/9F22) from [Winkelvoss et al., Communications Biology (2025)](https://doi.org/10.1038/s42003-025-08352-w).
+- [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml) uses the protein scaffold from RCSB PDB [8UQF](https://www.rcsb.org/structure/8UQF), originally a cortisol complex in [Lee et al., Nature Communications (2026)](https://doi.org/10.1038/s41467-026-70953-8).
 
-<details>
-<summary>Renamed example files</summary>
-
-| Previous path | Current path | Compatibility |
-|---|---|---|
-| `examples/m5_probe_loss.py` | `examples/probe_loss.py` | Compatibility shim retained |
-| `examples/m4_custom_extensions.py` | `examples/custom_extensions.py` | Compatibility shim retained |
-| `examples/m4_example_config.toml` | `examples/custom_extensions.toml` | Renamed |
-| `examples/m5_case1_gfp_binder_9f22.toml` | `examples/gfp_binder_probe.toml` | Renamed |
-| `examples/m5_case2_vhh_alfa_6i2g.toml` | `examples/vhh_alfa_probe.toml` | Renamed |
-| `examples/m5_case3_pocket_8uqf_cff.toml` | `examples/pocket_redesign_probe.toml` | Renamed |
-| `examples/m3_reference_run.py` | `examples/in_memory_reference.py` | Renamed |
-
-</details>
+In [`pocket_redesign_probe.toml`](pocket_redesign_probe.toml), caffeine (CCD [CFF](https://www.rcsb.org/ligand/CFF)) is supplied separately as the example ligand and is not part of 8UQF.

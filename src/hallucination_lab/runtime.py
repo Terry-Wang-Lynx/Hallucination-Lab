@@ -100,14 +100,14 @@ from hallucination_lab.storage import (
 
 
 # ---------------------------------------------------------------------------
-# Holistic Public Diagnostic Sanitizer
-# Pure stdlib + contracts only; ZERO config or api imports.
+# Public Diagnostic Sanitizer
+# Pure stdlib and contracts only; no config or api imports.
 # ---------------------------------------------------------------------------
 
-# Only audited static-summary modules are trusted to pass free text; storage and reports
-# interpolate on-disk/manifest values and are structurally projected to static summaries
-# at the public boundary (direct storage/reports tests remain untouched).
-_TRUSTED_M4_DIAGNOSTIC_MODULES: Final[frozenset[str]] = frozenset({
+# Only modules that emit static diagnostic summaries may pass free text across the public
+# boundary; storage and reports interpolate on-disk or manifest values and are projected
+# to static summaries when leaving the public API.
+_TRUSTED_DIAGNOSTIC_MODULES: Final[frozenset[str]] = frozenset({
     "hallucination_lab.config",
     "hallucination_lab.runtime",
     "hallucination_lab.api",
@@ -649,7 +649,7 @@ _SHA256_HEX_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 _SNAP_ID_RE: Final[re.Pattern[str]] = re.compile(r"^snap_[0-9]{6}$")
 
 
-def is_trusted_m4_exception(exc: BaseException) -> bool:
+def is_trusted_exception(exc: BaseException) -> bool:
     """Check the origin of every unsanitized library error in the cause chain.
 
     An extension may wrap its own exception in a library error. Check the
@@ -669,7 +669,7 @@ def is_trusted_m4_exception(exc: BaseException) -> bool:
             while tb.tb_next is not None:
                 tb = tb.tb_next
             mod_name = tb.tb_frame.f_globals.get("__name__")
-            if mod_name not in _TRUSTED_M4_DIAGNOSTIC_MODULES:
+            if mod_name not in _TRUSTED_DIAGNOSTIC_MODULES:
                 return False
         nxt = cur.__cause__
         if nxt is None and not getattr(cur, "__suppress_context__", False):
@@ -4386,7 +4386,7 @@ def execute_run(
     except HallucinationLabError as exc:
         safe_base = sanitize_public_diagnostic(
             exc.diagnostic,
-            source_trusted=is_trusted_m4_exception(exc),
+            source_trusted=is_trusted_exception(exc),
             default_phase="runtime.execute",
             known_run_id=run_id,
         )
@@ -4731,7 +4731,7 @@ def execute_resume(
     except HallucinationLabError as exc:
         safe_base = sanitize_public_diagnostic(
             exc.diagnostic,
-            source_trusted=is_trusted_m4_exception(exc),
+            source_trusted=is_trusted_exception(exc),
             default_phase="runtime.resume",
             known_run_id=run_id,
         )

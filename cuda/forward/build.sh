@@ -70,8 +70,9 @@ lib_out="$out_dir/libsbp_af3_trunk_r10.so"
 mv -f -- "$tmp_dir/libsbp_af3_trunk_r10.so" "$lib_out"
 
 cli_out="$out_dir/sbp_af3_trunk_r10"
+# Search beside the CLI for both the project library and its bundled CUDA dependencies.
 "$cxx" -O2 -std=c++17 -Wall -Wextra -I "$here" "$here/sbp_trunk_cli.cpp" \
-  "$lib_out" "-Wl,-rpath,\$ORIGIN" -o "$tmp_dir/sbp_af3_trunk_r10"
+  -L"$out_dir" "-l:${lib_out##*/}" "-Wl,--disable-new-dtags,-rpath,\$ORIGIN" -o "$tmp_dir/sbp_af3_trunk_r10"
 mv -f -- "$tmp_dir/sbp_af3_trunk_r10" "$cli_out"
 
 upstream_rev=$(git -C "$src" rev-parse HEAD 2>/dev/null || echo "unknown")

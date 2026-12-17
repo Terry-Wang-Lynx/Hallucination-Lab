@@ -1,28 +1,4 @@
-"""CPU unit & feature tests for core/features.py (PR1 4.2, 4.3; M1-core-contracts C1/C2).
-
-Covers:
-- Official AF3 WholePdbPipeline bit-for-bit parity for dynamic_argmax atomic materials
-  (RefStructure, PredictedStructureInfo, AtomCrossAtt, ModelIdentityFeatures, bonds,
-  and assembled StateStepFeatures) across heterodimer + CCD + SMILES + userCCD + covalent bond.
-- fixed_x full atomic verification: all-X single chain preserved (drop_missing_sequence=False),
-  UNK->GLY backbone atoms (4 non-C-term / 5 C-term, elements [7,6,6,8(,8)], charge 0),
-  partial-X + fixed + ligand preservation, Tier 1a 100% cross-step reuse, and explicit
-  incompatibility rejection when a covalent bond targets an editable sidechain atom absent
-  from fixed_x UNK backbone (e.g., CB or SG).
-- ModelIdentityFeatures strictly separated from StateTopologyMap business IDs:
-  never groups by fixed_x X placeholder; dynamic merge and split on identical/distinct
-  real hard chains; ligand rules (CCD & userCCD share entity_id with incremented sym_id;
-  SMILES chains get distinct entity_id matching AF3 LIG_{id}; multi-component CCD exact).
-- Tier 1a cache invalidation (dynamic_argmax invalidates on hard sequence mutation, reuses
-  on identical sequence+seed; fixed_x reuses across editable mutations; tampered HardDecision
-  digest rejected BEFORE cache hit; sequential RNG conformers never wrongly cached across
-  mutated sequences).
-- In-trace assemble_step_features: zero-arithmetic exact aa_alphabet gather permutation in float64 & float32,
-  100% JAX jit + value_and_grad trace safety, Tier 1b zero-recompile verification across
-  dynamic_argmax sidechain mutations & identity merge/split, closed-form float64 gradients
-  (1/N_c unmasked vs 1.0 masked, zero on fixed/ligand/padding and disabled grad switches),
-  and conservative DiffDeclaration across all 2x3 modes.
-"""
+"""CPU unit tests for dynamic and fixed atomic feature strategies, model identity features, and step masks."""
 
 from __future__ import annotations
 

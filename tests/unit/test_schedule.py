@@ -612,7 +612,7 @@ def test_validate_resumed_schedule_state_and_custom_schedule_resumability() -> N
     assert exc_ad_custom.value.diagnostic.code == ErrorCode.CONTRACT
 
 
-def test_deserialize_schedule_state_d3_version_and_digest_negatives() -> None:
+def test_deserialize_schedule_state_version_and_digest_negatives() -> None:
     """D3 regression: fix version NameError and strictly require non-empty verified schedule_digest."""
     sched = constant_schedule(total_steps=3, learning_rate=0.1)
     s1 = sched.state_at(1)

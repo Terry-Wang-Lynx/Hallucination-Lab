@@ -1,28 +1,9 @@
-"""T6 Real AF3 GPU Integration Suite: Real Optimization Loops (dynamic_argmax & fixed_x).
+"""GPU integration tests for end-to-end AlphaFold 3 optimization loops, resume, and gradient checks.
 
-Validates PR1 4.8–4.13 and M3 T6 on real official AlphaFold 3 weights
-(``b2f3d45``, native mixed precision ``bf16/triton``, Trunk + Distogram only,
-ZERO Diffusion):
-1. ``ubiquitin_1ubq`` (L=76, token_bucket=80, local 8-residue redesign, 68 fixed
-   residues): 6-step real optimization under BOTH ``dynamic_argmax`` and ``fixed_x``
-   with 3-stage logits -> soft -> hard schedule.
-2. 2-state protein+ligand nonlinear cross-state objective (``holo`` + ``apo``
-   sharing a design variable, ``two_pass`` VJP): 6-step real optimization under
-   BOTH ``dynamic_argmax`` (``AdamOptimizer``) and ``fixed_x`` (user custom
-   ``OptimizerProtocol``), plus real AF3 checkpoint+resume parity check.
-3. Every run verifies:
-   - Single-step optimizer update matches independent host recomputation (``atol <= 1e-6``);
-   - All steps & commits finite;
-   - Fixed protein residues have 0 character drift across all commits ``0..N``;
-   - Unique closed-interval timeline ``commit_seq = 0..N`` with synchronous pure-hard
-     ``EvalProtocol`` producing confirmed ``final`` and ``best``;
-   - Zero Diffusion / ConfidenceHead runtime Call Guard;
-   - Actual measured timings & GPU memory statistics archived (never pre-claimed).
-
-Requires explicit opt-in via environment variables (never runs on CPU-only runs):
+Requires opt-in environment variables on GPU (skips on CPU-only runs):
   HALLUCINATION_LAB_RUN_REAL_AF3=1
   HALLUCINATION_LAB_AF3_WEIGHTS=/path/to/af3.bin
-  HALLUCINATION_LAB_EVIDENCE_DIR=/path/to/evidence/dir  (optional JSON output)
+  HALLUCINATION_LAB_EVIDENCE_DIR=/path/to/evidence/dir  (optional)
 """
 
 from __future__ import annotations
@@ -73,12 +54,12 @@ UBIQUITIN_1UBQ_SEQ = (
 
 def _require_real_af3_gpu() -> Path:
     if os.environ.get("HALLUCINATION_LAB_RUN_REAL_AF3", "") != "1":
-        pytest.skip("Set HALLUCINATION_LAB_RUN_REAL_AF3=1 with GPU authorization to run T6 real AF3 GPU tests.")
+        pytest.skip("Set HALLUCINATION_LAB_RUN_REAL_AF3=1 on a GPU to run AlphaFold 3 end-to-end optimization loop tests.")
     weights = os.environ.get("HALLUCINATION_LAB_AF3_WEIGHTS", "").strip()
     if not weights or not Path(weights).is_file():
         pytest.skip("Set HALLUCINATION_LAB_AF3_WEIGHTS to a readable af3.bin file.")
     if jax.default_backend() == "cpu":
-        pytest.skip("T6 real AF3 integration tests require GPU backend (JAX_PLATFORMS != cpu).")
+        pytest.skip("AlphaFold 3 end-to-end optimization loop integration tests require a GPU backend (JAX_PLATFORMS != cpu).")
     return Path(weights)
 
 
@@ -88,7 +69,7 @@ def _zero_diffusion_call_guard() -> Iterator[None]:
     from alphafold3.model.network import confidence_head, diffusion_head
 
     def _forbidden(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("PR1 violation: DiffusionHead or ConfidenceHead was called during design!")
+        raise AssertionError("Unexpected head call: DiffusionHead or ConfidenceHead was called during design!")
 
     orig_diff_call = diffusion_head.DiffusionHead.__call__
     orig_diff_sample = getattr(diffusion_head, "sample", None)
@@ -339,11 +320,11 @@ def _check_adam_step0_host_recomputation(
 
 
 # ---------------------------------------------------------------------------
-# T6.1: Ubiquitin 1UBQ (L=76, bucket=80) local redesign under BOTH atom modes
+# Ubiquitin 1UBQ (L=76, bucket=80) local redesign under both atom modes
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("atomic_mode", ["dynamic_argmax", "fixed_x"])
-def test_t6_ubiquitin_1ubq_real_opt_loop(t6_context: dict[str, Any], atomic_mode: str) -> None:
+def test_ubiquitin_1ubq_real_opt_loop(t6_context: dict[str, Any], atomic_mode: str) -> None:
     policy = t6_context["policy"]
     adapter = t6_context["adapter"]
 
@@ -500,11 +481,11 @@ def test_t6_ubiquitin_1ubq_real_opt_loop(t6_context: dict[str, Any], atomic_mode
 
 
 # ---------------------------------------------------------------------------
-# T6.2: 2-state protein+ligand nonlinear opt loop + custom Optimizer + resume
+# 2-state protein+ligand nonlinear opt loop + custom Optimizer + resume
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("atomic_mode", ["dynamic_argmax", "fixed_x"])
-def test_t6_multistate_protein_ligand_real_opt_loop_and_resume(
+def test_multistate_protein_ligand_real_opt_loop_and_resume(
     t6_context: dict[str, Any], atomic_mode: str
 ) -> None:
     policy = t6_context["policy"]
@@ -795,7 +776,7 @@ class _RealAF3AuxSpyAdapter:
         )
 
 
-def test_t6_real_af3_aux_embeddings_two_pass_and_joint_opt_loop(
+def test_real_af3_aux_embeddings_two_pass_and_joint_opt_loop(
     t6_context: dict[str, Any],
 ) -> None:
     """Real AF3 GPU aux-enabled optimization check: Two-Pass & Joint forward aux embeddings & gradients."""
@@ -1339,7 +1320,7 @@ def _build_fp32_production_vjp_loss(
     return FunctionalLoss(meta, _compute)
 
 
-def test_t6_real_af3_fp32_production_backward_joint_vs_twopass_vjp() -> None:
+def test_real_af3_fp32_production_backward_joint_vs_twopass_vjp() -> None:
     """Focused real AF3 FP32 verification of production BackwardEngine Joint vs Two-Pass VJP.
 
     Exercises the ACTUAL production pipeline (zero hand-built JAX surrogates):
@@ -1600,7 +1581,7 @@ def test_t6_real_af3_fp32_production_backward_joint_vs_twopass_vjp() -> None:
 
             # At R=0: prove real AF3 aux contribution (gated, without detaching main output),
             # and record all 3 direct-term ablations as diagnostics (direct paths are verified
-            # against own-norm host FP64 oracles in test_t6_real_af3_fp32_direct_path_gradient_oracle_coverage).
+            # against own-norm host FP64 oracles in test_real_af3_fp32_direct_path_gradient_oracle_coverage).
             if recycle_count == 0:
                 ablation_specs = (
                     ("no_aux", {"w_aux": 0.0}, True),
@@ -1892,7 +1873,7 @@ def _build_isolated_direct_loss(
     return FunctionalLoss(meta, _compute)
 
 
-def test_t6_real_af3_fp32_direct_path_gradient_oracle_coverage() -> None:
+def test_real_af3_fp32_direct_path_gradient_oracle_coverage() -> None:
     """Dedicated real AF3 FP32 verification of direct vars/rep/binding gradient paths against own-norm host FP64 oracles.
 
     Cleanly separated from R0/R1 full-composite parity so direct paths with intrinsically small

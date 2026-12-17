@@ -475,7 +475,7 @@ def read_json_strict(
 
 
 # ---------------------------------------------------------------------------
-# Lazy-NumPy .npz tensor archive helpers (allow_pickle=False, zero eager NumPy)
+# Lazy-NumPy .npz tensor archive helpers (allow_pickle=False, lazy NumPy import)
 # ---------------------------------------------------------------------------
 
 def _encode_npz_key(key: str, *, is_bfloat16: bool) -> str:
@@ -636,7 +636,7 @@ def save_arrays_npz_atomic(
     tmp_dir: Path | None = None,
     field: str = "artifact",
 ) -> tuple[str, dict[str, dict[str, Any]]]:
-    """Save numeric arrays to ``.npz`` atomically using lazy NumPy (zero pickle).
+    """Save numeric arrays to ``.npz`` atomically using lazy NumPy (without pickle).
 
     - Preserves exact 0-D scalar ``shape=()`` (never promotes to ``(1,)``).
     - Validates finiteness for all floating dtypes including ``bfloat16`` (raw IEEE-754
@@ -800,7 +800,7 @@ def load_arrays_npz_strict(
 
 
 # ---------------------------------------------------------------------------
-# Reversible custom OptimizerState host tree codec (zero pickle)
+# Reversible custom OptimizerState host tree codec (without pickle)
 # ---------------------------------------------------------------------------
 
 def _is_array_like_leaf(val: Any) -> bool:
@@ -958,7 +958,7 @@ def _decode_optimizer_state_host(
 
 
 # ---------------------------------------------------------------------------
-# Reversible schedule_extra_arrays codec (single arrays & per-VarId mappings, zero pickle)
+# Reversible schedule_extra_arrays codec (single arrays and per-VarId mappings, without pickle)
 # ---------------------------------------------------------------------------
 
 def encode_schedule_extra_arrays(
@@ -3600,7 +3600,7 @@ def verify_confirmed_snapshot_files(
         if verified_sha_by_rel is not None:
             verified_sha_by_rel[v_rel] = act_sha
 
-    # Pure-stdlib semantic prefix verification for this snapshot [0..k] (ZERO files after k required!).
+    # Pure-stdlib semantic prefix verification for this snapshot [0..k] (does not require files after k).
     snap_file_hashes = snap_doc["file_hashes"]
     snap_commit_seq = int(snap_doc["commit_seq"])
     snap_step_index = int(snap_doc["step_index"])
@@ -3837,7 +3837,7 @@ def verify_manifest_artifacts(
 ) -> dict[str, str]:
     """Verify SHA-256 of every manifest-indexed artifact AND recursively every confirmed snapshot internal file.
 
-    Strictly read-only and pure stdlib (zero NumPy/JAX imports). Shared source of truth across
+    Strictly read-only and pure stdlib (no NumPy or JAX imports). Shared source of truth across
     ``load_run_state(verify_artifacts=True)``, ``submit_control_request``, and public ``api`` checks.
     """
     root_resolved = Path(run_dir).resolve()
@@ -4165,7 +4165,7 @@ def submit_control_request(
     pre_state = load_run_state(run_dir, verify_artifacts=False, field="run_dir")
     p = pre_state.run_dir
 
-    # Fast path for already-terminal jobs (strictly read-only, zero lock mutation!)
+    # Fast path for already-terminal jobs (strictly read-only, without acquiring or modifying locks)
     if pre_state.is_terminal:
         if kind == "stop":
             verify_manifest_artifacts(p, pre_state.manifest, phase="control.stop")
@@ -4194,7 +4194,7 @@ def submit_control_request(
 
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        # Re-read under lock to eliminate TOCTOU with owner terminal publish!
+        # Re-read under lock to avoid racing with a concurrent terminal publish.
         state = load_run_state(p, verify_artifacts=False, field="run_dir")
         if state.is_terminal:
             if kind == "stop":
@@ -4526,7 +4526,7 @@ def load_and_verify_snapshot(
                 )
             sched_extra_arrays = MappingProxyType({})
     else:
-        # Backward-compatible fallback for legacy v4 snapshots without schedule_arrays_layout
+        # Backward-compatible fallback for older snapshots without schedule_arrays_layout
         sched_extra_arrays = MappingProxyType(dict(sched_flat_arrays))
 
     resolved_cfg_doc, _ = read_json_strict(
