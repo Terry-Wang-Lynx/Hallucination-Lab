@@ -786,15 +786,6 @@ def _record_states_nested_sources(
 # Compute policy resolution & merged section finalizers for resolve_config
 # ---------------------------------------------------------------------------
 
-def _precision_policy_for_tier(tier: PrecisionTier) -> PrecisionPolicy:
-    """Return the canonical default ``PrecisionPolicy`` for ``tier``."""
-    if tier == "native":
-        return PrecisionPolicy.native_af3()
-    if tier == "fast":
-        return PrecisionPolicy.fast_af3()
-    return PrecisionPolicy.balanced_af3()
-
-
 def _resolve_compute_policy(
     effective: dict[str, Any],
     sources: dict[str, str],
@@ -1772,7 +1763,7 @@ class RunConfig:
                     explicit_cuda_grad_precision=(raw_cgp is not None),
                     explicit_compute_backend=raw_cb,
                 )
-            object.__setattr__(self, "precision_policy", _precision_policy_for_tier(resolved_tier))
+            object.__setattr__(self, "precision_policy", PrecisionPolicy(tier=resolved_tier))
         for field_name in _RUN_CONFIG_FIELDS:
             coerced = _validate_field_value(field_name, getattr(self, field_name))
             object.__setattr__(self, field_name, coerced)
