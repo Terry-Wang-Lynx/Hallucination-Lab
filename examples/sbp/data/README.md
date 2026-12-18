@@ -1,6 +1,8 @@
 # Public SBP Structural Statistics Dataset
 
-Concise, reproducible public-PDB statistics supporting Section 2 of the SBP Design Method ([English](../../sbp-design.md) · [简体中文](../../sbp-design.zh-CN.md)). All records derive solely from public RCSB PDB crystal structures and contain no private design sequences, predicted structures, rankings, or experimental readouts.
+[SBP Design](../README.md) · [中文](../README.zh-CN.md) · [Method](../method.md) · [方法](../method.zh-CN.md)
+
+Concise, reproducible public-PDB statistics supporting Section 2 of the SBP Design Method ([English](../method.md) · [简体中文](../method.zh-CN.md)). All records derive solely from public RCSB PDB crystal structures and contain no private design sequences, predicted structures, rankings, or experimental readouts.
 
 ## 1. Cohort, Inclusion Criteria, and Non-Circular Alignment
 
@@ -70,6 +72,8 @@ Representative sites from `summary_by_site.tsv` (exact C70-equal quantiles; full
 | [`summary_metrics.json`](summary_metrics.json) | Recomputed cohort, consensus-count sensitivity, `P237` C70 counterexample, `R141` C70 side-chain shift, and 62-cluster LOCO cap metrics. |
 | [`recompute.py`](recompute.py) | Standalone Python 3 standard-library script recomputing and verifying all summaries directly from the raw observation tables above. |
 
+Run this verification command from the repository root, since installing the wheel alone does not include `examples/`.
+
 ```bash
-python3 docs/data/sbp-atlas/recompute.py --check
+python3 examples/sbp/data/recompute.py --check
 ```

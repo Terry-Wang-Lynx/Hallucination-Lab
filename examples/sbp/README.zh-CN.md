@@ -1,40 +1,37 @@
-# SBP Design 使用指南
+# SBP Design
 
-[项目主页](../README.zh-CN.md) · [SBP Design 方法](sbp-design.zh-CN.md) · [API 与命令行](api-and-cli.md) · [单卡批量运行](batch-runtime.md) · [English](sbp-guide.md)
+[项目主页](../../README.zh-CN.md) · [方法原理](method.zh-CN.md) · [公开统计](data/README.md) · [English](README.md)
 
-本指南说明如何用 `hallucination-lab-sbp` 命令行和 `hallucination_lab.applications.sbp` Python 接口运行、自定义、恢复和导出 **SBP Design** 任务。软件内置双态距离分布 Hallucination，默认预设为大肠杆菌 RbsB–皮质醇。下游三维结构预测、LASErMPNN 逆折叠和 AF3 筛选均由外部工具完成，详见 [SBP Design 方法](sbp-design.zh-CN.md)。
+SBP Design 用同一条溶质结合蛋白（SBP）序列，考虑小分子结合前后的两种构象。内置示例使用大肠杆菌 RbsB 和皮质醇，无需另写配置文件。
 
-## 1. 环境与安装
+运行任务会得到 `final` 与 `best` 候选序列和距离分布结果，执行导出后才会生成 `summary.json`、`distograms/` 等导出文件。三维结构预测、逆折叠和筛选属于外部步骤，完整流程见[方法原理](method.zh-CN.md)和[结果](#结果)。
 
-按[安装指南](getting-started.md#install)与 [CUDA 配置指南](../cuda/README.md)安装 Hallucination Lab 及原生 CUDA 后端，然后核对 SBP 命令可用：
+[安装](#安装) · [快速开始](#快速开始) · [Python](#python) · [配置](#配置) · [恢复](#恢复) · [结果](#结果)
+
+## 安装
+
+实际运行需要 Linux x86-64、NVIDIA GPU、含官方 AlphaFold 3 的 Python 3.12 环境和获准使用的 `af3.bin` 权重。先按[安装指南（英文）](../../docs/getting-started.md#prerequisites)核对环境并安装 Hallucination Lab。原生 CUDA 后端（[CUDA 配置指南（英文）](../../cuda/README.md)）是可选加速，未编译时自动回退到 JAX。安装后检查命令。
 
 ```bash
 hallucination-lab-sbp --version
 hallucination-lab-sbp --help
 ```
 
-## 2. 快速上手（CPU 预检与 GPU 运行）
+## 快速开始
 
-### 查看默认配置与 CPU 预检（不占 GPU）
+不传 `--config` 时，默认运行内置的 RbsB–皮质醇示例，从野生型加小扰动起步。
 
-`show-config` 会将内置 RbsB–皮质醇配置导出为**仅供查看的 JSON**（无需 GPU 或权重；`--config` 读取 TOML 文件，如需改配置文件，请复制编辑 [`examples/sbp_rbsb_cortisol.toml`](../examples/sbp_rbsb_cortisol.toml)）。`check` 在 CPU 上完成预检、不占用 GPU，但需填写**真实存在的** `--weights` 权重文件路径：
+### CPU 预检
+
+`check` 不占用 GPU，会校验配置、解析扩展并准备输入。运行前仍需项目依赖（含 AlphaFold 3）和本地已有的 `--weights` 权重路径，预检通过不代表 GPU 执行或后端回退已验证通过。
 
 ```bash
-# 查看编译后的内置 RbsB-皮质醇配置（仅 JSON 查阅，不可直接传给 --config）
-hallucination-lab-sbp show-config --output ./sbp_default.json
-
-# CPU 预检内置默认入口（野生型加小扰动起点）
 hallucination-lab-sbp check --operation run --weights /path/to/af3.bin
-
-# CPU 预检静态 TOML 示例（固定野生型起点）
-hallucination-lab-sbp check --operation run \
-  --config examples/sbp_rbsb_cortisol.toml \
-  --weights /path/to/af3.bin
 ```
 
-**起点差异：** 省略 `--config` 时从**野生型加小扰动**起步（`wt_noisy`：float32 `N(0, 0.03)` 噪声且野生型位点加 `+1.0`）；传入 [`examples/sbp_rbsb_cortisol.toml`](../examples/sbp_rbsb_cortisol.toml) 则从**固定野生型起点**起步（`init_mode = "sequence"`、`init_sequence_logit = 1.0`，无高斯噪声）。
+预检通过会在 `stdout` 输出单条 JSON 回执，其中 `request_status` 为 `"DONE"` 且 `payload.ok` 为 `true`。回执里的 `payload.execution_preview` 仅反映配置预期，实际后端执行和回退记录会在 GPU 运行后写入 `revisions/manifest_*.json`。
 
-### 在 GPU 上评分并运行 RbsB–皮质醇
+### GPU 运行与导出
 
 ```bash
 # 1. 对野生型 RbsB-皮质醇基线打分（不创建运行目录）
@@ -47,21 +44,13 @@ hallucination-lab-sbp run --weights /path/to/af3.bin --output ./runs/rbsb_s0
 hallucination-lab-sbp export --run-dir ./runs/rbsb_s0 --output ./exports/rbsb_s0 --format markdown
 ```
 
-也可以直接通过核心引擎命令行运行同一份静态 TOML：
+导出后先打开 `./exports/rbsb_s0/report.md` 或 `summary.json` 查看 `final` 与 `best`，详细说明见[结果](#结果)。
 
-```bash
-hallucination-lab run \
-  --config examples/sbp_rbsb_cortisol.toml \
-  --loss-impl hallucination_lab.applications.sbp.loss:build_sbp_loss \
-  --set 'model.weights_path="/path/to/af3.bin"' \
-  --output ./runs/rbsb_toml
-```
+正常命令会向 `stdout` 输出单条 JSON 状态回执（退出码 `0`），出错时向 `stderr` 输出单条 JSON 回执（退出码 `1–5`）。检查结果时请同时核对 `request_status`、`run_status` 与批量任务中的 `payload.batch_status`。
 
-正常命令会向 `stdout` 输出单条 JSON 状态回执（退出码 `0`），出错时向 `stderr` 输出单条 JSON 回执（退出码 `1–5`）；检查结果时请同时核对 `request_status`、`run_status` 与批量任务中的 `payload.batch_status`。
+### 多种子批量运行
 
-### 多种子单卡批量运行
-
-在单进程常驻 GPU 中依次运行多个独立随机起点：
+在单个常驻 GPU 进程中依次运行多个独立随机起点：
 
 ```bash
 hallucination-lab-sbp batch \
@@ -70,7 +59,7 @@ hallucination-lab-sbp batch \
   --output ./runs/rbsb_batch
 ```
 
-## 3. Python 接口
+## Python
 
 `hallucination_lab.applications.sbp` 与命令行一一对应，共用标准 `version = 1` 配置字典：
 
@@ -102,9 +91,9 @@ batch_rc = sbp.batch(
 )
 ```
 
-## 4. 自定义骨架、配体、损失函数与精度
+## 配置
 
-所有引擎字段均可通过 `--set`、编辑 TOML 文件或 `build_sbp_config(...)` 参数覆盖（字段定义见[配置参数参考](parameter-reference.md)）。
+使用内置 RbsB–皮质醇默认预设时无需配置文件。所有引擎字段均可通过 `--set`、编辑 TOML 文件或 `build_sbp_config(...)` 参数覆盖（字段定义见[配置参数参考](../../docs/parameter-reference.md)）。
 
 ### 常用命令行覆盖
 
@@ -131,9 +120,35 @@ hallucination-lab-sbp check --operation run \
 
 默认配置由引擎解析为 `balanced_cuda`（前几轮不求梯度用 `FP16/BF16`，最后一轮求梯度用 `TF32`）；`--cuda-grad-precision bf16` 仅改变最后一轮求梯度的精度。
 
+### 静态 TOML 配置与核心引擎命令行（可选）
+
+`show-config` 会将内置 RbsB–皮质醇配置导出为仅供查看的 JSON，无需 GPU 或权重。`--config` 读取 TOML 文件，如需改配置文件，请复制编辑 [`rbsb_cortisol.toml`](rbsb_cortisol.toml)。含 `examples/` 路径的命令需在仓库根目录运行，仅安装 wheel 不附带 `examples/` 目录（从源码包提取示例见[运行首个任务（英文）](../../docs/getting-started.md#run-your-first-job)）。
+
+```bash
+# 查看编译后的内置 RbsB-皮质醇配置（仅 JSON 查阅，不可直接传给 --config）
+hallucination-lab-sbp show-config --output ./sbp_default.json
+
+# CPU 预检静态 TOML 示例（固定野生型起点）
+hallucination-lab-sbp check --operation run \
+  --config examples/sbp/rbsb_cortisol.toml \
+  --weights /path/to/af3.bin
+```
+
+起点差异：省略 `--config` 时从野生型加小扰动起步（`wt_noisy`：float32 `N(0, 0.03)` 噪声且野生型位点加 `+1.0`）；传入 [`rbsb_cortisol.toml`](rbsb_cortisol.toml) 则从固定野生型起点起步（`init_mode = "sequence"`、`init_sequence_logit = 1.0`，无高斯噪声）。
+
+也可以直接通过核心引擎命令行运行同一份静态 TOML：
+
+```bash
+hallucination-lab run \
+  --config examples/sbp/rbsb_cortisol.toml \
+  --loss-impl hallucination_lab.applications.sbp.loss:build_sbp_loss \
+  --set 'model.weights_path="/path/to/af3.bin"' \
+  --output ./runs/rbsb_toml
+```
+
 ### 在 Python 中更换配体或自定义骨架
 
-示例 1 只替换 `ligand`。程序会沿用 RbsB–皮质醇的[可变区、铰链、接触窗口和距离设置](sbp-design.zh-CN.md#rbsb皮质醇的可变区互作窗口与分区定义)，不会为新配体自动重算。
+示例 1 只替换 `ligand`。程序会沿用 RbsB–皮质醇的[可变区、铰链、接触窗口和距离设置](method.zh-CN.md#rbsb皮质醇的可变区互作窗口与分区定义)，不会为新配体自动重算。
 
 ```python
 from hallucination_lab.applications import sbp
@@ -177,21 +192,24 @@ cfg_custom = sbp.build_sbp_config(
 )
 ```
 
-配体支持 `ccd`（`ccd_ids`）、`smiles`（`smiles`）与 `user_ccd`（须同时提供 `ccd_ids` 与 `user_ccd_mmcif` 或 `user_ccd_path`）。如需替换自定义 `LossProtocol` 或 `OptimizerProtocol`，可通过 `--loss-impl` / `--optimizer-impl` 或 `ExtensionBindings` 绑定（见 [API 与命令行](api-and-cli.md#custom-losses-and-optimizers)）。
+配体支持 `ccd`（`ccd_ids`）、`smiles`（`smiles`）与 `user_ccd`（须同时提供 `ccd_ids` 与 `user_ccd_mmcif` 或 `user_ccd_path`）。如需替换自定义 `LossProtocol` 或 `OptimizerProtocol`，可通过 `--loss-impl` / `--optimizer-impl` 或 `ExtensionBindings` 绑定（见 [API 与命令行](../../docs/api-and-cli.md#custom-losses-and-optimizers)）。
 
-## 5. 检查点、停止与中断恢复
+## 恢复
 
-单任务与批量任务直接复用核心引擎生命周期（见[单卡批量运行](batch-runtime.md)），恢复 SBP 任务时会自动重新绑定 `SbpDesignLoss`：
+单任务与批量任务直接复用核心引擎生命周期（见[单卡批量运行](../../docs/batch-runtime.md)），恢复 SBP 任务时会自动重新绑定 `SbpDesignLoss`：
 
 ```bash
-# 运行中请求保存检查点、安全停止或查看状态
+# 运行中从另一终端请求保存检查点和停止
 hallucination-lab-sbp checkpoint --run-dir ./runs/rbsb_s0
 hallucination-lab-sbp stop --run-dir ./runs/rbsb_s0
+
+# 等任务退出后查看 status，从 payload.snapshots 找到已确认的 snapshot_id
 hallucination-lab-sbp status --run-dir ./runs/rbsb_s0
 
-# 从已确认快照恢复至新目录继续运行
+# 替换示例值 snap_000002 为已确认的 snapshot_id，并恢复到新目录继续运行
 hallucination-lab-sbp resume \
   --run-dir ./runs/rbsb_s0 \
+  --snapshot-id snap_000002 \
   --output ./runs/rbsb_s0_resumed
 
 # 直接按 batch_manifest.json 续跑中断的批量队列
@@ -200,16 +218,16 @@ hallucination-lab-sbp batch \
   --resume-mode auto
 ```
 
-在 `--resume-mode auto` 下，已校验完成的任务会跳过且不覆盖既有成果；带有已确认快照的 `STOPPED` 或 `INTERRUPTED` 任务从快照续跑；无快照的可运行任务另开新尝试；`FAILED` 任务默认保留失败状态（重试选项与完整规则见[单卡批量运行](batch-runtime.md)）。
+在 `--resume-mode auto` 下，已校验完成的任务会跳过且不覆盖既有成果；带有已确认快照的 `STOPPED` 或 `INTERRUPTED` 任务从快照续跑；无快照的可运行任务另开新尝试；`FAILED` 任务默认保留失败状态（重试选项与完整规则见[单卡批量运行](../../docs/batch-runtime.md)）。
 
-## 6. 输出解读与外部工具衔接
+## 结果
 
 ### 导出文件与 `SbpDesignLoss` 指标
 
 默认 JSON 导出（`--format json`）会写入 `summary.json`、`resolved_config.json`、`history.json`、`export_manifest.json` 与 `distograms/`，不附带 Markdown 报告；传入 `--format markdown`（Python `format="markdown"`）时会额外生成 `report.md`（原始 `run_dir/commits/` 保留全部提交步）：
 
-- **`final`**：最后完成步（默认 40/40/20 日程下为 `commit 100`）的离散序列。
-- **`best`**：所有可比较提交（`0..N`）中纯硬评估 `eval_score` 最低的离散序列，平局取最早提交。
+- `final`：最后完成步（默认 40/40/20 日程下为 `commit 100`）的离散序列。
+- `best`：所有可比较提交（`0..N`）中纯硬评估 `eval_score` 最低的离散序列，平局取最早提交。
 
 | 指标项 | 含义 |
 |---|---|
@@ -223,14 +241,14 @@ hallucination-lab-sbp batch \
 
 ### 衔接外部 AF3、LASErMPNN 与筛选
 
-Hallucination Lab 不内置结构预测包装脚本、逆折叠流水线或自动筛选器。从 `summary.json` 或 `commits/` 提取候选序列后，外部衔接顺序如下：
+Hallucination Lab 仅内置双态距离分布 Hallucination 步骤，不内置结构预测包装脚本、逆折叠流水线或自动筛选器（完整方法与原理见 [SBP Design 方法](method.zh-CN.md)）。从 `summary.json` 或 `commits/` 提取候选序列后，外部衔接顺序如下：
 
 1. **预测三维 `apo` 与 `holo` 结构**：使用官方 [AlphaFold 3](https://github.com/google-deepmind/alphafold3)（含 Diffusion 与 Confidence 模块）。无额外 MSA 预测时将 `unpairedMsa`、`pairedMsa` 设为空且 `templates = []`；仅在 `holo` 输入中加入配体（如 `ccdCodes: ["HCY"]` 或 SMILES / user CCD）。
-2. **筛选成对骨架并准备 LASErMPNN 输入**：确认预测结构两瓣完整、呈现开闭差异且配体位于裂隙后，导出 `apo`（仅蛋白）与 `holo`（蛋白 + **已质子化补氢**并带 CONECT 记录的配体）PDB 文件，通过 B 因子列（`1.0` 固定、`0.0` 可设计）设定核心保护或全可变掩码。
+2. **筛选成对骨架并准备 LASErMPNN 输入**：确认预测结构两瓣完整、呈现开闭差异且配体位于裂隙后，导出 `apo`（仅蛋白）与 `holo`（蛋白 + 已质子化补氢并带 CONECT 记录的配体）PDB 文件，通过 B 因子列（`1.0` 固定、`0.0` 可设计）设定核心保护或全可变掩码。
 3. **运行双态逆折叠**：使用外部 [LASErMPNN](https://github.com/polizzilab/LASErMPNN) 的 `run_inference_tied.py` 传入两份 PDB 并加 `--fix_beta`，实现两态等权时须显式指定 `--tied_probability_interpolation_lambda 0.5`（脚本默认值为 `0.0`），随后按完整序列去重。
 4. **两阶段 AF3 筛选与复核**：先在无额外 MSA 条件下初筛并做多种子复现，再在关闭模板、提供同源 MSA（query 与候选序列一致）的条件下对照开闭与姿势一致性，经人工结构检查后进入实验验证。
 
-## 7. 外部工具、结构来源与许可
+## 外部工具、结构来源与许可
 
 SBP 流程涉及的外部软件与公开结构需另行获取并遵守各自条款：
 
@@ -242,4 +260,4 @@ SBP 流程涉及的外部软件与公开结构需另行获取并遵守各自条�
 | RCSB PDB `2DRI` | 大肠杆菌 RbsB 闭合态参考晶体 | [rcsb.org/structure/2DRI](https://www.rcsb.org/structure/2DRI) | PDB 公开归档（CC0 1.0） |
 | RCSB CCD `HCY` | 皮质醇配体标准化学定义 | [rcsb.org/ligand/HCY](https://www.rcsb.org/ligand/HCY) | PDB 公开归档（CC0 1.0） |
 
-本仓库署名与第三方声明见 [NOTICE](../NOTICE) 与 [CITATION.cff](../CITATION.cff)。
+本仓库署名与第三方声明见 [NOTICE](../../NOTICE) 与 [CITATION.cff](../../CITATION.cff)。

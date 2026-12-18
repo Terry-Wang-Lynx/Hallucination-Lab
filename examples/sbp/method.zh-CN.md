@@ -1,12 +1,12 @@
-# SBP Design
+# SBP Design 方法
 
-[项目主页](../README.zh-CN.md) · [使用指南](sbp-guide.zh-CN.md) · [核心数学原理](core-math.md) · [公开结构统计数据](data/sbp-atlas/README.md) · [English](sbp-design.md)
+[SBP Design](README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [核心数学原理](../../docs/core-math.md) · [公开统计](data/README.md) · [English](method.md)
 
 SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应小分子结合而改变构象。我们以大肠杆菌核糖结合蛋白（RbsB）和皮质醇（CCD `HCY`）为例，分别考虑无配体（`apo`）和有配体（`holo`）两种状态。
 
-Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`），输出候选序列和距离分布，不生成三维原子坐标。选区、完整 AlphaFold 3 结构预测、LASErMPNN 逆折叠和结构筛选均在外部工具中完成。命令行与 Python 用法见 [SBP Design 使用指南](sbp-guide.zh-CN.md)。
+Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`），输出候选序列和距离分布，不生成三维原子坐标。选区、完整 AlphaFold 3 结构预测、LASErMPNN 逆折叠和结构筛选均在外部工具中完成。命令行与 Python 用法见 [SBP Design](README.zh-CN.md)。
 
-<p align="center"><img src="assets/sbp-pipeline.svg" width="100%" alt="SBP Design 六步流程图：先确定选区，在 Hallucination Lab 内完成双态 Hallucination 输出序列，随后经外部工具依次进行 AF3 三维结构预测、LASErMPNN 核心逆折叠、AF3 无额外 MSA 初筛与带 MSA 复核。"></p>
+<p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="SBP Design 六步流程图：先确定选区，在 Hallucination Lab 内完成双态 Hallucination 输出序列，随后经外部工具依次进行 AF3 三维结构预测、LASErMPNN 核心逆折叠、AF3 无额外 MSA 初筛与带 MSA 复核。"></p>
 
 ## 1. 设计原理
 
@@ -21,7 +21,7 @@ Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`
 
 ## 2. 可变区、互作窗口与结构等价位置
 
-<p align="center"><img src="assets/sbp-rbsb-structure.png" width="100%" alt="大肠杆菌 RbsB A 链公开晶体结构示意图：图 A 将开放态 1URP 与闭合态 2DRI 按 N 瓣对齐以展示 C 瓣绕铰链的开闭运动；图 B 在闭合态 2DRI 上标注固定核心、外围可变壁、接触评价窗口、铰链先验及重叠位点 N105 与 Q235。"></p>
+<p align="center"><img src="figures/sbp-rbsb-structure.png" width="100%" alt="大肠杆菌 RbsB A 链公开晶体结构示意图：图 A 将开放态 1URP 与闭合态 2DRI 按 N 瓣对齐以展示 C 瓣绕铰链的开闭运动；图 B 在闭合态 2DRI 上标注固定核心、外围可变壁、接触评价窗口、铰链先验及重叠位点 N105 与 Q235。"></p>
 
 *图 1：大肠杆菌 RbsB（A 链）公开晶体结构示意。图 A 按 N 瓣对齐开放态 [1URP](https://www.rcsb.org/structure/1URP) 与闭合态 [2DRI](https://www.rcsb.org/structure/2DRI)，展示 C 瓣绕铰链的开闭摆动与天然核糖所在的结合裂隙；图 B 在闭合态 2DRI 上展示 RbsB–皮质醇整体选区与铰链/接触重叠位点 `N105`、`Q235`（天然核糖仅作裂隙位置参照，并非皮质醇复合物）。*
 
@@ -31,25 +31,25 @@ SBP 按三维拓扑可划分为若干结构簇，同簇成员在两瓣核心二�
 
 ### 公开结构统计证据
 
-我们在来自 **117 个公开 PDB 条目的 124 个天然转运 SBP 主口袋复合物**（62 个 70% 序列簇、53 种配体；拆分为近缘 62 个 [35 簇，糖/多元醇为主] 与较远 62 个 [28 簇，含核苷/氨基酸/芳香酸等；1 簇跨组]）上核验了接触位置共识与逐位距离。残基对应仅基于全部覆写为 `ALA` 的 Cα 坐标执行正反向整链及独立分瓣对齐（`≤ 3.0 Å`），氨基酸身份、配体坐标与接触状态均不参与映射。原始观测、口径敏感性、留簇复核与复算脚本（`python3 docs/data/sbp-atlas/recompute.py --check`）见 [公开结构统计数据](data/sbp-atlas/README.md)。
+我们在来自 **117 个公开 PDB 条目的 124 个天然转运 SBP 主口袋复合物**（62 个 70% 序列簇、53 种配体；拆分为近缘 62 个 [35 簇，糖/多元醇为主] 与较远 62 个 [28 簇，含核苷/氨基酸/芳香酸等；1 簇跨组]）上核验了接触位置共识与逐位距离。残基对应仅基于全部覆写为 `ALA` 的 Cα 坐标执行正反向整链及独立分瓣对齐（`≤ 3.0 Å`），氨基酸身份、配体坐标与接触状态均不参与映射。原始观测、口径敏感性、留簇复核与复算脚本（`python3 examples/sbp/data/recompute.py --check`）见 [公开结构统计数据](data/README.md)。
 
-<p align="center"><img src="assets/sbp-public-atlas-evidence.svg" width="100%" alt="124 个公开 SBP 复合物的结构统计图：图 A 对比近缘 62 与较远 62 在 13 个近缘高频位点、3 个弱接触窗口位点与 1 个远缘反例 P237 上的 70% 簇等权接触率及映射分母；图 B 区分全部可靠映射（未预筛）与直接接触子集的逐位 Cβ/Cα 配体距离分布及逐位 AF3 上限。"></p>
+<p align="center"><img src="figures/sbp-public-atlas-evidence.svg" width="100%" alt="124 个公开 SBP 复合物的结构统计图：图 A 对比近缘 62 与较远 62 在 13 个近缘高频位点、3 个弱接触窗口位点与 1 个远缘反例 P237 上的 70% 簇等权接触率及映射分母；图 B 区分全部可靠映射（未预筛）与直接接触子集的逐位 Cβ/Cα 配体距离分布及逐位 AF3 上限。"></p>
 
 *图 2：124 个公开天然转运 SBP 复合物的结构等价接触与逐位距离统计。图 A 为纯几何对齐下的 70% 簇等权接触率（`≤ 4.5 Å`）与 `接触/映射` 分母（红 `!` 表示较远组映射不足 50%）；图 B 区分全部可靠映射的未筛选 `Cβ/Cα` 距离（近缘蓝圈、较远橙菱形）与直接接触子集（深蓝粗条）及逐位 AF3 上限 `D_i`（红竖线）。*
 
 - **近缘糖类亚家族存在稳定的 13 对共享接触位点，但不构成跨全家族普适规律。** 近缘 62 复合物在未加权、70% 簇等权及 RbsB（[2DRI](https://www.rcsb.org/structure/2DRI)）/AlsB（[8WL7](https://www.rcsb.org/structure/8WL7)）单双参考口径下均稳定识别同一组 13 对高频位点；在额外引入的无配体开放态结构（`1URP`、[8WL5](https://www.rcsb.org/structure/8WL5)）与对应闭态构成的四种开闭组合中，独立分瓣对齐全部找回 `13/13`（整链一致则丢失局部对应）。骨架位置等价并不等同于侧链化学类型保守或结合亲和力可迁移。
 - **扩展到较远 SBP 与非糖配体时，映射覆盖与接触位点显著分化。** 高频位点数在全部 124 复合物中随口径变动于 `11–13` 位，在较远 62 复合物单算时降至 `4–11` 位；如 `F164` 在较远组有 `54/62` 无法可靠映射，`N190` 与 `R141` 在氨基酸/芳香酸复合物中几乎退出接触，而 `P237/P272` 则反向从近缘 `0/62`（重原子簇等权中位 `7.53 Å`）升至较远 `31/47`（中位 `4.36 Å`，氨基酸 `16/16`、芳香酸 `14/14`）。
-- **逐位距离呈位点特征而非统一尺度，且须区分未另按接触预筛的映射与条件接触。** 经 `≤ 4.5 Å` 筛选得到的窄重原子距离属于阈值截断，不构成距离保守的独立证据。在已纳入主口袋复合物的全部可靠映射（不另按逐位接触筛选）上，近缘核心位点的 `Cβ/Cα` 距离呈清晰分层（70% 簇等权中位如 `N190` `3.54 Å`、`D89` `4.77 Å`、`R141` `8.08 Å`），但在较远组及弱窗口位点（`N41`、`N64`、`N105`）明显展宽或远离；直接接触条件下，同位点 `rep_nearest_A` 亦受侧链影响（`141` 位簇等权中位：近缘 Arg `8.08 Å` vs 较远 Phe `7.01 Å`，对应 `rep_real_A` 为 `8.08 Å` vs `7.11 Å`）。因此逐位 AF3 上限仅作粗粒度可达性约束，不能替代全原子三维预测与筛选（纳入规则、口径敏感性与留簇检验详情见 [数据说明](data/sbp-atlas/README.md)）。
+- **逐位距离呈位点特征而非统一尺度，且须区分未另按接触预筛的映射与条件接触。** 经 `≤ 4.5 Å` 筛选得到的窄重原子距离属于阈值截断，不构成距离保守的独立证据。在已纳入主口袋复合物的全部可靠映射（不另按逐位接触筛选）上，近缘核心位点的 `Cβ/Cα` 距离呈清晰分层（70% 簇等权中位如 `N190` `3.54 Å`、`D89` `4.77 Å`、`R141` `8.08 Å`），但在较远组及弱窗口位点（`N41`、`N64`、`N105`）明显展宽或远离；直接接触条件下，同位点 `rep_nearest_A` 亦受侧链影响（`141` 位簇等权中位：近缘 Arg `8.08 Å` vs 较远 Phe `7.01 Å`，对应 `rep_real_A` 为 `8.08 Å` vs `7.11 Å`）。因此逐位 AF3 上限仅作粗粒度可达性约束，不能替代全原子三维预测与筛选（纳入规则、口径敏感性与留簇检验详情见 [数据说明](data/README.md)）。
 
 ### RbsB–皮质醇的可变区、互作窗口与分区定义
 
 内置 RbsB–皮质醇预设按成熟 RbsB A 链（`2DRI`，271 个残基，1-based 编号）将口袋可变区按用途分为接触评价、铰链先验和外围可变壳，详见图 3、图 4 和下表。
 
-<p align="center"><img src="assets/sbp-rbsb-mutable-contact.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区与接触评价位点双色结构图：171 个固定骨架核心位点为浅灰，67 个窗口外可变位点为钢蓝，14 个 holo 接触评价窗口覆盖的 33 个接触评价位点（N 瓣 18 位、C 瓣 15 位，全部位于 100 个可变位点内）为深墨蓝，天然核糖以暗红标出裂隙位置。"></p>
+<p align="center"><img src="figures/sbp-rbsb-mutable-contact.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区与接触评价位点双色结构图：171 个固定骨架核心位点为浅灰，67 个窗口外可变位点为钢蓝，14 个 holo 接触评价窗口覆盖的 33 个接触评价位点（N 瓣 18 位、C 瓣 15 位，全部位于 100 个可变位点内）为深墨蓝，天然核糖以暗红标出裂隙位置。"></p>
 
 *图 3　闭合态 RbsB（[2DRI](https://www.rcsb.org/structure/2DRI) A 链）的 100 个可变位点中，深蓝色的 33 个位点分属 14 个接触评价窗口。A 为正面，N 瓣 18 个，C 瓣 15 个。B 为朝向口袋的视角。*
 
-<p align="center"><img src="assets/sbp-rbsb-region-partition.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区功能分区结构图：171 个固定核心位点为浅灰，60 个外围可变壳位点为钢蓝，31 个仅属中央接触评价的位点为深墨蓝，7 个仅属铰链先验的位点为暖赭，2 个铰链与接触评价重叠位点 N105 与 Q235 以青绿色突出并放大标注。"></p>
+<p align="center"><img src="figures/sbp-rbsb-region-partition.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区功能分区结构图：171 个固定核心位点为浅灰，60 个外围可变壳位点为钢蓝，31 个仅属中央接触评价的位点为深墨蓝，7 个仅属铰链先验的位点为暖赭，2 个铰链与接触评价重叠位点 N105 与 Q235 以青绿色突出并放大标注。"></p>
 
 *图 4　[2DRI](https://www.rcsb.org/structure/2DRI) A 链的可变区全景（A）和铰链局部（B）。N105 和 Q235 同时属于铰链区和接触评价区。这套分区与无配体态的三层跨瓣配对独立。*
 
@@ -170,4 +170,4 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 - Scheepers, G. H., Lycklama a Nijeholt, J. A. & Poolman, B. An updated structural classification of substrate-binding proteins. *FEBS Lett.* **590**, 4393–4401 (2016). [PubMed 27714801](https://pubmed.ncbi.nlm.nih.gov/27714801/)
 - Johnson, J. M. & Church, G. M. Predicting ligand-binding function in families of bacterial receptors. *Proc. Natl. Acad. Sci. USA* **97**, 3965–3970 (2000). [PMC18125](https://pmc.ncbi.nlm.nih.gov/articles/PMC18125/)
 - Isberg, V. et al. Generic GPCR residue numbers — aligning topology maps while minding the gaps. *Trends Pharmacol. Sci.* **36**, 22–31 (2015). [PubMed 25541108](https://pubmed.ncbi.nlm.nih.gov/25541108/)
-- 公开 SBP 主口袋统计所用的 124 个复合物（来自 117 个公开 RCSB PDB 条目，含闭态参考 [2DRI](https://www.rcsb.org/structure/2DRI) 与 [8WL7](https://www.rcsb.org/structure/8WL7)）完整索引见 [complexes.tsv](data/sbp-atlas/complexes.tsv)；开闭态跨构象转移对照另使用无配体开放态结构 [1URP](https://www.rcsb.org/structure/1URP) 与 [8WL5](https://www.rcsb.org/structure/8WL5)（不属于上述 117 个 PDB / 124 个复合物清单，见 [open_closed_transfer.tsv](data/sbp-atlas/open_closed_transfer.tsv) 与 [数据说明](data/sbp-atlas/README.md)）。
+- 公开 SBP 主口袋统计所用的 124 个复合物（来自 117 个公开 RCSB PDB 条目，含闭态参考 [2DRI](https://www.rcsb.org/structure/2DRI) 与 [8WL7](https://www.rcsb.org/structure/8WL7)）完整索引见 [complexes.tsv](data/complexes.tsv)；开闭态跨构象转移对照另使用无配体开放态结构 [1URP](https://www.rcsb.org/structure/1URP) 与 [8WL5](https://www.rcsb.org/structure/8WL5)（不属于上述 117 个 PDB / 124 个复合物清单，见 [open_closed_transfer.tsv](data/open_closed_transfer.tsv) 与 [数据说明](data/README.md)）。

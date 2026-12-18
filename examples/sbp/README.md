@@ -1,40 +1,37 @@
-# SBP Design User Guide
+# SBP Design
 
-[README](../README.md) · [SBP Design Method](sbp-design.md) · [API & CLI](api-and-cli.md) · [Batch Runtime](batch-runtime.md) · [简体中文](sbp-guide.zh-CN.md)
+[README](../../README.md) · [Method](method.md) · [Public statistics](data/README.md) · [简体中文](README.zh-CN.md)
 
-This guide explains how to run, customize, resume, and export **SBP Design** jobs with `hallucination-lab-sbp` and `hallucination_lab.applications.sbp`. The package runs dual-state distogram hallucination with *E. coli* RbsB–cortisol as the default preset. Downstream 3D structure prediction, LASErMPNN inverse folding, and AF3 filtering run externally as described in the [SBP Design Method](sbp-design.md).
+SBP Design models a solute-binding protein in two states, with and without a small molecule, using the same sequence. The built-in example pairs *E. coli* RbsB with cortisol and needs no configuration file.
 
-## 1. Prerequisites and installation
+A run produces `final` and `best` candidate sequences and distance-distribution predictions, and `export` writes them out into `summary.json`, `distograms/`, and optional `report.md`. Full 3D structure prediction, inverse folding, and screening are external steps documented in [Method](method.md) and [Outputs](#outputs).
 
-Install Hallucination Lab and its native CUDA backend following [Getting Started](getting-started.md#install) and the [CUDA guide](../cuda/README.md), then verify the SBP command:
+[Install](#install) · [Quick start](#quick-start) · [Python](#python) · [Configuration](#configuration) · [Resume](#resume) · [Outputs](#outputs)
+
+## Install
+
+Model runs require Linux x86-64, an NVIDIA GPU, Python 3.12 with official AlphaFold 3, and authorized `af3.bin` weights. Follow [Getting Started](../../docs/getting-started.md#prerequisites) to check requirements and install Hallucination Lab. The native CUDA backend ([CUDA guide](../../cuda/README.md)) is optional acceleration, and runs fall back to JAX without it. Check the CLI after installation.
 
 ```bash
 hallucination-lab-sbp --version
 hallucination-lab-sbp --help
 ```
 
-## 2. Quick start (CPU preflight and GPU run)
+## Quick start
 
-### Inspect defaults and run a CPU preflight check
+Without `--config`, `hallucination-lab-sbp` runs the built-in RbsB–cortisol example from the wild-type sequence plus small seeded noise.
 
-`show-config` prints the built-in RbsB–cortisol configuration as **read-only JSON for inspection** (it needs neither a GPU nor weights; `--config` expects TOML, so edit a copy of [`examples/sbp_rbsb_cortisol.toml`](../examples/sbp_rbsb_cortisol.toml) when customizing via a file). `check` validates a job on CPU without allocating a GPU, and requires an **existing** `--weights` file path:
+### CPU preflight
+
+`check` runs without a GPU to validate the config, resolve extensions, and prepare inputs. It still needs project dependencies (including AlphaFold 3) and an existing `--weights` file, and passing it does not verify GPU execution or backend fallback.
 
 ```bash
-# Inspect the compiled built-in RbsB-cortisol configuration (JSON view only)
-hallucination-lab-sbp show-config --output ./sbp_default.json
-
-# CPU preflight for the built-in default (wild-type + small seeded noise)
 hallucination-lab-sbp check --operation run --weights /path/to/af3.bin
-
-# CPU preflight for the static TOML example (fixed wild-type start)
-hallucination-lab-sbp check --operation run \
-  --config examples/sbp_rbsb_cortisol.toml \
-  --weights /path/to/af3.bin
 ```
 
-**Starting point difference:** Omitting `--config` starts from the wild-type sequence with small seeded noise (`wt_noisy`: float32 `N(0, 0.03)` noise plus `+1.0` on wild-type logits). Passing [`examples/sbp_rbsb_cortisol.toml`](../examples/sbp_rbsb_cortisol.toml) starts from a fixed wild-type sequence (`init_mode = "sequence"`, `init_sequence_logit = 1.0`) with no added noise.
+A passing check writes one JSON receipt to `stdout` with `request_status` set to `"DONE"` and `payload.ok` set to `true`. Its `payload.execution_preview` reflects config settings only, and actual backend execution and fallback details appear in `revisions/manifest_*.json` after a GPU run.
 
-### Score wild-type and run RbsB–cortisol on GPU
+### GPU run and export
 
 ```bash
 # 1. Score the wild-type RbsB-cortisol baseline (no run directory created)
@@ -47,19 +44,11 @@ hallucination-lab-sbp run --weights /path/to/af3.bin --output ./runs/rbsb_s0
 hallucination-lab-sbp export --run-dir ./runs/rbsb_s0 --output ./exports/rbsb_s0 --format markdown
 ```
 
-You can also run the static TOML directly through the core engine CLI without the SBP wrapper:
-
-```bash
-hallucination-lab run \
-  --config examples/sbp_rbsb_cortisol.toml \
-  --loss-impl hallucination_lab.applications.sbp.loss:build_sbp_loss \
-  --set 'model.weights_path="/path/to/af3.bin"' \
-  --output ./runs/rbsb_toml
-```
+Open `./exports/rbsb_s0/report.md` (or `summary.json`) first to inspect `final` and `best`, and see [Outputs](#outputs) for exported files and loss terms.
 
 Normal CLI commands print one JSON status receipt to `stdout` (exit `0`), and errors print one JSON receipt to `stderr` (exits `1–5`). Check `request_status`, `run_status`, and (for batches) `payload.batch_status` in the output.
 
-### Multi-seed batch run
+### Multi-seed batch
 
 Run multiple independent seeded starts sequentially in one resident GPU process:
 
@@ -70,7 +59,7 @@ hallucination-lab-sbp batch \
   --output ./runs/rbsb_batch
 ```
 
-## 3. Python API
+## Python
 
 `hallucination_lab.applications.sbp` mirrors the CLI and shares the same `version = 1` engine configuration dictionary:
 
@@ -102,9 +91,9 @@ batch_rc = sbp.batch(
 )
 ```
 
-## 4. Customizing scaffolds, ligands, losses, and precision
+## Configuration
 
-All engine settings remain open via `--set`, edited TOML files, or `build_sbp_config(...)` arguments (see [Parameter Reference](parameter-reference.md)).
+A config file is optional for the built-in RbsB–cortisol default. All engine settings remain open via `--set`, an edited TOML file, or `build_sbp_config(...)` arguments (see [Parameter Reference](../../docs/parameter-reference.md)).
 
 ### Common CLI overrides
 
@@ -131,9 +120,35 @@ hallucination-lab-sbp check --operation run \
 
 By default, the engine uses `balanced_cuda`, running the earlier recycles without gradients in `FP16/BF16` and the final gradient recycle in `TF32`. Passing `--cuda-grad-precision bf16` changes only that final gradient recycle.
 
+### Static TOML config and core engine CLI (optional)
+
+`show-config` prints the built-in RbsB–cortisol configuration as read-only JSON without a GPU or weights. `--config` expects TOML, so edit a copy of [`rbsb_cortisol.toml`](rbsb_cortisol.toml) when customizing via a file. Commands with `examples/` paths run from the repository root, because installing the wheel alone does not include `examples/` (see [Run your first job](../../docs/getting-started.md#run-your-first-job) to unpack them from the source distribution).
+
+```bash
+# Inspect the compiled built-in RbsB-cortisol configuration (JSON view only)
+hallucination-lab-sbp show-config --output ./sbp_default.json
+
+# CPU preflight for the static TOML example (fixed wild-type start)
+hallucination-lab-sbp check --operation run \
+  --config examples/sbp/rbsb_cortisol.toml \
+  --weights /path/to/af3.bin
+```
+
+Starting point difference: omitting `--config` starts from the wild-type sequence with small seeded noise (`wt_noisy`: float32 `N(0, 0.03)` noise plus `+1.0` on wild-type logits). Passing [`rbsb_cortisol.toml`](rbsb_cortisol.toml) starts from a fixed wild-type sequence (`init_mode = "sequence"`, `init_sequence_logit = 1.0`) with no added noise.
+
+You can also run the static TOML directly through the core engine CLI without the SBP wrapper:
+
+```bash
+hallucination-lab run \
+  --config examples/sbp/rbsb_cortisol.toml \
+  --loss-impl hallucination_lab.applications.sbp.loss:build_sbp_loss \
+  --set 'model.weights_path="/path/to/af3.bin"' \
+  --output ./runs/rbsb_toml
+```
+
 ### Replacing the ligand or scaffold in Python
 
-Example 1 replaces only `ligand`. It keeps the RbsB–cortisol [mutable region, hinge, contact windows, and distance settings](sbp-design.md#mutable-region-contact-windows-and-partition-in-rbsbcortisol) and does not recompute them for a new ligand.
+Example 1 replaces only `ligand`. It keeps the RbsB–cortisol [mutable region, hinge, contact windows, and distance settings](method.md#mutable-region-contact-windows-and-partition-in-rbsbcortisol) and does not recompute them for a new ligand.
 
 ```python
 from hallucination_lab.applications import sbp
@@ -177,21 +192,24 @@ cfg_custom = sbp.build_sbp_config(
 )
 ```
 
-Supported ligand formats are `ccd` (`ccd_ids`), `smiles` (`smiles`), and `user_ccd` (`ccd_ids` together with `user_ccd_mmcif` or `user_ccd_path`). You can also plug in any custom `LossProtocol` or `OptimizerProtocol` via `--loss-impl` / `--optimizer-impl` or `ExtensionBindings` (see [API & CLI](api-and-cli.md#custom-losses-and-optimizers)).
+Supported ligand formats are `ccd` (`ccd_ids`), `smiles` (`smiles`), and `user_ccd` (`ccd_ids` together with `user_ccd_mmcif` or `user_ccd_path`). You can also plug in any custom `LossProtocol` or `OptimizerProtocol` via `--loss-impl` / `--optimizer-impl` or `ExtensionBindings` (see [API & CLI](../../docs/api-and-cli.md#custom-losses-and-optimizers)).
 
-## 5. Checkpoint, stop, and resume
+## Resume
 
-Single runs and batches reuse the core engine lifecycle ([Batch Runtime](batch-runtime.md)) and automatically rebind `SbpDesignLoss` when resuming SBP jobs:
+Single runs and batches reuse the core engine lifecycle ([Batch Runtime](../../docs/batch-runtime.md)) and automatically rebind `SbpDesignLoss` when resuming SBP jobs:
 
 ```bash
-# Request a checkpoint or stop while a single run is executing
+# While ./runs/rbsb_s0 is running, request a checkpoint and stop from a second terminal
 hallucination-lab-sbp checkpoint --run-dir ./runs/rbsb_s0
 hallucination-lab-sbp stop --run-dir ./runs/rbsb_s0
+
+# Once the run exits, check status and read the confirmed snapshot_id from payload.snapshots
 hallucination-lab-sbp status --run-dir ./runs/rbsb_s0
 
-# Resume into a new output directory from the latest confirmed snapshot
+# Resume into a new output directory (replace snap_000002 with the confirmed snapshot_id)
 hallucination-lab-sbp resume \
   --run-dir ./runs/rbsb_s0 \
+  --snapshot-id snap_000002 \
   --output ./runs/rbsb_s0_resumed
 
 # Resume an interrupted multi-seed batch directly from its manifest
@@ -200,16 +218,16 @@ hallucination-lab-sbp batch \
   --resume-mode auto
 ```
 
-Under `--resume-mode auto`, verified completed tasks are skipped without overwriting finished outputs; `STOPPED` or `INTERRUPTED` tasks with a confirmed snapshot resume from that snapshot; runnable tasks without a snapshot start a new attempt; and `FAILED` tasks stay failed by default (see [Batch Runtime](batch-runtime.md) for retry options and full rules).
+Under `--resume-mode auto`, verified completed tasks are skipped without overwriting finished outputs; `STOPPED` or `INTERRUPTED` tasks with a confirmed snapshot resume from that snapshot; runnable tasks without a snapshot start a new attempt; and `FAILED` tasks stay failed by default (see [Batch Runtime](../../docs/batch-runtime.md) for retry options and full rules).
 
-## 6. Understanding outputs and handoff to external tools
+## Outputs
 
 ### Exported files and `SbpDesignLoss` terms
 
 By default (`--format json`), `export` writes `summary.json`, `resolved_config.json`, `history.json`, `export_manifest.json`, and `distograms/` without a Markdown report; pass `--format markdown` (Python `format="markdown"`) to also generate `report.md` (while `run_dir/commits/` preserves every committed step):
 
-- **`final`** is the discrete sequence at the last completed step (`commit 100` under the default 40/40/20 schedule).
-- **`best`** is the discrete sequence with the lowest pure-hard `eval_score` across all comparable commits (`0..N`), breaking ties by earliest commit.
+- `final` is the discrete sequence at the last completed step (`commit 100` under the default 40/40/20 schedule).
+- `best` is the discrete sequence with the lowest pure-hard `eval_score` across all comparable commits (`0..N`), breaking ties by earliest commit.
 
 | Term | Meaning |
 |---|---|
@@ -223,14 +241,14 @@ By default (`--format json`), `export` writes `summary.json`, `resolved_config.j
 
 ### Handoff to external AF3, LASErMPNN, and filtering
 
-Hallucination Lab does not bundle structure-prediction wrappers, inverse-folding pipelines, or automated filters. After exporting candidate sequences from `summary.json` or `commits/`:
+Hallucination Lab runs only the dual-state distogram hallucination step and does not bundle structure-prediction wrappers, inverse-folding pipelines, or automated filters (see [SBP Design Method](method.md) for the full rationale and workflow). After exporting candidate sequences from `summary.json` or `commits/`:
 
 1. **Predict 3D `apo` and `holo` structures** with official [AlphaFold 3](https://github.com/google-deepmind/alphafold3) (full Diffusion + Confidence pipeline). Use empty `unpairedMsa` and `pairedMsa` (and `templates = []`) for query-only screening; include the ligand (`ccdCodes: ["HCY"]` or SMILES/user CCD) only in the `holo` input.
-2. **Select paired backbones and prepare inputs for LASErMPNN.** Check per-lobe folding, open/closed contrast, and cleft placement on the predicted structures. For each selected pair, export `apo` (protein only) and `holo` (protein + **protonated** ligand with hydrogens and CONECT records) PDB files and set B-factors (`1.0` fixed, `0.0` designable) to define a core-protected or full-mutable mask.
+2. **Select paired backbones and prepare inputs for LASErMPNN.** Check per-lobe folding, open/closed contrast, and cleft placement on the predicted structures. For each selected pair, export `apo` (protein only) and `holo` (protein + protonated ligand with hydrogens and CONECT records) PDB files and set B-factors (`1.0` fixed, `0.0` designable) to define a core-protected or full-mutable mask.
 3. **Run tied dual-state inverse folding** with external [LASErMPNN](https://github.com/polizzilab/LASErMPNN): pass the two PDB files to `run_inference_tied.py` with `--fix_beta`, and explicitly set `--tied_probability_interpolation_lambda 0.5` for equal dual-state weighting (its default is `0.0`), then deduplicate redesigned sequences.
 4. **Screen and verify** redesigned sequences with external full AlphaFold 3 first without extra MSA (initial screen → multi-seed replication) and then with homologous MSA (query matching the candidate, no templates), followed by manual structural review prior to experimental testing.
 
-## 7. External tools, data sources, and licenses
+## External tools, data sources, and licenses
 
 External tools and structures referenced in the SBP workflow are obtained separately under their own terms:
 
@@ -242,4 +260,4 @@ External tools and structures referenced in the SBP workflow are obtained separa
 | RCSB PDB `2DRI` | Reference closed *E. coli* RbsB crystal structure | [rcsb.org/structure/2DRI](https://www.rcsb.org/structure/2DRI) | PDB Archive (CC0 1.0) |
 | RCSB CCD `HCY` | Cortisol ligand chemical definition | [rcsb.org/ligand/HCY](https://www.rcsb.org/ligand/HCY) | PDB Archive (CC0 1.0) |
 
-See [NOTICE](../NOTICE) and [CITATION.cff](../CITATION.cff) for repository attribution and licensing.
+See [NOTICE](../../NOTICE) and [CITATION.cff](../../CITATION.cff) for repository attribution and licensing.
