@@ -1,9 +1,9 @@
 # Standard Hallucination Lab v1 configuration for SBP Hallucination (RbsB-Cortisol).
 #
 # Usage:
-#   hallucination-lab-sbp run --config examples/sbp_rbsb_cortisol.toml --weights /path/to/af3.bin --output ./out
+#   hallucination-lab-sbp run --config examples/sbp/rbsb_cortisol.toml --weights /path/to/af3.bin --output ./out
 #   # Or directly through the core engine CLI:
-#   hallucination-lab run --config examples/sbp_rbsb_cortisol.toml \
+#   hallucination-lab run --config examples/sbp/rbsb_cortisol.toml \
 #     --loss-impl hallucination_lab.applications.sbp.loss:build_sbp_loss \
 #     --set 'model.weights_path="/path/to/af3.bin"' --output ./out
 #

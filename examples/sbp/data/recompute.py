@@ -4,9 +4,9 @@
 Pure Python 3 standard library; no third-party packages required.
 
 Usage:
-    python3 docs/data/sbp-atlas/recompute.py           # print key tables and metrics
-    python3 docs/data/sbp-atlas/recompute.py --write   # regenerate summary_by_site.tsv & summary_metrics.json
-    python3 docs/data/sbp-atlas/recompute.py --check   # verify committed summaries match raw observations
+    python3 examples/sbp/data/recompute.py           # print key tables and metrics
+    python3 examples/sbp/data/recompute.py --write   # regenerate summary_by_site.tsv & summary_metrics.json
+    python3 examples/sbp/data/recompute.py --check   # verify committed summaries match raw observations
 """
 from __future__ import annotations
 

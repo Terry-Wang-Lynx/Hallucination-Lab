@@ -121,18 +121,34 @@ def test_batch_example_preflight_api_and_cli_read_only(
 
 def test_example_links_and_coverage(repo_root: Path) -> None:
     examples_dir = repo_root / "examples"
-    readme_text = (examples_dir / "README.md").read_text(encoding="utf-8")
+    root_readme = examples_dir / "README.md"
+    example_count = 0
 
-    # Every public example file (.toml / .py) must be documented in examples/README.md
-    for example_file in sorted(
-        f for f in examples_dir.iterdir()
-        if f.is_file() and f.suffix in (".toml", ".py")
-    ):
-        assert example_file.name in readme_text, f"{example_file.name} missing from examples/README.md"
-
-    # Every relative markdown link in examples/README.md must point to an existing file
-    for target in re.findall(r"\]\(([^)#]+)", readme_text):
-        if target.startswith(("http://", "https://", "mailto:")):
+    for path in sorted(examples_dir.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
             continue
-        resolved = (examples_dir / target).resolve()
-        assert resolved.exists(), f"Broken link in examples/README.md: {target}"
+        if path.suffix in (".toml", ".py"):
+            example_count += 1
+            sibling_readme = path.parent / "README.md"
+            assert sibling_readme.is_file(), f"Missing {sibling_readme.relative_to(repo_root)}"
+            assert path.name in sibling_readme.read_text(encoding="utf-8"), (
+                f"{path.relative_to(examples_dir)} missing from {sibling_readme.relative_to(repo_root)}"
+            )
+        elif path.name == "README.md" and path != root_readme:
+            parent_readme = path.parent.parent / "README.md"
+            assert parent_readme.is_file(), f"Missing {parent_readme.relative_to(repo_root)}"
+            rel_readme = f"{path.parent.name}/README.md"
+            assert rel_readme in parent_readme.read_text(encoding="utf-8"), (
+                f"{rel_readme} missing from {parent_readme.relative_to(repo_root)}"
+            )
+
+    assert example_count > 0, "No example files discovered under examples/"
+
+    # Every relative markdown link across examples/ docs (EN and zh-CN) must exist
+    for md_file in sorted(examples_dir.rglob("*.md")):
+        md_text = md_file.read_text(encoding="utf-8")
+        for target in re.findall(r"\]\(([^)#]+)", md_text):
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            resolved = (md_file.parent / target).resolve()
+            assert resolved.exists(), f"Broken link in {md_file.relative_to(repo_root)}: {target}"

@@ -84,7 +84,7 @@ This prints `hallucination-lab <version>` on stderr and `1 examples` on stdout (
 
 ## Run your first job
 
-The bundled probe configs use a minimal single-bin loss (`examples.probe_loss:build_distogram_bin_probe`) to verify the workflow. Replace `/path/to/af3.bin` with your weights path.
+The bundled probe configs use the general `hallucination-lab` CLI and a minimal single-bin loss (`examples.probe_loss:build_distogram_bin_probe`) to verify the workflow. For SBP Design, use its separate entry point in the [SBP Design guide](../examples/sbp/README.md). Replace `/path/to/af3.bin` with your weights path.
 
 <details>
 <summary>Installed from a wheel outside a source checkout</summary>
@@ -113,6 +113,8 @@ PYTHONPATH="$PWD" hallucination-lab check --operation run \
 Look for `"request_status": "DONE"` and `"ok": true` on `stdout`. The `payload.execution_preview` field reflects the config only. Actual backend execution and fallback details are written to `revisions/manifest_*.json` (see [API & CLI](api-and-cli.md)).
 
 ### Run on a GPU
+
+For a new run, choose an unused path for `--output`. If you change `./runs/vhh_probe`, use the new path for `--run-dir` below.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \

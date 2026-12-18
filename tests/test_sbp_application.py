@@ -257,7 +257,7 @@ def test_full_customization_and_scaffold_swap_safety(tmp_path: Path) -> None:
 def test_example_toml_and_cli_api_batch_preflight_without_af3(repo_root: Path, tmp_path: Path) -> None:
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
-    ex_toml = repo_root / "examples" / "sbp_rbsb_cortisol.toml"
+    ex_toml = repo_root / "examples" / "sbp" / "rbsb_cortisol.toml"
 
     # Example TOML resolves cleanly through core resolve_config without AF3
     resolved = resolve_config(
@@ -328,7 +328,7 @@ def test_check_run_cli_api_parity_with_af3(repo_root: Path, tmp_path: Path) -> N
     pytest.importorskip("alphafold3")
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
-    ex_toml = repo_root / "examples" / "sbp_rbsb_cortisol.toml"
+    ex_toml = repo_root / "examples" / "sbp" / "rbsb_cortisol.toml"
 
     eng_rec = receipt_to_dict(
         hl.check(
@@ -1427,7 +1427,7 @@ def test_default_and_example_model_flags_and_loss_id_override_reset(tmp_path: Pa
         assert eff["model"]["compute_backend"] == exp_cb
 
     # Example TOML also omits redundant fields and accepts --precision / --implementation cleanly
-    example_toml = Path(__file__).resolve().parents[1] / "examples" / "sbp_rbsb_cortisol.toml"
+    example_toml = Path(__file__).resolve().parents[1] / "examples" / "sbp" / "rbsb_cortisol.toml"
     for req_in, exp_impl, exp_cgp in (
         ({}, "balanced_cuda", "tf32"),
         ({"precision_tier": "fast"}, "fast", "bf16"),

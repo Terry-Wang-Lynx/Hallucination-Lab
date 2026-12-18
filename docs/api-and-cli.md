@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Getting Started](getting-started.md) · [Batch Runtime](batch-runtime.md) · [Parameter Reference](parameter-reference.md) · [Troubleshooting](known-limitations.md)
 
-The Python package (`hallucination_lab`) and CLI (`hallucination-lab` or `python -m hallucination_lab`) expose the same 9 operations, `Request` and `Receipt` schemas, validation order, and exit codes.
+The Python package (`hallucination_lab`) and CLI (`hallucination-lab` or `python -m hallucination_lab`) expose the same 9 operations, `Request` and `Receipt` schemas, validation order, and exit codes. SBP Design has its own CLI (`hallucination-lab-sbp`) and Python entry point (`hallucination_lab.applications.sbp`), documented in the [SBP Design guide](../examples/sbp/README.md).
 
 ## Operations
 
