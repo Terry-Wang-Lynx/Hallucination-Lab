@@ -2,7 +2,7 @@
 
 [Examples](../README.md) · [README](../../README.md) · [简体中文](README.zh-CN.md)
 
-[`vhh_alfa.toml`](vhh_alfa.toml) edits selected VHH positions in the NbALFA single-domain antibody complexed with ALFA-tag. It uses a simple [test objective](../engine/README.md#test-objective) to check that the workflow runs, and does not validate real-world design performance.
+[`vhh_alfa.toml`](vhh_alfa.toml) edits selected VHH positions in the NbALFA single-domain antibody complexed with ALFA-tag. It uses a simple [test objective](../engine/README.md#test-objective) to check the workflow end to end.
 
 ## Prerequisites
 

@@ -2,11 +2,11 @@
 
 [示例](../README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [English](README.md)
 
-示例 [`gfp.toml`](gfp.toml) 固定 eGFP，只编辑待设计的短链。它使用简单的[测试目标](../engine/README.zh-CN.md#测试目标)检查流程能否跑通，不用于验证实际设计效果。
+示例 [`gfp.toml`](gfp.toml) 固定 eGFP，只编辑待设计的短链，并通过简单的[测试目标](../engine/README.zh-CN.md#测试目标)检查流程。
 
 ## 前置要求
 
-请先在配有 NVIDIA GPU 的 Linux x86-64 机器上，按[安装指南（英文）](../../docs/getting-started.md#prerequisites)配置 Python 3.12、AlphaFold 3 和 Hallucination Lab，并准备好获准使用的权重文件。
+请先在配有 NVIDIA GPU 的 Linux x86-64 机器上，按[安装指南](../../docs/getting-started.md#prerequisites)配置 Python 3.12、AlphaFold 3 和 Hallucination Lab，并准备好获准使用的权重文件。
 
 激活环境后，在包含 `examples/` 的源码根目录打开 Bash。以下命令在同一终端中依次执行。
 

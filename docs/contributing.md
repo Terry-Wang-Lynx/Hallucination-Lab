@@ -4,7 +4,7 @@
 
 ## Testing
 
-The public test suite under `tests/` needs only Python 3.12, `pytest`, and `numpy`. It does not require a GPU, AlphaFold 3, or model weights.
+The public test suite under `tests/` needs only Python 3.12, `pytest`, and `numpy`.
 
 In a Python 3.12 environment, install the package without heavy dependencies and add the test tools.
 
@@ -21,11 +21,9 @@ python -m pytest -q
 
 Continuous integration runs the same suite against the built wheel and checks packaging and isolated installation in [`.github/workflows/tests.yml`](../.github/workflows/tests.yml).
 
-Maintainers keep the extended test suite and its run instructions in a separate archive, and it is not needed to run the public tests.
-
 ## Where to start
 
-Source files below live under `src/hallucination_lab/`, and test files live under `tests/`.
+Source files are under `src/hallucination_lab/` and test files under `tests/`.
 
 | Area | Source files | Tests |
 | --- | --- | --- |

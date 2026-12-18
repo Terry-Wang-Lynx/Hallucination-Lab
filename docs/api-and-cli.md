@@ -6,7 +6,7 @@ The Python package (`hallucination_lab`) and CLI (`hallucination-lab` or `python
 
 ## Operations
 
-In the Python calls below, `hl` is the alias from `import hallucination_lab as hl`. Each function takes a request as its first argument, as in `hl.status(req)`. The `check`, `score`, `run`, `resume`, and `batch` functions also accept optional arguments. Run CLI commands with `hallucination-lab <subcommand>` or `python -m hallucination_lab <subcommand>`.
+Below, `hl` is the alias from `import hallucination_lab as hl`. Each function takes the request as its first argument, as in `hl.status(req)`. `check`, `score`, `run`, `resume`, and `batch` also accept optional arguments. Run CLI commands with `hallucination-lab <subcommand>` or `python -m hallucination_lab <subcommand>`.
 
 | Python | Command line and behavior |
 |---|---|

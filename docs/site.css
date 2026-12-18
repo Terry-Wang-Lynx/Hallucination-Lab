@@ -243,17 +243,22 @@ body:lang(zh-CN) .lead {
   height: auto;
 }
 
+.overview-figure img + img {
+  margin-top: 1.5rem;
+}
+
 .overview-figure figcaption {
-  margin-top: 0.95rem;
+  margin: 0.5rem auto 0;
   max-width: 46em;
   font-size: 0.86em;
-  line-height: 1.65;
+  line-height: 1.5;
+  text-align: center;
   color: var(--ink-muted);
 }
 
 body:lang(zh-CN) .overview-figure figcaption {
   max-width: 40em;
-  line-height: 1.76;
+  line-height: 1.6;
 }
 
 .overview-figure figcaption strong {

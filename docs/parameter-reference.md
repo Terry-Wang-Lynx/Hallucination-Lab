@@ -282,7 +282,7 @@ The raw schema default for `recycle_grad_mode` in `schedule.*` is `'full'`. When
 `precision.tier` — Select `balanced` (default), `native` or `fast`. Balanced uses `balanced_cuda` by default and stores design variables, losses and optimizer state in FP32. Native keeps the AF3 reference path. Fast uses an FP8 prefix and defaults to BF16 for the final pass.<br>
 `str` · Default `'balanced'` · one of `{'native', 'balanced', 'fast'}`
 
-`precision.use_glu_kernel` — Enable AF3 `Evoformer.Config` exposed fused GLU kernel switches (`pairformer`/`msa_stack`/`template`). It does not alter official `atom_cross_att_encoder` `transition_block` fixed `use_glu_kernel=True` with `tokamax` default dispatch, independent of `model_compute_dtype`.<br>
+`precision.use_glu_kernel` — Enable AF3 `Evoformer.Config` exposed fused GLU kernel switches (`pairformer`/`msa_stack`/`template`). It leaves the official `atom_cross_att_encoder` `transition_block` fixed at `use_glu_kernel=True` with `tokamax` default dispatch, independent of `model_compute_dtype`.<br>
 `bool` · Default `True` · bool
 
 </details>

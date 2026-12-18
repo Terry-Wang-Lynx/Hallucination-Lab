@@ -2,17 +2,15 @@
 
 [SBP Design](README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [核心数学原理](../../docs/core-math.md) · [公开统计](data/README.md) · [English](method.md)
 
-本页与 SBP Design、项目主页为中文，页内链接的核心数学原理文档和公开统计数据说明页为英文，`.tsv` 链接指向原始数据表。
-
 SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应小分子结合而改变构象。我们以大肠杆菌核糖结合蛋白（RbsB）和皮质醇（CCD `HCY`）为例，分别考虑无配体（`apo`）和有配体（`holo`）两种状态。
 
-Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`），输出候选序列和距离分布，不生成三维原子坐标。选区、完整 AlphaFold 3 结构预测、LASErMPNN 逆折叠和结构筛选均在外部工具中完成。命令行与 Python 用法见 [SBP Design](README.zh-CN.md)。
+Hallucination Lab 通过 `hallucination-lab-sbp` 运行双态 Hallucination 步骤，输出候选序列和距离分布。选区、完整 AlphaFold 3 结构预测、LASErMPNN 逆折叠和结构筛选由外部工具完成。命令行与 Python 用法见 [SBP Design](README.zh-CN.md)。
 
 <p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="SBP Design 六步流程图：先确定选区，在 Hallucination Lab 内完成双态 Hallucination 输出序列，随后经外部工具依次进行 AF3 三维结构预测、LASErMPNN 核心逆折叠、AF3 无额外 MSA 初筛与带 MSA 复核。"></p>
 
 ## 1. 设计原理
 
-许多溶质结合蛋白具有双瓣（捕蝇草型）折叠，N 端结构域（N 瓣）与 C 端结构域（C 瓣）由跨瓣铰链相连。在 RbsB 类骨架中，晶体结构呈现无配体开放态（`apo`，[1URP](https://www.rcsb.org/structure/1URP)）与结合天然 β-D-吡喃核糖的闭合态（`holo`，[2DRI](https://www.rcsb.org/structure/2DRI)）；在生物传感器设计中，目标是让新配体同样偶联这类开闭构象变化（不同 SBP 家族的构象变化幅度与机制存在差异，并非所有 SBP 都呈现相同开闭行为）。
+许多溶质结合蛋白具有双瓣（捕蝇草型）折叠，N 端结构域（N 瓣）与 C 端结构域（C 瓣）由跨瓣铰链相连。在 RbsB 类骨架中，晶体结构呈现无配体开放态（`apo`，[1URP](https://www.rcsb.org/structure/1URP)）与结合天然 β-D-吡喃核糖的闭合态（`holo`，[2DRI](https://www.rcsb.org/structure/2DRI)）；在生物传感器设计中，目标是让新配体结合时同样触发这类开闭构象变化。
 
 面向新小分子改造 RbsB 类骨架时，需要同时平衡口袋体积、口袋形状与开闭构象差异：
 
@@ -25,11 +23,11 @@ Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`
 
 <p align="center"><img src="figures/sbp-rbsb-structure.png" width="100%" alt="大肠杆菌 RbsB A 链公开晶体结构示意图：图 A 将开放态 1URP 与闭合态 2DRI 按 N 瓣对齐以展示 C 瓣绕铰链的开闭运动；图 B 在闭合态 2DRI 上标注固定核心、外围可变壁、接触评价窗口、铰链先验及重叠位点 N105 与 Q235。"></p>
 
-*图 1：大肠杆菌 RbsB（A 链）公开晶体结构示意。图 A 按 N 瓣对齐开放态 [1URP](https://www.rcsb.org/structure/1URP) 与闭合态 [2DRI](https://www.rcsb.org/structure/2DRI)，展示 C 瓣绕铰链的开闭摆动与天然核糖所在的结合裂隙；图 B 在闭合态 2DRI 上展示 RbsB–皮质醇整体选区与铰链/接触重叠位点 `N105`、`Q235`（天然核糖仅作裂隙位置参照，并非皮质醇复合物）。*
+*图 1　大肠杆菌 RbsB（A 链）晶体结构。A 按 N 瓣对齐开放态 [1URP](https://www.rcsb.org/structure/1URP) 与结合天然核糖的闭合态 [2DRI](https://www.rcsb.org/structure/2DRI)，展示 C 瓣绕铰链的开闭摆动；B 在 2DRI 上标出 RbsB–皮质醇选区及铰链/接触重叠位点 `N105`、`Q235`。*
 
 ### 跨骨架结构等价位置与通用编号构想
 
-结构分类研究按两瓣拓扑和铰链连接将 SBP 分为不同家族（Berntsson 等，2010 与 Scheepers 等，2016），比较研究也在细菌受体家族中讨论了结合位点的对应关系（Johnson & Church，2000）。借鉴 GPCRdb 通用编号（Isberg 等，2015）以结构位置作参照的思路，相关 SBP 可以在两瓣内按等价骨架位置比较，配体接触频率只作为下游注释而不参与对齐。Hallucination Lab 不内置通用编号或选点工具。
+结构分类研究按两瓣拓扑和铰链连接将 SBP 分为不同家族（Berntsson 等，2010 与 Scheepers 等，2016），比较研究也在细菌受体家族中讨论了结合位点的对应关系（Johnson & Church，2000）。我们借鉴 GPCRdb 通用编号（Isberg 等，2015）以结构位置作参照的思路，分别比较相关 SBP 两瓣中结构对应的位置。
 
 ### 不同大小的配体会接触哪些共同区域？
 
@@ -41,7 +39,7 @@ Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`
 
 *图 2　左图在结合核糖的 RbsB（[2DRI](https://www.rcsb.org/structure/2DRI) A 链）上标出这 9 个位置，右图展示各位置在三组中的接触频率。图中 n 为组内不同蛋白序列的总数，各位置只用能可靠对应的序列计算频率。*
 
-建议优先参考这些高频接触区域，具体选哪些位置由研究者根据骨架和配体决定。大配体组的 19 个复合物中有 17 个结合核苷，其他类型的大配体仍缺少足够的样本。
+可将这些高频接触区域作为起点，结合目标骨架与配体确定具体位点。大配体组的 19 个复合物中有 17 个结合核苷。
 
 [查看全部 271 个位置的接触频率](data/ligand_size_contacts.tsv) · [数据与统计方法](data/README.md)
 
@@ -72,7 +70,7 @@ Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`
 
 ### 在整体方法中的定位
 
-Hallucination 通过 AlphaFold 3 主干网络与距离分布头（禁用 Diffusion 与 Confidence 模块）反传序列梯度，微调**局部口袋几何与开闭构象差异**。由于距离分布刻画的是粗粒度 token 间距而非全原子侧链堆积或氢键几何，Hallucination 输出候选序列与距离分布——供外部完整 AF3 预测三维骨架——而不是直接产出最终序列或坐标。
+Hallucination 通过 AlphaFold 3 主干网络与距离分布头（禁用 Diffusion 与 Confidence 模块）反传序列梯度，调节**局部口袋几何与开闭构象差异**。这一步输出候选序列与粗粒度 token 距离分布，随后由外部完整 AF3 预测根据候选序列生成三维骨架。
 
 ### 数学目标（`SbpDesignLoss`）
 
@@ -106,7 +104,7 @@ holo_loss     = holo_weight · holo_unscaled
 hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 ```
 
-优化阶段按日程参数 `hard ∈ {0, 1}` 在软概率与直通估计（STE）硬独热间切换；纯硬评估阶段直接使用离散序列。
+优化阶段按日程参数 `hard ∈ {0, 1}` 在软概率与直通估计（STE）硬独热间切换；评估阶段直接使用离散序列。
 
 总目标为 `total_loss = apo_loss + holo_loss + hinge_prior`，同时输出归一化最大违约诊断项：`apo_max_violation = max_l gap_l`、`holo_max_violation = max_r(deficit_r) / holo_tau` 与 `maximum_violation = max(apo_max_violation, holo_max_violation)`。
 
@@ -114,11 +112,11 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 
 默认采用 100 步三阶段日程（`40` 步线性 `raw_to_soft` → `40` 步二次退火 `anneal`，温度 `1.0 → 0.2` → `20` 步 `hard_ste`），配合 `R = 10` 轮 recycle（仅最后一轮求梯度，`last_only`）、`dynamic_argmax` 原子特征与归一化 `SGD`。默认使用引擎 `balanced_cuda` 后端（前几轮不求梯度用 `FP16/BF16`，最后一轮求梯度用 `TF32`，支持命令行按需切换精度）。
 
-运行结束后，软件保存最后一步 `final` 与全程纯硬评分最低的 `best`（平局取最早步），并导出轨迹记录与距离分布。由于 Hallucination Lab 不运行 Diffusion 模块，**必须将导出的候选序列送入外部完整 AlphaFold 3**（通常在无额外 MSA、无模板条件下多随机种子预测），以获得三维 `apo` 与 `holo` 骨架及配体坐标；确认两瓣完整、具备开闭差异且配体位于裂隙后，再挑选成对骨架进入逆折叠。
+运行结束后，软件保存最后一步 `final` 与全程离散序列评分最低的 `best`（平局取最早步）。轨迹记录与距离分布由 `export` 写出。外部完整 AlphaFold 3 使用导出的候选序列预测三维结构（通常在无额外 MSA、无模板条件下多随机种子预测），得到 `apo` 与 `holo` 骨架及配体坐标。确认两瓣完整、具备开闭差异且配体位于裂隙后，再挑选成对骨架进入逆折叠。
 
 ## 4. 逆折叠（`LASErMPNN`）
 
-序列重设计是整个 SBP Design 流程的核心环节。距离分布 Hallucination 只能调节粗粒度口袋形状与开闭倾向，缺少全原子侧链堆积和精细配体相互作用建模；[LASErMPNN](https://github.com/polizzilab/LASErMPNN)（Fry, Slaw & Polizzi, *Nature* 2026）基于蛋白主链与小分子原子环境联合采样氨基酸与侧链，目标是在给定三维骨架上设计化学互补、堆积更合理的口袋序列。
+序列重设计是整个 SBP Design 流程的核心环节。在距离分布 Hallucination 塑造粗粒度口袋几何与开闭骨架后，[LASErMPNN](https://github.com/polizzilab/LASErMPNN)（Fry, Slaw & Polizzi, *Nature* 2026）结合蛋白主链与小分子原子环境，联合采样氨基酸与侧链，对三维骨架上的口袋序列进行全原子重设计。
 
 在双态 SBP 流程中，LASErMPNN 作为外部工具以双态耦合解码模式运行（`run_inference_tied.py`）：
 
@@ -128,7 +126,7 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
   - *核心保护组*：锁定亲本 `holo` 结构中形成核心近距接触或可重复侧链互作的关键残基，重设计其余可变位点，力求在保留既有识别基序的同时改善周边堆积。
   - *全可变组*：开放全部既定可变位点，在初始接触基序尚不理想时提供更宽的序列探索空间。
 
-**结果解读。** 采样序列按完整序列去重（排除野生型与亲本），可按突变数与来源骨架追踪。需注意，逆折叠分数以固定输入骨架为前提，化学互补与开闭构象均属于**设计目标而非保证**；重设计序列必须经独立结构预测检验。
+**结果解读。** 采样序列按完整序列去重（排除野生型与亲本），可按突变数与来源骨架追踪。由于逆折叠以固定输入骨架为前提，重设计序列需经独立结构预测检验。
 
 ## 5. 双阶段结构预测筛选与复核
 
@@ -136,15 +134,15 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 
 ### 阶段 A：AF3 无额外 MSA（query-only）初筛与多种子复现
 
-在空 paired/unpaired MSA 且无模板条件下预测 `apo` 与 `holo`，在减少外部同源输入信息的情况下检查模型对两瓣折叠、开闭差异与入袋几何的预测。需注意，query-only 预测仍受 AF3 训练先验影响，不能视作脱离模型先验的物理证明。工程上通常先用少量种子初筛剔除明显折叠异常或无开闭差异的序列，再对入围序列做多种子重复预测以检查跨种子复现性。
+在空 paired/unpaired MSA 且无模板条件下预测 `apo` 与 `holo`，检查无外部同源序列时的两瓣折叠、开闭差异与入袋几何。初筛先剔除明显折叠异常或无开闭差异的候选。入围序列再做多种子复核，确认结果可复现。
 
-筛选分为五项独立检查（具体阈值须结合目标骨架与配体单独校准，不可当作跨体系通用标准）：
+筛选分为五项独立检查，具体阈值结合目标骨架与配体设定：
 
 1. **分瓣折叠完整性。** N 瓣与 C 瓣各自对齐参考晶体的 Cα RMSD 及二级结构保留率（DSSP），检查突变是否破坏局部折叠。
 2. **开闭投影（`q`）与偏轴残差。** 固定对齐 N 瓣后，将 C 瓣位移投影到天然开态（`q = 0`）至闭态（`q = 1`）的运动方向上衡量开闭程度（`apo` 趋近 `0`，`holo` 趋近 `1`），并以垂直于主轴的偏轴 RMSD 识别扭转或非天然形变。
 3. **口袋包埋与位置。** 两瓣袋壁是否同时接触配体、配体重原子受袋壁覆盖的比例，以及配体质心相对参考口袋的偏移。
 4. **配体化学有效性。** 蛋白–配体间无严重原子碰撞、共价键长处于合理区间且配体手性与立体化学保持正确。
-5. **可选物理诊断。** 配体姿势重采样、能量松弛、包埋未配对极性原子检查或独立共折叠预测模型可提供补充结构线索，服务于人工复核而非替代实验证明。
+5. **可选物理诊断。** 配体姿势重采样、能量松弛、包埋未配对极性原子检查或独立共折叠预测模型可提供补充结构线索，供人工复核参考。
 
 ### 阶段 B：AF3 带 MSA 复核与人工综合判断
 
@@ -162,7 +160,7 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 5. **可选物理诊断。** 结合姿势重采样、能量松弛、包埋未配对极性原子检查或独立共折叠预测结果补充结构线索。
 6. **人工综合判断。** 对照阶段 A 与阶段 B 的多种子三维结构及上述五项指标，逐条目视核查口袋接触模式、氢键与极性互补、配体朝向一致性与开闭运动方向，权衡两阶段一致性与潜在 MSA 偏移后，筛选优先进入湿实验验证的候选序列。
 
-所有计算指标仅构成筛选假设；真实结合亲和力、选择性、构象响应幅度及蛋白表达纯化均需以实验结果为准。
+结合亲和力、选择性、构象响应幅度及蛋白表达纯化需通过实验验证。
 
 ## 参考文献
 

@@ -53,7 +53,7 @@ Each state `s` uses four axes split between a run-static topology map and a per-
 
 ## Atomic feature strategies
 
-Atomic feature strategies can be configured independently of the sequence representation. Both strategies run outside JAX tracing and are non-differentiable.
+Atomic feature strategies are configured independently of the sequence representation. Both run outside JAX tracing and are non-differentiable.
 
 - `dynamic_argmax` combines the step's hard sequence `H_k` with the fixed regions and runs unmodified AF3 featurization to build `StepAtomMap`, `RefStructure`, `PredictedStructureInfo`, and `AtomCrossAtt`.
   - Featurization is seeded deterministically from `root_seed`.

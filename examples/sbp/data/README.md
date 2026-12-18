@@ -103,9 +103,9 @@ Representative sites from [`summary_by_site.tsv`](summary_by_site.tsv) (exact C7
 | [`open_closed_transfer.tsv`](open_closed_transfer.tsv) | Cross-state alignment transfer across all four open/closed combinations of RbsB (`1URP`/`2DRI`) and AlsB (`8WL5`/`8WL7`). |
 | [`summary_by_site.tsv`](summary_by_site.tsv) | Archived per-site summary table for all `33` RbsB window sites plus hinge-adjacent distant counterexample `P237` (exact C70-equal quantiles). |
 | [`summary_metrics.json`](summary_metrics.json) | Archived cohort, consensus-count sensitivity, `P237` C70 counterexample, `R141` C70 side-chain shift, and 62-cluster LOCO cap metrics. |
-| [`recompute.py`](recompute.py) | Standalone Python 3 standard-library script recomputing and verifying the archived `summary_by_site.tsv` and `summary_metrics.json` from the archived tables above (does not cover the Figure 2 ligand-size tables). |
+| [`recompute.py`](recompute.py) | Standalone Python 3 standard-library script that recomputes and verifies the two archived summary files, [`summary_by_site.tsv`](summary_by_site.tsv) and [`summary_metrics.json`](summary_metrics.json), from the archived tables above. |
 
-Run this verification command from the repository root (installing the wheel alone does not include `examples/`).
+Run this verification command from your source checkout root.
 
 ```bash
 python3 examples/sbp/data/recompute.py --check

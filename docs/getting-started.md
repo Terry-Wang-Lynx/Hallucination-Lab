@@ -7,7 +7,7 @@
 - Linux x86-64, an NVIDIA GPU for model runs, and [`uv`](https://docs.astral.sh/uv/) to build and install the wheel.
 - An existing Python 3.12 (`>=3.12,<3.13`) environment with official AlphaFold 3 installed at commit `b2f3d45fbfcacc5183bd5345d15df93571b8437f`.
   - The environment must provide `alphafold3`, `alphafold3.cpp`, `jax[cuda12]==0.9.1`, `tokamax==0.0.11`, and the `libcifpp` `components.cif` dictionary.
-  - Adding another venv's `site-packages` to `PYTHONPATH` is not enough on its own. For that setup to work, `alphafold3.cpp` must also find `components.cif` through `share/libcifpp` or `LIBCIFPP_DATA_DIR`.
+  - For an environment assembled by adding another venv's `site-packages` to `PYTHONPATH`, `alphafold3.cpp` must also find `components.cif` through `share/libcifpp` or `LIBCIFPP_DATA_DIR`.
 - Authorized AlphaFold 3 weights (`af3.bin`), passed at runtime through `model.weights_path`.
 - CUDA 13 toolkit (recommended), required only if you build the native CUDA backend ([CUDA setup](../cuda/README.md)). Without it, runs fall back to JAX.
 
@@ -44,7 +44,7 @@ source /path/to/af3_venv/bin/activate
 
 ### Native CUDA backend (recommended)
 
-Runs use Balanced CUDA by default only when `HALLUCINATION_LAB_CUDA_DIR` is set and the config is supported by native CUDA. Otherwise, runs fall back to JAX. See the [JAX fallback rules](../cuda/README.md#multi-recycle-msa-and-jax-fallback-rules) for the exact conditions, or pass `--precision native` to force native JAX.
+By default, runs use Balanced CUDA when `HALLUCINATION_LAB_CUDA_DIR` is set and the config is supported by native CUDA. Otherwise they fall back to JAX. See the [JAX fallback rules](../cuda/README.md#multi-recycle-msa-and-jax-fallback-rules) for the exact conditions, or pass `--precision native` to force native JAX.
 
 ```bash
 # Match --arch to your GPU (for example, 89 for RTX 4090)
@@ -57,7 +57,7 @@ python -m hallucination_lab.core.cuda_weights export-weights /path/to/af3.bin bu
 export HALLUCINATION_LAB_CUDA_DIR="$PWD/build/cuda"
 ```
 
-The `python -m hallucination_lab.core.cuda_weights` command above runs from the installed environment and verifies byte parity automatically. To export weights before installing the wheel, use the separate `cuda/export_weights.py` wrapper from a source checkout with `src/`.
+The `python -m hallucination_lab.core.cuda_weights` command runs from the installed environment and verifies byte parity automatically. To export weights before installing the wheel, use `cuda/export_weights.py` from a source checkout with `src/`.
 
 See [CUDA setup](../cuda/README.md) for `--bundle-cuda-runtime`, `HALLUCINATION_LAB_CUDA_WEIGHTS_DIR`, and multi-recycle MSA settings.
 
@@ -114,7 +114,7 @@ Look for `request_status` set to `"DONE"` and `payload.ok` set to `true` on `std
 
 ### Run on a GPU
 
-For a new run, choose an unused path for `--output`. If you change `./runs/vhh_probe`, use the new path for `--run-dir` below.
+Choose an unused path for `--output`. If you use a path other than `./runs/vhh_probe`, pass the same path to `--run-dir` below.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
@@ -147,7 +147,7 @@ The `final` and `best` summaries pick two sequences from the run.
 
 ### Export results
 
-`export` reads the finished run directory (`./runs/vhh_probe`) without changing it and writes the exported files to a new, separate export directory (`./exports/vhh_probe`). Choose a new `--output` directory if you run `export` again.
+`export` reads the finished run directory (`./runs/vhh_probe`) without changing it and writes the export to a new directory (`./exports/vhh_probe`). Use a new `--output` path each time you run `export`.
 
 ```bash
 hallucination-lab export \
