@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Recompute all public SBP structural-atlas statistics from raw per-complex observations.
+"""Recompute homology-grouped SBP structural-atlas summaries from raw per-complex observations.
+
+Covers summary_by_site.tsv and summary_metrics.json (close/far structural-homology
+cohorts); does not cover ligand_size_contacts.tsv.
 
 Pure Python 3 standard library; no third-party packages required.
 
 Usage:
     python3 examples/sbp/data/recompute.py           # print key tables and metrics
     python3 examples/sbp/data/recompute.py --write   # regenerate summary_by_site.tsv & summary_metrics.json
-    python3 examples/sbp/data/recompute.py --check   # verify committed summaries match raw observations
+    python3 examples/sbp/data/recompute.py --check   # verify summary_by_site.tsv & summary_metrics.json match raw observations
 """
 from __future__ import annotations
 
@@ -344,7 +347,7 @@ def recompute_all() -> tuple[dict, list[dict[str, object]]]:
         })
     summary_rows.append(summarize_site_distances(237, p237_rows))
 
-    # Explicit C70-equal P237 counterexample summary (for SVG & docs verification)
+    # Explicit C70-equal P237 counterexample summary (for summary_metrics.json & docs verification)
     p237_cl_pairs = [(float(x['heavy_A']), str(x['cluster70'])) for x in p237_rows if x['scope'] == 'close' and x['heavy_A'] is not None]
     p237_fr_pairs = [(float(x['heavy_A']), str(x['cluster70'])) for x in p237_rows if x['scope'] == 'far' and x['heavy_A'] is not None]
     p237_cl_hit, p237_cl_c70, p237_cl_rt = c70_contact_rate(p237_cl_pairs, 4.5)
@@ -525,7 +528,7 @@ def main() -> int:
                 ok = False
         if not ok:
             return 1
-        print('PASS: all public SBP atlas summaries match raw observations exactly.')
+        print('PASS: homology-grouped SBP atlas summaries (summary_by_site.tsv, summary_metrics.json) match raw observations exactly.')
     else:
         print(json.dumps({
             'cohorts': metrics['cohorts'],
