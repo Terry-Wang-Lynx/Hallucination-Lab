@@ -157,7 +157,7 @@ Bind the implementation at runtime.
 
 - Optimization losses must set `direction = "minimize"`.
 - Evaluation losses must read only discrete and distogram outputs, never continuous `design_vars`, soft probabilities, or schedule parameters. Both `score` and `EvalProtocol` use the evaluation loss to rank candidates for `best`, while `final` is always the last completed step.
-- Built-in optimizers are `hallucination_lab.adam` (`1.0.0`) and `hallucination_lab.sgd` (`1.0.0`). See [`examples/custom_extensions.py`](../examples/custom_extensions.py) for a custom optimizer (`ClippedRMSPropOptimizer`) with reversible checkpoint state.
+- Built-in optimizers are `hallucination_lab.adam` (`1.0.0`) and `hallucination_lab.sgd` (`1.0.0`). See [`examples/engine/custom_extensions.py`](../examples/engine/custom_extensions.py) for a custom optimizer (`ClippedRMSPropOptimizer`) with reversible checkpoint state.
 - Passing live Python instances in `ExtensionBindings` works for `check`, `score`, and `run`, but marks the run `resumable = false`. Calling `checkpoint` or `resume` on that run fails with `CONTRACT` (exit `4`). Pass an importable `ExtensionRef("pkg.mod:factory")` when you need checkpoints or resume.
 
 ## Snapshots, resume, control, and export
@@ -186,7 +186,7 @@ The `resume` operation always writes to a new `--output` directory. It copies pa
 
 ### Checkpoint and resume example
 
-This example uses the `examples/vhh_alfa_probe.toml` job from [Getting started](getting-started.md).
+This example uses the `examples/antibody/vhh_alfa.toml` job from [Getting started](getting-started.md).
 
 ```bash
 # 1. While ./runs/vhh_probe is running, request a checkpoint and stop from a second terminal
@@ -202,5 +202,5 @@ PYTHONPATH="$PWD" hallucination-lab resume \
   --run-dir ./runs/vhh_probe \
   --snapshot-id snap_000002 \
   --output ./runs/vhh_probe_resumed \
-  --loss-impl examples.probe_loss:build_distogram_bin_probe
+  --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
 ```

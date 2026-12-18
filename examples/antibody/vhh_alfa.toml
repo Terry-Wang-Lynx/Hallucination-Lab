@@ -1,9 +1,8 @@
-# Workflow Probe Example 3: Protein Pocket + Given Caffeine Ligand (RCSB PDB 8UQF + CCD CFF)
-# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature pocket protocol).
-# Reference: Nat Commun (2026), DOI 10.1038/s41467-026-70953-8, revision 2026-07-08.
-# Chain A (hcy129_mpnn5, 135 aa) edits 18 original pocket positions (0-based 19,20,23,55,58,59,62,67,69,
-#   93,95,104,106,108,110,124,126,128; WT WYMFMIALVAMFVDYLSI); remaining 117 residues and ligand CFF are fixed.
-# Original cortisol (HCY) and waters are omitted; fixed ligand chain C uses CCD CFF (caffeine, 14 heavy atoms).
+# Antibody example: NbALFA VHH + ALFA-tag Local Edit (RCSB PDB 6I2G)
+# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature antibody protocol).
+# Reference: Nat Commun (2019), DOI 10.1038/s41467-019-12301-7, revision 2024-01-24.
+# Chain A (124 aa) edits a 4-residue slice (0-based 100..103, WT HVLE); remaining 120 residues are fixed.
+# Chain B (15 aa, PSRLEEELRRRLTEP) represents terminal modified prolines (N7P/LPD) as unmodified Pro (P).
 # Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
@@ -43,36 +42,35 @@ init_mode = "sequence"
 init_sequence_logit = 3.0
 
 [problem.init_sequences]
-pocket_local = "WYMFMIALVAMFVDYLSI"
+vhh_local_demo = "HVLE"
 
 [problem.design_vars]
-pocket_local = 18
+vhh_local_demo = 4
 
 [[problem.states]]
-state_id = "pocket_8uqf_cff"
-token_buckets = [160]
+state_id = "vhh_alfa_6i2g"
+token_buckets = [144]
 feature_seed = 13
 
 [[problem.states.chains]]
 kind = "protein"
 chain_id = "A"
-business_entity_id = "hcy129_mpnn5_8uqf"
+business_entity_id = "nbalfa_vhh_6i2g"
 copy_index = 1
-sequence = "MSGTSSEEAKEAIIAMLKEWYDAMNEGDMEKLRSLVDPDASFVDARTNQVYDKDQFLQMIKEALEQDLKVEVKSIDIEQQPDGDVVIVKVKVRATMVRNGQEHVFEVVDTYEFRRKGDSWKIVKLVSEITQLGSG"
+sequence = "SGEVQLQESGGGLVQPGGSLRLSCTASGVTISALNAMAMGWYRQAPGERRVMVAAVSERGNAMYRESVQGRFTVTRDFTNKMVSLQMDNLKPEDTAVYYCHVLEDRVDSFHDYWGQGTQVTVSS"
 
 [[problem.states.chains]]
-kind = "ligand"
-chain_id = "C"
-business_entity_id = "caffeine_cff"
+kind = "protein"
+chain_id = "B"
+business_entity_id = "alfa_tag_6i2g_unmodified_pro"
 copy_index = 1
-ligand_kind = "ccd"
-ccd_ids = ["CFF"]
+sequence = "PSRLEEELRRRLTEP"
 
 [[problem.states.design_bindings]]
-var_id = "pocket_local"
-var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+var_id = "vhh_local_demo"
+var_indices = [0, 1, 2, 3]
 chain_id = "A"
-residue_indices = [19, 20, 23, 55, 58, 59, 62, 67, 69, 93, 95, 104, 106, 108, 110, 124, 126, 128]
+residue_indices = [100, 101, 102, 103]
 
 [schedule]
 kind = "phased"

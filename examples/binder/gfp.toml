@@ -1,8 +1,9 @@
-# Workflow Probe Example 2: NbALFA VHH + ALFA-tag Local Edit (RCSB PDB 6I2G)
-# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature antibody protocol).
-# Reference: Nat Commun (2019), DOI 10.1038/s41467-019-12301-7, revision 2024-01-24.
-# Chain A (124 aa) edits a 4-residue slice (0-based 100..103, WT HVLE); remaining 120 residues are fixed.
-# Chain B (15 aa, PSRLEEELRRRLTEP) represents terminal modified prolines (N7P/LPD) as unmodified Pro (P).
+# Binder example: Fixed eGFP + Editable Short Chain (RCSB PDB 9F22)
+# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature binder protocol).
+# Reference: Commun Biol (2025), DOI 10.1038/s42003-025-08352-w, revision 2025-11-12.
+# Chromophore conversion: 9F22 entity 1 _entity_poly_seq pos 68 (auth_seq 66, CRO) is represented as its
+#   standard linear precursor TYG at 1-based positions 68..70 (0-based 67..69, length 241).
+# Chain B is a 15-aa random-start editable demo chain (9F22 DARPin chain B is not used).
 # Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
@@ -15,7 +16,8 @@ retain_distograms = true
 
 [model]
 backend = "af3"
-num_msa = 1024
+num_msa = 16  # Query-only demo (1 active query row, 0 homologs): reduced from 1024 to omit blank
+              # MSA padding on 24 GB GPUs without truncating valid input; not claimed equivalent to 1024.
 msa_sampling = "af3"
 remat_pairformer = true
 remat_recycle = true
@@ -38,39 +40,36 @@ recycle_count = 0
 rng_policy = "fixed"
 
 [problem]
-init_mode = "sequence"
-init_sequence_logit = 3.0
-
-[problem.init_sequences]
-vhh_local_demo = "HVLE"
+init_mode = "random"
+init_std = 0.02
 
 [problem.design_vars]
-vhh_local_demo = 4
+binder = 15
 
 [[problem.states]]
-state_id = "vhh_alfa_6i2g"
-token_buckets = [144]
+state_id = "gfp_binder_9f22"
+token_buckets = [256]
 feature_seed = 13
 
 [[problem.states.chains]]
 kind = "protein"
 chain_id = "A"
-business_entity_id = "nbalfa_vhh_6i2g"
+business_entity_id = "egfp_9f22_precursor"
 copy_index = 1
-sequence = "SGEVQLQESGGGLVQPGGSLRLSCTASGVTISALNAMAMGWYRQAPGERRVMVAAVSERGNAMYRESVQGRFTVTRDFTNKMVSLQMDNLKPEDTAVYYCHVLEDRVDSFHDYWGQGTQVTVSS"
+sequence = "SSMVSKGEELFTGVVPILVELDGDVNGHKFSVSGEGEGDATYGKLTLKFICTTGKLPVPWPTLVTTLTYGVQCFSRYPDHMKQHDFFKSAMPEGYVQERTIFFKDDGNYKTRAEVKFEGDTLVNRIELKGIDFKEDGNILGHKLEYNYNSHNVYIMADKQKNGIKVNFKIRHNIEDGSVQLADHYQQNTPIGDGPVLLPDNHYLSTQSALSKDPNEKRDHMVLLEFVTAAGITLGMDELYK"
 
 [[problem.states.chains]]
 kind = "protein"
 chain_id = "B"
-business_entity_id = "alfa_tag_6i2g_unmodified_pro"
+business_entity_id = "random_demo_binder"
 copy_index = 1
-sequence = "PSRLEEELRRRLTEP"
+length = 15
 
 [[problem.states.design_bindings]]
-var_id = "vhh_local_demo"
-var_indices = [0, 1, 2, 3]
-chain_id = "A"
-residue_indices = [100, 101, 102, 103]
+var_id = "binder"
+var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+chain_id = "B"
+residue_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 
 [schedule]
 kind = "phased"

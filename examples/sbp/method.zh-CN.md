@@ -2,6 +2,8 @@
 
 [SBP Design](README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [核心数学原理](../../docs/core-math.md) · [公开统计](data/README.md) · [English](method.md)
 
+本页与 SBP Design、项目主页为中文，页内链接的核心数学原理文档和公开统计数据说明页为英文，`.tsv` 链接指向原始数据表。
+
 SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应小分子结合而改变构象。我们以大肠杆菌核糖结合蛋白（RbsB）和皮质醇（CCD `HCY`）为例，分别考虑无配体（`apo`）和有配体（`holo`）两种状态。
 
 Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`），输出候选序列和距离分布，不生成三维原子坐标。选区、完整 AlphaFold 3 结构预测、LASErMPNN 逆折叠和结构筛选均在外部工具中完成。命令行与 Python 用法见 [SBP Design](README.zh-CN.md)。

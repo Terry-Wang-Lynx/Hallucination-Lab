@@ -2,7 +2,9 @@
 
 <p align="center">基于 AlphaFold 3 Hallucination 的蛋白质设计工具</p>
 
-<p align="center"><a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="examples/sbp/README.zh-CN.md">SBP Design</a> · <a href="#示例">示例</a> · <a href="docs/core-math.md">方法原理</a> · <a href="https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html">文档</a> · <a href="README.md">English</a></p>
+<p align="center"><a href="#安装">安装</a> · <a href="#使用">使用</a> · <a href="#示例">示例</a> · <a href="docs/core-math.md">方法原理</a> · <a href="https://terry-wang-lynx.github.io/Hallucination-Lab/index.zh-CN.html">文档</a> · <a href="README.md">English</a></p>
+
+<p align="center"><sub>项目概览和示例提供中文版，安装指南和技术文档为英文。</sub></p>
 
 <p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab 基于 AlphaFold 3 预测的距离分布优化蛋白质序列。"></p>
 
@@ -12,7 +14,7 @@
 
 运行 Hallucination Lab 需要 Linux x86-64、NVIDIA GPU、Python 3.12 和官方 AlphaFold 3。模型权重需另行获取并获准使用。
 
-环境要求与安装步骤见[英文安装指南](docs/getting-started.md#prerequisites)。使用 CUDA 加速请参阅 [CUDA 配置指南](cuda/README.md)。
+环境要求与安装步骤见[安装指南](docs/getting-started.md#prerequisites)。使用 CUDA 加速请参阅 [CUDA 配置指南](cuda/README.md)。
 
 ## 使用
 
@@ -26,27 +28,22 @@ hallucination-lab --help
 hallucination-lab-sbp --help
 ```
 
-完整运行见[快速入门](docs/getting-started.md#run-your-first-job)，无需 AlphaFold 3、GPU 或权重的检查见[极简 CPU 示例](docs/getting-started.md#minimal-cpu-example)。[Python 内存示例](examples/README.zh-CN.md#python-内存示例)的模拟后端无需 GPU 或权重，但仍需安装 AlphaFold 3。
+完整运行见[快速入门](docs/getting-started.md#run-your-first-job)，无需 AlphaFold 3、GPU 或权重的检查见[极简 CPU 示例](docs/getting-started.md#minimal-cpu-example)。[Python 内存示例](examples/engine/README.zh-CN.md#python-内存示例)的模拟后端无需 GPU 或权重，但仍需安装 AlphaFold 3。
 
 ## 示例
 
-**[SBP Design](examples/sbp/README.zh-CN.md)** 以大肠杆菌 RbsB 和皮质醇为例，介绍如何设计响应小分子结合的双态蛋白。
-
-下方的 Binder、抗体与口袋改造示例使用简单的测试目标。各示例文件与参考结构见[示例指南](examples/README.zh-CN.md)。
-
-| 示例 | 内容 |
-|---|---|
-| [Binder](examples/README.zh-CN.md#binder) | 针对给定的蛋白质靶点设计结合蛋白 |
-| [抗体](examples/README.zh-CN.md#抗体) | 编辑纳米抗体（VHH）的指定位置 |
-| [口袋改造](examples/README.zh-CN.md#口袋改造) | 给定小分子，改造蛋白质结合口袋 |
-| [自定义损失函数和优化器](examples/README.zh-CN.md#自定义扩展) | Python 扩展实现及对应配置 |
-| [批量运行](examples/README.zh-CN.md#批量运行) | 在单张 GPU 上依次运行独立任务，支持[断点续跑](docs/batch-runtime.md) |
+| 设计任务 | 目标 |
+| --- | --- |
+| [SBP Design](examples/sbp/README.zh-CN.md) | 设计响应小分子结合的双态变构蛋白 |
+| [Binder](examples/binder/README.zh-CN.md) | 针对给定靶点设计结合蛋白 |
+| [抗体](examples/antibody/README.zh-CN.md) | 重新设计纳米抗体（VHH）中的指定残基 |
+| [口袋改造](examples/pocket_redesign/README.zh-CN.md) | 针对给定小分子改造蛋白质结合口袋 |
 
 ## 输出
 
 任务完成后会保存两条序列。`final` 是最后一步得到的序列，`best` 是整个过程中评分最好的序列。
 
-[导出结果](docs/getting-started.md#inspect-results)后，可在 `summary.json` 中查看结果摘要，在 `history.json` 中查看每一步的记录。
+[导出结果](docs/getting-started.md#export-results)后，可在 `summary.json` 中查看结果摘要，在 `history.json` 中查看每一步的记录。
 
 ## 引用与许可
 

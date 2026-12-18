@@ -9,10 +9,10 @@ directory):
 
 Usage:
   # Real AlphaFold 3 Trunk + Distogram run (requires authorized af3.bin & GPU):
-  python examples/in_memory_reference.py --weights /path/to/af3.bin --atomic-mode dynamic_argmax --steps 6
+  python examples/engine/in_memory.py --weights /path/to/af3.bin --atomic-mode dynamic_argmax --steps 6
 
   # Offline CPU contract walkthrough (uses a toy adapter; NOT real AlphaFold 3):
-  JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES="" python examples/in_memory_reference.py --cpu-contract-demo
+  JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES="" python examples/engine/in_memory.py --cpu-contract-demo
 """
 
 from __future__ import annotations

@@ -9,22 +9,22 @@ not include ``examples/``.
 
 CLI example:
     PYTHONPATH="$PWD" hallucination-lab check --operation run \
-        --config examples/custom_extensions.toml \
+        --config examples/engine/custom_extensions.toml \
         --set 'model.weights_path="/path/to/af3.bin"' \
-        --loss-impl examples.custom_extensions:build_contact_loss \
-        --optimizer-impl examples.custom_extensions:build_clipped_rmsprop
+        --loss-impl examples.engine.custom_extensions:build_contact_loss \
+        --optimizer-impl examples.engine.custom_extensions:build_clipped_rmsprop
 
 Python API example:
     from hallucination_lab import ExtensionBindings, ExtensionRef, Request, check
     receipt = check(
         Request(
             operation="check",
-            inputs={"target_operation": "run", "config_path": "examples/custom_extensions.toml"},
+            inputs={"target_operation": "run", "config_path": "examples/engine/custom_extensions.toml"},
             overrides={"model": {"weights_path": "/path/to/af3.bin"}},
         ),
         extensions=ExtensionBindings(
-            opt_loss=ExtensionRef("examples.custom_extensions:build_contact_loss"),
-            optimizer=ExtensionRef("examples.custom_extensions:build_clipped_rmsprop"),
+            opt_loss=ExtensionRef("examples.engine.custom_extensions:build_contact_loss"),
+            optimizer=ExtensionRef("examples.engine.custom_extensions:build_clipped_rmsprop"),
         ),
     )
 """

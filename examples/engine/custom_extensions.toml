@@ -2,8 +2,8 @@
 # Supply authorized AlphaFold 3 weights at runtime via:
 #   --set 'model.weights_path="/path/to/af3.bin"'
 # Bind extensions via:
-#   --loss-impl examples.custom_extensions:build_contact_loss \
-#   --optimizer-impl examples.custom_extensions:build_clipped_rmsprop
+#   --loss-impl examples.engine.custom_extensions:build_contact_loss \
+#   --optimizer-impl examples.engine.custom_extensions:build_clipped_rmsprop
 version = 1
 
 [run]
