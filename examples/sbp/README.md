@@ -150,7 +150,7 @@ By default, the engine uses `balanced_cuda`, running the earlier recycles withou
 
 ### Static TOML config and core engine CLI (optional)
 
-`show-config` prints the built-in RbsB–cortisol configuration as read-only JSON without a GPU or weights. `--config` expects TOML, so edit a copy of [`rbsb_cortisol.toml`](rbsb_cortisol.toml) when customizing via a file. Commands with `examples/` paths run from the repository root, because installing the wheel alone does not include `examples/` (see [Run your first job](../../docs/getting-started.md#run-your-first-job) to unpack them from the source distribution).
+`show-config` prints the built-in RbsB–cortisol configuration as read-only JSON without a GPU or weights. `--config` expects TOML, so edit a copy of [`rbsb_cortisol.toml`](rbsb_cortisol.toml) when customizing via a file. Commands with `examples/` paths run from the repository root (see [Run your first job](../../docs/getting-started.md#run-your-first-job) to get the examples from the source distribution).
 
 ```bash
 # Inspect the compiled built-in RbsB-cortisol configuration (JSON view only)
@@ -252,10 +252,10 @@ Under `--resume-mode auto`, verified completed tasks are skipped without overwri
 
 ### Exported files and `SbpDesignLoss` terms
 
-By default (`--format json`), `export` writes `summary.json`, `resolved_config.json`, `history.json`, `export_manifest.json`, and `distograms/` without a Markdown report; pass `--format markdown` (Python `format="markdown"`) to also generate `report.md` (while `run_dir/commits/` preserves every committed step):
+By default (`--format json`), `export` writes `summary.json`, `resolved_config.json`, `history.json`, `export_manifest.json`, and `distograms/`. Pass `--format markdown` (Python `format="markdown"`) to also generate `report.md` (while `run_dir/commits/` preserves every committed step):
 
 - `final` is the discrete sequence at the last completed step (`commit 100` under the default 40/40/20 schedule).
-- `best` is the discrete sequence with the lowest pure-hard `eval_score` across all comparable commits (`0..N`), breaking ties by earliest commit.
+- `best` is the candidate with the lowest discrete-sequence `eval_score` across all comparable commits (`0..N`), choosing the earliest commit on a tie.
 
 | Term | Meaning |
 |---|---|
@@ -269,7 +269,7 @@ By default (`--format json`), `export` writes `summary.json`, `resolved_config.j
 
 ### Handoff to external AF3, LASErMPNN, and filtering
 
-Hallucination Lab runs only the dual-state distogram hallucination step and does not bundle structure-prediction wrappers, inverse-folding pipelines, or automated filters (see [SBP Design Method](method.md) for the full rationale and workflow). After exporting candidate sequences from `summary.json` or `commits/`:
+After exporting candidate sequences from `summary.json` or `commits/`, proceed through the external steps in this order (see [SBP Design Method](method.md) for the full rationale and workflow).
 
 1. **Predict 3D `apo` and `holo` structures** with official [AlphaFold 3](https://github.com/google-deepmind/alphafold3) (full Diffusion + Confidence pipeline). Use empty `unpairedMsa` and `pairedMsa` (and `templates = []`) for query-only screening; include the ligand (`ccdCodes: ["HCY"]` or SMILES/user CCD) only in the `holo` input.
 2. **Select paired backbones and prepare inputs for LASErMPNN.** Check per-lobe folding, open/closed contrast, and cleft placement on the predicted structures. For each selected pair, export `apo` (protein only) and `holo` (protein + protonated ligand with hydrogens and CONECT records) PDB files and set B-factors (`1.0` fixed, `0.0` designable) to define a core-protected or full-mutable mask.

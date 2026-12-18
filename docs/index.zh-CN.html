@@ -29,16 +29,16 @@
         <h1 lang="en">Hallucination Lab</h1>
         <p class="lead">基于 AlphaFold 3 Hallucination 的蛋白质设计工具</p>
         <p class="entry-links">
-          <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md" hreflang="en">安装与快速开始（英文）<span class="arrow" aria-hidden="true"> →</span></a>
+          <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md" hreflang="en">安装与快速开始<span class="arrow" aria-hidden="true"> →</span></a>
           <a href="#applications">设计任务<span class="arrow" aria-hidden="true"> →</span></a>
           <a href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/engine/README.zh-CN.md">通用示例<span class="arrow" aria-hidden="true"> →</span></a>
         </p>
-        <p class="toc-desc">项目概览、设计任务与示例为中文，安装与其余文档为英文。</p>
       </header>
 
       <figure class="overview-figure">
         <img src="assets/overview.svg" width="1500" height="568" alt="Hallucination Lab 基于 AlphaFold 3 预测的距离分布优化蛋白质序列。">
-        <img src="assets/capabilities.png" width="3600" height="1425" alt="参考结构展示 Binder、抗体、口袋改造、多链和多态设计等功能。灰色虚线框表示规划中的功能。">
+        <img src="assets/capabilities.png" width="1800" height="713" alt="参考结构展示 Binder、抗体、口袋改造、多链和多态设计等功能。">
+        <figcaption>已提供（实线框） · 规划中（虚线框）</figcaption>
       </figure>
 
       <div class="toc">
@@ -47,7 +47,7 @@
           <ul class="toc-list">
             <li class="toc-item">
               <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/getting-started.md" hreflang="en">安装与快速开始</a>
-              <p class="toc-desc">检查环境、安装软件，了解第一次运行后会得到哪些文件。</p>
+              <p class="toc-desc">检查环境、安装软件，并查看首次运行的输出。</p>
             </li>
             <li class="toc-item">
               <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/cuda/README.md" hreflang="en">构建 CUDA 后端</a>
@@ -73,15 +73,15 @@
             </li>
             <li class="toc-item">
               <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/binder/README.zh-CN.md">Binder</a>
-              <p class="toc-desc">针对给定靶点设计结合蛋白。</p>
+              <p class="toc-desc">演示如何在靶蛋白固定时编辑结合链。</p>
             </li>
             <li class="toc-item">
               <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/antibody/README.zh-CN.md">抗体</a>
-              <p class="toc-desc">重新设计纳米抗体（VHH）中的指定残基。</p>
+              <p class="toc-desc">演示如何编辑纳米抗体（VHH）的指定位点。</p>
             </li>
             <li class="toc-item">
               <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/examples/pocket_redesign/README.zh-CN.md">口袋改造</a>
-              <p class="toc-desc">针对给定小分子改造蛋白质结合口袋。</p>
+              <p class="toc-desc">演示如何在配体固定时编辑口袋残基。</p>
             </li>
           </ul>
         </section>
@@ -113,7 +113,7 @@
             </li>
             <li class="toc-item">
               <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/batch-runtime.md" hreflang="en">单卡批量运行</a>
-              <p class="toc-desc">在一张 GPU 上依次运行独立任务，了解如何从中断处继续。</p>
+              <p class="toc-desc">在单张 GPU 上依次运行多个任务，支持中断后续跑。</p>
             </li>
             <li class="toc-item">
               <a class="toc-link" href="https://github.com/Terry-Wang-Lynx/Hallucination-Lab/blob/main/docs/contributing.md" hreflang="en">贡献与测试</a>

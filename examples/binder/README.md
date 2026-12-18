@@ -2,7 +2,7 @@
 
 [Examples](../README.md) · [README](../../README.md) · [简体中文](README.zh-CN.md)
 
-[`gfp.toml`](gfp.toml) keeps eGFP fixed and edits a short candidate binder chain. It uses a simple [test objective](../engine/README.md#test-objective) to check that the workflow runs, and does not validate real-world design performance.
+[`gfp.toml`](gfp.toml) keeps eGFP fixed and edits a short candidate binder chain. It uses a simple [test objective](../engine/README.md#test-objective) to check the workflow end to end.
 
 ## Prerequisites
 

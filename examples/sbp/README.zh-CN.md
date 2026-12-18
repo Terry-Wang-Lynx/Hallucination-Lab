@@ -2,8 +2,6 @@
 
 [示例](../README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [方法原理](method.zh-CN.md) · [公开统计](data/README.md) · [English](README.md)
 
-本页与示例、项目主页、方法原理为中文，页内链接的其余仓库文档章节和公开统计说明页为英文。
-
 SBP Design 用同一条溶质结合蛋白（SBP）序列，考虑小分子结合前后的两种构象。内置示例使用大肠杆菌 RbsB 和皮质醇，无需另写配置文件。
 
 运行任务会得到 `final` 与 `best` 候选序列和距离分布结果，执行导出后才会生成 `summary.json`、`distograms/` 等导出文件。三维结构预测、逆折叠和筛选属于外部步骤，完整流程见[方法原理](method.zh-CN.md)和[结果](#结果)。
@@ -152,7 +150,7 @@ hallucination-lab-sbp check --operation run \
 
 ### 静态 TOML 配置与核心引擎命令行（可选）
 
-`show-config` 会将内置 RbsB–皮质醇配置导出为仅供查看的 JSON，无需 GPU 或权重。`--config` 读取 TOML 文件，如需改配置文件，请复制编辑 [`rbsb_cortisol.toml`](rbsb_cortisol.toml)。含 `examples/` 路径的命令需在仓库根目录运行，仅安装 wheel 不附带 `examples/` 目录（从源码包提取示例见[运行首个任务](../../docs/getting-started.md#run-your-first-job)）。
+`show-config` 会将内置 RbsB–皮质醇配置导出为仅供查看的 JSON，无需 GPU 或权重。`--config` 读取 TOML 文件，如需改配置文件，请复制编辑 [`rbsb_cortisol.toml`](rbsb_cortisol.toml)。含 `examples/` 路径的命令需在仓库根目录运行（从源代码包取得示例见[运行首个任务](../../docs/getting-started.md#run-your-first-job)）。
 
 ```bash
 # 查看编译后的内置 RbsB-皮质醇配置（仅 JSON 查阅，不可直接传给 --config）
@@ -254,10 +252,10 @@ hallucination-lab-sbp batch \
 
 ### 导出文件与 `SbpDesignLoss` 指标
 
-默认 JSON 导出（`--format json`）会写入 `summary.json`、`resolved_config.json`、`history.json`、`export_manifest.json` 与 `distograms/`，不附带 Markdown 报告；传入 `--format markdown`（Python `format="markdown"`）时会额外生成 `report.md`（原始 `run_dir/commits/` 保留全部提交步）：
+默认 JSON 导出（`--format json`）会写入 `summary.json`、`resolved_config.json`、`history.json`、`export_manifest.json` 与 `distograms/`。传入 `--format markdown`（Python `format="markdown"`）时会额外生成 `report.md`（原始 `run_dir/commits/` 保留全部提交步）：
 
 - `final`：最后完成步（默认 40/40/20 日程下为 `commit 100`）的离散序列。
-- `best`：所有可比较提交（`0..N`）中纯硬评估 `eval_score` 最低的离散序列，平局取最早提交。
+- `best`：所有可比较步骤（`0..N`）中按离散序列评分 `eval_score` 最低的序列，分数相同时取最早一步。
 
 | 指标项 | 含义 |
 |---|---|
@@ -271,7 +269,7 @@ hallucination-lab-sbp batch \
 
 ### 衔接外部 AF3、LASErMPNN 与筛选
 
-Hallucination Lab 仅内置双态距离分布 Hallucination 步骤，不内置结构预测包装脚本、逆折叠流水线或自动筛选器（完整方法与原理见 [SBP Design 方法](method.zh-CN.md)）。从 `summary.json` 或 `commits/` 提取候选序列后，外部衔接顺序如下：
+从 `summary.json` 或 `commits/` 提取候选序列后，可按以下顺序衔接外部步骤（完整方法与原理见 [SBP Design 方法](method.zh-CN.md)）。
 
 1. **预测三维 `apo` 与 `holo` 结构**：使用官方 [AlphaFold 3](https://github.com/google-deepmind/alphafold3)（含 Diffusion 与 Confidence 模块）。无额外 MSA 预测时将 `unpairedMsa`、`pairedMsa` 设为空且 `templates = []`；仅在 `holo` 输入中加入配体（如 `ccdCodes: ["HCY"]` 或 SMILES / user CCD）。
 2. **筛选成对骨架并准备 LASErMPNN 输入**：确认预测结构两瓣完整、呈现开闭差异且配体位于裂隙后，导出 `apo`（仅蛋白）与 `holo`（蛋白 + 已质子化补氢并带 CONECT 记录的配体）PDB 文件，通过 B 因子列（`1.0` 固定、`0.0` 可设计）设定核心保护或全可变掩码。

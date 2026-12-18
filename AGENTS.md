@@ -1,6 +1,6 @@
 # Hallucination Lab
 
-Start with the guide for your task. Open the parameter reference and source files as needed.
+Start with the guide for your task. Consult the parameter reference and source files as needed.
 
 ## Navigation
 
@@ -20,9 +20,9 @@ Start with the guide for your task. Open the parameter reference and source file
 ## CLI requests vs. task status
 
 - For normal CLI operations, exit `0` means the CLI returned one JSON `Receipt` on `stdout`, not that every request or task succeeded. Exits `1`–`5` write one JSON error `Receipt` to `stderr` with empty `stdout`. As an exception, `--help` and `--version` exit `0` and write plain text to `stderr`.
-- Read `request_status` (`DONE` or `ACCEPTED`), and also check `run_status` and `payload.batch_status` when applicable.
+- Check `request_status` (`DONE` or `ACCEPTED`), and also `run_status` and `payload.batch_status` when applicable.
 - In `batch` mode, `continue_on_error` defaults to `true`. A partial failure can return exit `0` with `run_status="FAILED"` and `payload.batch_status="COMPLETED_WITH_FAILURES"`.
-- An `ACCEPTED` receipt means only that the request is queued. After an accepted `checkpoint` or `stop` request, use `status` to confirm `payload.snapshots` and `payload.control_requests`. If the run finishes after the request is queued, its entry in `payload.control_requests` can be recorded as `REJECTED`, which is not a directly returned success status.
+- An `ACCEPTED` receipt means only that the request is queued. After an accepted `checkpoint` or `stop` request, use `status` to confirm `payload.snapshots` and `payload.control_requests`. If the run finishes after the request is queued, its entry in `payload.control_requests` can be recorded as `REJECTED`.
 
 ## Repository rules
 

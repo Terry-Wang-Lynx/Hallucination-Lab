@@ -2,7 +2,7 @@
 
 [Examples](../README.md) · [README](../../README.md) · [简体中文](README.zh-CN.md)
 
-[`ntf2_caffeine.toml`](ntf2_caffeine.toml) keeps a caffeine ligand fixed on an NTF2 protein scaffold and edits selected pocket positions. It uses a simple [test objective](../engine/README.md#test-objective) to check that the workflow runs, and does not validate real-world design performance.
+[`ntf2_caffeine.toml`](ntf2_caffeine.toml) keeps a caffeine ligand fixed on an NTF2 protein scaffold and edits selected pocket positions. It uses a simple [test objective](../engine/README.md#test-objective) to check the workflow end to end.
 
 ## Prerequisites
 

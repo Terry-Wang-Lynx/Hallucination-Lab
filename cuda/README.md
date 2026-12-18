@@ -2,7 +2,7 @@
 
 [Back to README](../README.md) · [Getting Started](../docs/getting-started.md)
 
-This directory contains the CUDA C++ sources and build script (`cuda/build.sh`) for the default `balanced_cuda` backend and the optional `fast` backend. No model weights are included.
+This directory contains the CUDA C++ sources and build script (`cuda/build.sh`) for the default `balanced_cuda` backend and the optional `fast` backend.
 
 <details>
 <summary>Precision profile and wrapper script</summary>
@@ -22,7 +22,7 @@ This directory also includes `cuda/export_weights.py`, a CLI wrapper around `hal
 
 ## Build the CUDA libraries
 
-Building the native libraries uses only the sources under `cuda/` and does not require `hallucination-lab` to be installed first.
+Building the native libraries needs only the sources under `cuda/`.
 
 ```bash
 # Default target architecture is sm_89 (RTX 4090); output defaults to ./build/cuda
@@ -41,8 +41,6 @@ The build writes these files.
 - `build/cuda/libhl_af3_grad_r10.so` — differentiable final-recycle forward/backward runtime
 - `build/cuda/build_receipt_trunk.json` and `build/cuda/build_receipt_grad.json` — build receipts
 
-Run `cuda/build.sh` again to rebuild the libraries under their new names.
-
 ## Convert and verify AF3 weights
 
 After installing the wheel (recommended), convert and verify weights without needing a source checkout. The `export-weights` command verifies automatically unless `--no-verify` is passed.
@@ -52,7 +50,7 @@ python -m hallucination_lab.core.cuda_weights export-weights /path/to/af3.bin /p
 python -m hallucination_lab.core.cuda_weights verify-weights /path/to/af3.bin /path/to/cuda_weights
 ```
 
-Before installing the wheel, run `cuda/export_weights.py` from a full source checkout or extracted sdist. The script imports from sibling `../src`, so do not ship or copy `cuda/` alone without `src/` or an installed wheel.
+Before installing the wheel, run `cuda/export_weights.py` from a full source checkout or extracted sdist. The script imports from sibling `../src`, so it needs `src/` alongside `cuda/` or an installed wheel.
 
 ```bash
 python cuda/export_weights.py /path/to/af3.bin build/cuda/weights
@@ -72,7 +70,7 @@ export HALLUCINATION_LAB_CUDA_WEIGHTS_DIR=/path/to/cuda_weights
 - Set `JAX_PLATFORMS=cuda,cpu` for GPU runs with native CUDA enabled. CUDA stays primary while JAX keeps its CPU device visible for exact `af3` Gumbel MSA row selection when `recycle_count = 0` and more than one MSA row is active.
 - Set `HALLUCINATION_LAB_DISABLE_CUDA=1` to disable the native CUDA libraries and force JAX without unsetting `HALLUCINATION_LAB_CUDA_DIR`.
 
-Inputs with `model.msa_sampling = "fixed"` or a single active MSA row do not call `jax.devices("cpu")`. Multi-recycle, multi-row `af3` inputs fall back to JAX first.
+Inputs with `model.msa_sampling = "fixed"` or a single active MSA row do not call `jax.devices("cpu")`. Multi-recycle, multi-row `af3` inputs fall back to JAX instead.
 
 ## Multi-recycle, MSA, and JAX fallback rules
 
