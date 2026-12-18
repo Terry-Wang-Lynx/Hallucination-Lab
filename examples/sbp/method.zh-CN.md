@@ -29,19 +29,21 @@ Hallucination Lab 仅内置双态 Hallucination 步骤（`hallucination-lab-sbp`
 
 ### 跨骨架结构等价位置与通用编号构想
 
-SBP 按三维拓扑可划分为若干结构簇，同簇成员在两瓣核心二级结构与跨瓣铰链连接方式上高度一致（Berntsson 等，2010；Scheepers 等，2016；Johnson & Church，2000）。借鉴 GPCRdb 通用编号（Isberg 等，2015）以保守结构段为锚点的思路，面向近缘 SBP 的通用编号构想以瓣内稳定二级结构为基准、将短连接环按两端拓扑定位，并把配体接触频率作为下游注释而非编号依据。Hallucination Lab 不内置通用编号或自动选区工具。
+结构分类研究按两瓣拓扑和铰链连接将 SBP 分为不同家族（Berntsson 等，2010 与 Scheepers 等，2016），比较研究也在细菌受体家族中讨论了结合位点的对应关系（Johnson & Church，2000）。借鉴 GPCRdb 通用编号（Isberg 等，2015）以结构位置作参照的思路，相关 SBP 可以在两瓣内按等价骨架位置比较，配体接触频率只作为下游注释而不参与对齐。Hallucination Lab 不内置通用编号或选点工具。
 
-### 公开结构统计证据
+### 不同大小的配体会接触哪些共同区域？
 
-我们在来自 **117 个公开 PDB 条目的 124 个天然转运 SBP 主口袋复合物**（62 个 70% 序列簇、53 种配体；拆分为近缘 62 个 [35 簇，糖/多元醇为主] 与较远 62 个 [28 簇，含核苷/氨基酸/芳香酸等；1 簇跨组]）上核验了接触位置共识与逐位距离。残基对应仅基于全部覆写为 `ALA` 的 Cα 坐标执行正反向整链及独立分瓣对齐（`≤ 3.0 Å`），氨基酸身份、配体坐标与接触状态均不参与映射。原始观测、口径敏感性、留簇复核与复算脚本（`python3 examples/sbp/data/recompute.py --check`）见 [公开结构统计数据](data/README.md)。
+在 118 个 RbsB 型 SBP 复合物中，不同大小的配体反复接触两瓣上相同的区域。**有 9 个位置在小、中、大三组中都频繁接触配体。**
 
-<p align="center"><img src="figures/sbp-public-atlas-evidence.svg" width="100%" alt="124 个公开 SBP 复合物的结构统计图：图 A 对比近缘 62 与较远 62 在 13 个近缘高频位点、3 个弱接触窗口位点与 1 个远缘反例 P237 上的 70% 簇等权接触率及映射分母；图 B 区分全部可靠映射（未预筛）与直接接触子集的逐位 Cβ/Cα 配体距离分布及逐位 AF3 上限。"></p>
+我们将两瓣分别对齐，逐一比较大肠杆菌 RbsB 的全部 271 个位置，事先没有指定热点。按配体重原子数分组后，小、中、大三组分别有 12、12、14 个高频接触位置。
 
-*图 2：124 个公开天然转运 SBP 复合物的结构等价接触与逐位距离统计。图 A 为纯几何对齐下的 70% 簇等权接触率（`≤ 4.5 Å`）与 `接触/映射` 分母（红 `!` 表示较远组映射不足 50%）；图 B 区分全部可靠映射的未筛选 `Cβ/Cα` 距离（近缘蓝圈、较远橙菱形）与直接接触子集（深蓝粗条）及逐位 AF3 上限 `D_i`（红竖线）。*
+<p align="center"><img src="figures/sbp-public-atlas-evidence.svg" width="100%" alt="N 瓣有 6 个位置、C 瓣有 3 个位置在三种配体大小下都频繁接触配体。"></p>
 
-- **近缘糖类亚家族存在稳定的 13 对共享接触位点，但不构成跨全家族普适规律。** 近缘 62 复合物在未加权、70% 簇等权及 RbsB（[2DRI](https://www.rcsb.org/structure/2DRI)）/AlsB（[8WL7](https://www.rcsb.org/structure/8WL7)）单双参考口径下均稳定识别同一组 13 对高频位点；在额外引入的无配体开放态结构（`1URP`、[8WL5](https://www.rcsb.org/structure/8WL5)）与对应闭态构成的四种开闭组合中，独立分瓣对齐全部找回 `13/13`（整链一致则丢失局部对应）。骨架位置等价并不等同于侧链化学类型保守或结合亲和力可迁移。
-- **扩展到较远 SBP 与非糖配体时，映射覆盖与接触位点显著分化。** 高频位点数在全部 124 复合物中随口径变动于 `11–13` 位，在较远 62 复合物单算时降至 `4–11` 位；如 `F164` 在较远组有 `54/62` 无法可靠映射，`N190` 与 `R141` 在氨基酸/芳香酸复合物中几乎退出接触，而 `P237/P272` 则反向从近缘 `0/62`（重原子簇等权中位 `7.53 Å`）升至较远 `31/47`（中位 `4.36 Å`，氨基酸 `16/16`、芳香酸 `14/14`）。
-- **逐位距离呈位点特征而非统一尺度，且须区分未另按接触预筛的映射与条件接触。** 经 `≤ 4.5 Å` 筛选得到的窄重原子距离属于阈值截断，不构成距离保守的独立证据。在已纳入主口袋复合物的全部可靠映射（不另按逐位接触筛选）上，近缘核心位点的 `Cβ/Cα` 距离呈清晰分层（70% 簇等权中位如 `N190` `3.54 Å`、`D89` `4.77 Å`、`R141` `8.08 Å`），但在较远组及弱窗口位点（`N41`、`N64`、`N105`）明显展宽或远离；直接接触条件下，同位点 `rep_nearest_A` 亦受侧链影响（`141` 位簇等权中位：近缘 Arg `8.08 Å` vs 较远 Phe `7.01 Å`，对应 `rep_real_A` 为 `8.08 Å` vs `7.11 Å`）。因此逐位 AF3 上限仅作粗粒度可达性约束，不能替代全原子三维预测与筛选（纳入规则、口径敏感性与留簇检验详情见 [数据说明](data/README.md)）。
+*图 2　左图在结合核糖的 RbsB（[2DRI](https://www.rcsb.org/structure/2DRI) A 链）上标出这 9 个位置，右图展示各位置在三组中的接触频率。图中 n 为组内不同蛋白序列的总数，各位置只用能可靠对应的序列计算频率。*
+
+建议优先参考这些高频接触区域，具体选哪些位置由研究者根据骨架和配体决定。大配体组的 19 个复合物中有 17 个结合核苷，其他类型的大配体仍缺少足够的样本。
+
+[查看全部 271 个位置的接触频率](data/ligand_size_contacts.tsv) · [数据与统计方法](data/README.md)
 
 ### RbsB–皮质醇的可变区、互作窗口与分区定义
 
@@ -172,4 +174,4 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 - Scheepers, G. H., Lycklama a Nijeholt, J. A. & Poolman, B. An updated structural classification of substrate-binding proteins. *FEBS Lett.* **590**, 4393–4401 (2016). [PubMed 27714801](https://pubmed.ncbi.nlm.nih.gov/27714801/)
 - Johnson, J. M. & Church, G. M. Predicting ligand-binding function in families of bacterial receptors. *Proc. Natl. Acad. Sci. USA* **97**, 3965–3970 (2000). [PMC18125](https://pmc.ncbi.nlm.nih.gov/articles/PMC18125/)
 - Isberg, V. et al. Generic GPCR residue numbers — aligning topology maps while minding the gaps. *Trends Pharmacol. Sci.* **36**, 22–31 (2015). [PubMed 25541108](https://pubmed.ncbi.nlm.nih.gov/25541108/)
-- 公开 SBP 主口袋统计所用的 124 个复合物（来自 117 个公开 RCSB PDB 条目，含闭态参考 [2DRI](https://www.rcsb.org/structure/2DRI) 与 [8WL7](https://www.rcsb.org/structure/8WL7)）完整索引见 [complexes.tsv](data/complexes.tsv)；开闭态跨构象转移对照另使用无配体开放态结构 [1URP](https://www.rcsb.org/structure/1URP) 与 [8WL5](https://www.rcsb.org/structure/8WL5)（不属于上述 117 个 PDB / 124 个复合物清单，见 [open_closed_transfer.tsv](data/open_closed_transfer.tsv) 与 [数据说明](data/README.md)）。
+- 图 2 对应的公开配体大小接触统计见 [ligand_size_contacts.tsv](data/ligand_size_contacts.tsv)（[2DRI](https://www.rcsb.org/structure/2DRI) A 链全部 271 位）和 [ligand_size_observations.tsv](data/ligand_size_observations.tsv)，可通过 `complex_id` 与 124 个公开复合物索引 [complexes.tsv](data/complexes.tsv) 关联。对齐口径、阈值说明与早期归档分析见[公开统计](data/README.md)。
