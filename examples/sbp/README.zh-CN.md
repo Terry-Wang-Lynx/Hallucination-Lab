@@ -1,6 +1,8 @@
 # SBP Design
 
-[项目主页](../../README.zh-CN.md) · [方法原理](method.zh-CN.md) · [公开统计](data/README.md) · [English](README.md)
+[示例](../README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [方法原理](method.zh-CN.md) · [公开统计](data/README.md) · [English](README.md)
+
+本页与示例、项目主页、方法原理为中文，页内链接的其余仓库文档章节和公开统计说明页为英文。
 
 SBP Design 用同一条溶质结合蛋白（SBP）序列，考虑小分子结合前后的两种构象。内置示例使用大肠杆菌 RbsB 和皮质醇，无需另写配置文件。
 
@@ -10,7 +12,7 @@ SBP Design 用同一条溶质结合蛋白（SBP）序列，考虑小分子结合
 
 ## 安装
 
-实际运行需要 Linux x86-64、NVIDIA GPU、含官方 AlphaFold 3 的 Python 3.12 环境和获准使用的 `af3.bin` 权重。先按[安装指南（英文）](../../docs/getting-started.md#prerequisites)核对环境并安装 Hallucination Lab。原生 CUDA 后端（[CUDA 配置指南（英文）](../../cuda/README.md)）是可选加速，未编译时自动回退到 JAX。安装后检查命令。
+实际运行需要 Linux x86-64、NVIDIA GPU、含官方 AlphaFold 3 的 Python 3.12 环境和获准使用的 `af3.bin` 权重。先按[安装指南](../../docs/getting-started.md#prerequisites)核对环境并安装 Hallucination Lab。原生 CUDA 后端（[CUDA 配置指南](../../cuda/README.md)）是可选加速，未编译时自动回退到 JAX。安装后检查命令。
 
 ```bash
 hallucination-lab-sbp --version
@@ -19,43 +21,71 @@ hallucination-lab-sbp --help
 
 ## 快速开始
 
-不传 `--config` 时，默认运行内置的 RbsB–皮质醇示例，从野生型加小扰动起步。
+下面几条命令直接用 `hallucination-lab-sbp` 运行内置的 RbsB–皮质醇示例（从野生型序列加小扰动起步），不要传入 `--config`。同目录下可选的 [`rbsb_cortisol.toml`](rbsb_cortisol.toml) 是单独的静态配置文件（固定野生型起点，不加噪声），用于通过文件改参或调用核心 `hallucination-lab` 命令，用法见[配置](#配置)。
+
+激活[安装](#安装)步骤准备好的 AlphaFold 3 Python 3.12 环境后，可在任意可写目录中执行以下命令。`./runs/rbsb_s0` 和 `./exports/rbsb_s0` 等相对路径都会创建在当前工作目录下。
+
+先在当前 Bash 会话中设置一次本地 `af3.bin` 权重的绝对路径，把 `/path/to/af3.bin` 替换为实际路径，后续命令会复用 `"$AF3_WEIGHTS"`。
+
+```bash
+AF3_WEIGHTS="/path/to/af3.bin"
+```
 
 ### CPU 预检
 
-`check` 不占用 GPU，会校验配置、解析扩展并准备输入。运行前仍需项目依赖（含 AlphaFold 3）和本地已有的 `--weights` 权重路径，预检通过不代表 GPU 执行或后端回退已验证通过。
+先在无 GPU 条件下运行 `check`，校验配置和输入。预检仍需已安装的 AlphaFold 3 环境和本地存在的 `--weights` 文件。
 
 ```bash
-hallucination-lab-sbp check --operation run --weights /path/to/af3.bin
+hallucination-lab-sbp check --operation run --weights "$AF3_WEIGHTS"
 ```
 
-预检通过会在 `stdout` 输出单条 JSON 回执，其中 `request_status` 为 `"DONE"` 且 `payload.ok` 为 `true`。回执里的 `payload.execution_preview` 仅反映配置预期，实际后端执行和回退记录会在 GPU 运行后写入 `revisions/manifest_*.json`。
+开始 GPU 运行前，先确认 `stdout` 输出的 JSON 中 `request_status` 为 `"DONE"` 且 `payload.ok` 为 `true`（退出码 `0`）。其中 `payload.execution_preview` 显示配置中的预期设置。实际使用的后端见运行后的 `revisions/manifest_*.json`。
 
 ### GPU 运行与导出
 
+运行默认的 100 步双态 Hallucination 任务（种子 `0`），将结果写入新的 `--output` 目录。
+
 ```bash
-# 1. 对野生型 RbsB-皮质醇基线打分（不创建运行目录）
-hallucination-lab-sbp score --wt --weights /path/to/af3.bin
+hallucination-lab-sbp run --weights "$AF3_WEIGHTS" --output ./runs/rbsb_s0
+```
 
-# 2. 运行默认 100 步双态 Hallucination（种子 0）
-hallucination-lab-sbp run --weights /path/to/af3.bin --output ./runs/rbsb_s0
+查看运行目录，确认任务已完成（例如 `run_status` 为 `"COMPLETED"`）。
 
-# 3. 导出 summary.json、history.json、distograms/ 与 report.md
+```bash
+hallucination-lab-sbp status --run-dir ./runs/rbsb_s0
+```
+
+确认完成后，把同一运行目录传给 `--run-dir`，将结果导出到另一个新目录。重新运行或重新导出时请使用新的 `--output` 目录。
+
+```bash
 hallucination-lab-sbp export --run-dir ./runs/rbsb_s0 --output ./exports/rbsb_s0 --format markdown
 ```
 
-导出后先打开 `./exports/rbsb_s0/report.md` 或 `summary.json` 查看 `final` 与 `best`，详细说明见[结果](#结果)。
+导出后先打开 `./exports/rbsb_s0/report.md` 查看结果。不传 `--format` 时默认导出 JSON 文件，加上 `--format markdown` 才会额外生成 `report.md`。
 
-正常命令会向 `stdout` 输出单条 JSON 状态回执（退出码 `0`），出错时向 `stderr` 输出单条 JSON 回执（退出码 `1–5`）。检查结果时请同时核对 `request_status`、`run_status` 与批量任务中的 `payload.batch_status`。
+- `final` 是最后一步得到的序列。
+- `best` 是整个过程中评分最低的序列，分数相同时取最早一步。
+- `summary.json` 记录运行状态，以及 `final` 和 `best` 的序列、分数和距离分布路径。
+- `history.json` 记录运行中每一步的评估提交和优化记录。
+
+损失项定义和后续外部步骤见[结果](#结果)。
+
+如需在 GPU 上先看野生型 RbsB–皮质醇的基线分数，可以运行下面这条可选检查命令，它不会创建运行目录。只想直接运行并导出示例时可以跳过这一步。
+
+```bash
+hallucination-lab-sbp score --wt --weights "$AF3_WEIGHTS"
+```
+
+正常命令会向 `stdout` 输出一段 JSON（退出码 `0`），出错时向 `stderr` 输出一段 JSON（退出码 `1–5`）。查看结果时核对输出中的 `request_status`、`run_status`，批量任务还需核对 `payload.batch_status`。
 
 ### 多种子批量运行
 
-在单个常驻 GPU 进程中依次运行多个独立随机起点：
+在单个常驻 GPU 进程中复用 `"$AF3_WEIGHTS"`，使用新的 `--output` 目录依次运行多个独立随机起点。
 
 ```bash
 hallucination-lab-sbp batch \
   --seeds 0,1,2 \
-  --weights /path/to/af3.bin \
+  --weights "$AF3_WEIGHTS" \
   --output ./runs/rbsb_batch
 ```
 
@@ -122,7 +152,7 @@ hallucination-lab-sbp check --operation run \
 
 ### 静态 TOML 配置与核心引擎命令行（可选）
 
-`show-config` 会将内置 RbsB–皮质醇配置导出为仅供查看的 JSON，无需 GPU 或权重。`--config` 读取 TOML 文件，如需改配置文件，请复制编辑 [`rbsb_cortisol.toml`](rbsb_cortisol.toml)。含 `examples/` 路径的命令需在仓库根目录运行，仅安装 wheel 不附带 `examples/` 目录（从源码包提取示例见[运行首个任务（英文）](../../docs/getting-started.md#run-your-first-job)）。
+`show-config` 会将内置 RbsB–皮质醇配置导出为仅供查看的 JSON，无需 GPU 或权重。`--config` 读取 TOML 文件，如需改配置文件，请复制编辑 [`rbsb_cortisol.toml`](rbsb_cortisol.toml)。含 `examples/` 路径的命令需在仓库根目录运行，仅安装 wheel 不附带 `examples/` 目录（从源码包提取示例见[运行首个任务](../../docs/getting-started.md#run-your-first-job)）。
 
 ```bash
 # 查看编译后的内置 RbsB-皮质醇配置（仅 JSON 查阅，不可直接传给 --config）

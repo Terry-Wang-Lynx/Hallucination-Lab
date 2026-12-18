@@ -1,6 +1,6 @@
 # SBP Design
 
-[README](../../README.md) · [Method](method.md) · [Public statistics](data/README.md) · [简体中文](README.zh-CN.md)
+[Examples](../README.md) · [README](../../README.md) · [Method](method.md) · [Public statistics](data/README.md) · [简体中文](README.zh-CN.md)
 
 SBP Design models a solute-binding protein in two states, with and without a small molecule, using the same sequence. The built-in example pairs *E. coli* RbsB with cortisol and needs no configuration file.
 
@@ -19,43 +19,71 @@ hallucination-lab-sbp --help
 
 ## Quick start
 
-Without `--config`, `hallucination-lab-sbp` runs the built-in RbsB–cortisol example from the wild-type sequence plus small seeded noise.
+The commands below run the built-in RbsB–cortisol example directly with `hallucination-lab-sbp` (starting from the wild-type sequence plus small seeded noise) without `--config`. The optional [`rbsb_cortisol.toml`](rbsb_cortisol.toml) file alongside this guide is a separate static config (fixed wild-type start without noise) for file-based edits or the core `hallucination-lab` CLI, covered in [Configuration](#configuration).
+
+Run these commands from any writable directory after activating the AlphaFold 3 Python 3.12 environment from [Install](#install). Relative paths such as `./runs/rbsb_s0` and `./exports/rbsb_s0` are created under your current working directory.
+
+In your current Bash session, replace `/path/to/af3.bin` with the absolute path to your local `af3.bin` file once so the commands below reuse `"$AF3_WEIGHTS"`.
+
+```bash
+AF3_WEIGHTS="/path/to/af3.bin"
+```
 
 ### CPU preflight
 
-`check` runs without a GPU to validate the config, resolve extensions, and prepare inputs. It still needs project dependencies (including AlphaFold 3) and an existing `--weights` file, and passing it does not verify GPU execution or backend fallback.
+Run `check` first without a GPU to validate the config and inputs. It still requires the installed AlphaFold 3 environment and an existing `--weights` file.
 
 ```bash
-hallucination-lab-sbp check --operation run --weights /path/to/af3.bin
+hallucination-lab-sbp check --operation run --weights "$AF3_WEIGHTS"
 ```
 
-A passing check writes one JSON receipt to `stdout` with `request_status` set to `"DONE"` and `payload.ok` set to `true`. Its `payload.execution_preview` reflects config settings only, and actual backend execution and fallback details appear in `revisions/manifest_*.json` after a GPU run.
+Before starting a GPU run, confirm that `stdout` prints JSON with `request_status` set to `"DONE"` and `payload.ok` set to `true` (exit `0`). In that output, `payload.execution_preview` shows the expected settings from the config. The backend actually used is recorded in `revisions/manifest_*.json` after a GPU run.
 
 ### GPU run and export
 
+Run the default 100-step dual-state Hallucination job (seed `0`) into a new `--output` directory.
+
 ```bash
-# 1. Score the wild-type RbsB-cortisol baseline (no run directory created)
-hallucination-lab-sbp score --wt --weights /path/to/af3.bin
+hallucination-lab-sbp run --weights "$AF3_WEIGHTS" --output ./runs/rbsb_s0
+```
 
-# 2. Run default 100-step dual-state Hallucination (seed 0)
-hallucination-lab-sbp run --weights /path/to/af3.bin --output ./runs/rbsb_s0
+Check the run directory to confirm that the job finished (for example, `run_status` is `"COMPLETED"`).
 
-# 3. Export summary.json, history.json, distograms/, and report.md
+```bash
+hallucination-lab-sbp status --run-dir ./runs/rbsb_s0
+```
+
+After the run finishes, export the results into a separate new directory and pass the same run directory to `--run-dir`. Use a new `--output` directory whenever you rerun or export again.
+
+```bash
 hallucination-lab-sbp export --run-dir ./runs/rbsb_s0 --output ./exports/rbsb_s0 --format markdown
 ```
 
-Open `./exports/rbsb_s0/report.md` (or `summary.json`) first to inspect `final` and `best`, and see [Outputs](#outputs) for exported files and loss terms.
+Open `./exports/rbsb_s0/report.md` first to read the results. Without `--format`, `export` writes JSON files by default, and adding `--format markdown` generates `report.md` as well.
 
-Normal CLI commands print one JSON status receipt to `stdout` (exit `0`), and errors print one JSON receipt to `stderr` (exits `1–5`). Check `request_status`, `run_status`, and (for batches) `payload.batch_status` in the output.
+- `final` is the sequence from the last completed step.
+- `best` is the sequence with the lowest evaluation score across the run, picking the earliest step on a tie.
+- `summary.json` stores run status along with the `final` and `best` sequences, scores, and distogram paths.
+- `history.json` stores every committed evaluation step and optimization step from the run.
+
+See [Outputs](#outputs) for loss term definitions and downstream external steps.
+
+As an optional GPU check, you can score the wild-type RbsB–cortisol baseline without creating a run directory. Skip this command if you only want to run and export the example.
+
+```bash
+hallucination-lab-sbp score --wt --weights "$AF3_WEIGHTS"
+```
+
+Successful commands print one JSON object to `stdout` (exit `0`), and errors print one JSON object to `stderr` (exits `1–5`). Check `request_status`, `run_status`, and (for batches) `payload.batch_status` in the output.
 
 ### Multi-seed batch
 
-Run multiple independent seeded starts sequentially in one resident GPU process:
+Run multiple independent seeded starts sequentially in one resident GPU process, reusing `"$AF3_WEIGHTS"` with a new `--output` directory.
 
 ```bash
 hallucination-lab-sbp batch \
   --seeds 0,1,2 \
-  --weights /path/to/af3.bin \
+  --weights "$AF3_WEIGHTS" \
   --output ./runs/rbsb_batch
 ```
 

@@ -8,13 +8,12 @@ Start with the guide for your task. Open the parameter reference and source file
 | --- | --- |
 | Installation | [docs/getting-started.md](docs/getting-started.md) |
 | CUDA setup | [cuda/README.md](cuda/README.md) |
-| Examples | [examples/README.md](examples/README.md) |
+| Examples and design tasks | [examples/README.md](examples/README.md) |
+| Engine examples | [examples/engine/README.md](examples/engine/README.md) |
 | CLI and API | [docs/api-and-cli.md](docs/api-and-cli.md) |
 | Batch runtime | [docs/batch-runtime.md](docs/batch-runtime.md) |
 | Parameters | [docs/parameter-reference.md](docs/parameter-reference.md) |
 | Core math | [docs/core-math.md](docs/core-math.md) |
-| SBP Design | [examples/sbp/README.md](examples/sbp/README.md) |
-| SBP Design method | [examples/sbp/method.md](examples/sbp/method.md) |
 | Contributing and tests | [docs/contributing.md](docs/contributing.md) |
 | Troubleshooting | [docs/known-limitations.md](docs/known-limitations.md) |
 

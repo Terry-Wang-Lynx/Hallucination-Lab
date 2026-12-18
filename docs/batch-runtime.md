@@ -15,22 +15,22 @@ Validate a queue on CPU with `check --operation batch`, then launch it on one GP
 ```bash
 # 1. Read-only preflight check (no GPU allocation)
 PYTHONPATH="$PWD" hallucination-lab check --operation batch \
-  --batch-config examples/batch_example.toml \
+  --batch-config examples/engine/batch.toml \
   --output ./runs/batch_demo \
   --set 'model.weights_path="/path/to/af3.bin"' \
-  --bind-loss probe=examples.probe_loss:build_distogram_bin_probe \
-  --bind-loss contact=examples.custom_extensions:build_contact_loss \
-  --bind-optimizer rmsprop=examples.custom_extensions:build_clipped_rmsprop
+  --bind-loss probe=examples.engine.probe_loss:build_distogram_bin_probe \
+  --bind-loss contact=examples.engine.custom_extensions:build_contact_loss \
+  --bind-optimizer rmsprop=examples.engine.custom_extensions:build_clipped_rmsprop
 
 # 2. Run on GPU
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
 PYTHONPATH="$PWD" hallucination-lab batch \
-  --batch-config examples/batch_example.toml \
+  --batch-config examples/engine/batch.toml \
   --output ./runs/batch_demo \
   --set 'model.weights_path="/path/to/af3.bin"' \
-  --bind-loss probe=examples.probe_loss:build_distogram_bin_probe \
-  --bind-loss contact=examples.custom_extensions:build_contact_loss \
-  --bind-optimizer rmsprop=examples.custom_extensions:build_clipped_rmsprop
+  --bind-loss probe=examples.engine.probe_loss:build_distogram_bin_probe \
+  --bind-loss contact=examples.engine.custom_extensions:build_contact_loss \
+  --bind-optimizer rmsprop=examples.engine.custom_extensions:build_clipped_rmsprop
 ```
 
 ### Resume an interrupted or stopped batch
@@ -42,9 +42,9 @@ CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=fals
 PYTHONPATH="$PWD" hallucination-lab batch \
   --output ./runs/batch_demo \
   --resume-mode auto \
-  --bind-loss probe=examples.probe_loss:build_distogram_bin_probe \
-  --bind-loss contact=examples.custom_extensions:build_contact_loss \
-  --bind-optimizer rmsprop=examples.custom_extensions:build_clipped_rmsprop
+  --bind-loss probe=examples.engine.probe_loss:build_distogram_bin_probe \
+  --bind-loss contact=examples.engine.custom_extensions:build_contact_loss \
+  --bind-optimizer rmsprop=examples.engine.custom_extensions:build_clipped_rmsprop
 ```
 
 Both `auto` and `skip_completed` skip verified `COMPLETED` tasks. Under `auto`, a `STOPPED` or `INTERRUPTED` task resumes from `latest_snapshot_id` when a confirmed snapshot exists. Without a confirmed snapshot, or under `skip_completed`, runnable tasks start a fresh attempt (`attempt_XXXX`).
@@ -59,7 +59,7 @@ import hallucination_lab as hl
 req = hl.Request(
     operation="batch",
     inputs={
-        "batch_config_path": "examples/batch_example.toml",
+        "batch_config_path": "examples/engine/batch.toml",
         "output_dir": "./runs/batch_demo",
         "resume_mode": "auto",
     },
@@ -69,13 +69,13 @@ receipt = hl.batch(
     req,
     named_extensions={
         "probe": hl.ExtensionBindings(
-            opt_loss=hl.ExtensionRef("examples.probe_loss:build_distogram_bin_probe"),
+            opt_loss=hl.ExtensionRef("examples.engine.probe_loss:build_distogram_bin_probe"),
         ),
         "contact": hl.ExtensionBindings(
-            opt_loss=hl.ExtensionRef("examples.custom_extensions:build_contact_loss"),
+            opt_loss=hl.ExtensionRef("examples.engine.custom_extensions:build_contact_loss"),
         ),
         "rmsprop": hl.ExtensionBindings(
-            optimizer=hl.ExtensionRef("examples.custom_extensions:build_clipped_rmsprop"),
+            optimizer=hl.ExtensionRef("examples.engine.custom_extensions:build_clipped_rmsprop"),
         ),
     },
 )
@@ -103,7 +103,7 @@ Instead, declare alias names (`loss_ref`, `eval_loss_ref`, `optimizer_ref`) in `
 version = 1
 
 [defaults]
-config_path = "vhh_alfa_probe.toml"        # optional base single-task config
+config_path = "../antibody/vhh_alfa.toml"  # optional base single-task config
 loss_ref = "probe"                         # optional extension alias
 overrides = { "model.execution_mode" = "auto" }
 

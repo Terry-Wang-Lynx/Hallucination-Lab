@@ -2,7 +2,7 @@
 
 <p align="center">Hallucination-based protein design with AlphaFold 3</p>
 
-<p align="center"><a href="#installation">Installation</a> · <a href="#usage">Usage</a> · <a href="examples/sbp/README.md">SBP Design</a> · <a href="#examples">Examples</a> · <a href="docs/core-math.md">Method</a> · <a href="https://terry-wang-lynx.github.io/Hallucination-Lab/">Docs</a> · <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><a href="#installation">Installation</a> · <a href="#usage">Usage</a> · <a href="#examples">Examples</a> · <a href="docs/core-math.md">Method</a> · <a href="https://terry-wang-lynx.github.io/Hallucination-Lab/">Docs</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab optimizes protein sequences using AlphaFold 3 distograms."></p>
 
@@ -26,27 +26,22 @@ hallucination-lab --help
 hallucination-lab-sbp --help
 ```
 
-Follow the [getting started guide](docs/getting-started.md#run-your-first-job) for a full run, or the [minimal CPU example](docs/getting-started.md#minimal-cpu-example) without AlphaFold 3, a GPU, or weights. The [offline Python example](examples/README.md#in-memory-python-api) uses a mock backend without a GPU or weights, but still requires AlphaFold 3.
+Follow the [getting started guide](docs/getting-started.md#run-your-first-job) for a full run, or the [minimal CPU example](docs/getting-started.md#minimal-cpu-example) without AlphaFold 3, a GPU, or weights. The [offline Python example](examples/engine/README.md#in-memory-python-api) uses a mock backend without a GPU or weights, but still requires AlphaFold 3.
 
 ## Examples
 
-**[SBP Design](examples/sbp/README.md)** uses *E. coli* RbsB and cortisol as an example of dual-state protein design with a small-molecule ligand.
-
-The binder, antibody, and pocket-redesign examples below use simple test objectives. See the [examples guide](examples/README.md) for files and source structures.
-
-| Example | What it covers |
-|---|---|
-| [Binder](examples/README.md#binder) | A binder and a fixed protein target |
-| [Antibody](examples/README.md#antibody) | Selected positions in a single-domain antibody (VHH) |
-| [Pocket redesign](examples/README.md#pocket-redesign) | A protein pocket with a fixed ligand |
-| [Custom loss and optimizer](examples/README.md#custom-extensions) | Python extensions and configuration |
-| [Batch runs](examples/README.md#batch-runs) | Independent tasks on one GPU with [checkpoint and resume support](docs/batch-runtime.md) |
+| Design task | Goal |
+| --- | --- |
+| [SBP Design](examples/sbp/README.md) | Design dual-state allosteric proteins that respond to small-molecule binding |
+| [Binder](examples/binder/README.md) | Design a protein binder for a given target |
+| [Antibody](examples/antibody/README.md) | Redesign selected residues in a nanobody (VHH) |
+| [Pocket redesign](examples/pocket_redesign/README.md) | Redesign a binding pocket for a given small molecule |
 
 ## Outputs
 
 A completed run saves two sequences. `final` is the sequence from the last step. `best` is the best-scoring sequence across the run.
 
-The [exported results](docs/getting-started.md#inspect-results) include `summary.json` for the run summary and `history.json` for the step-by-step history.
+The [exported results](docs/getting-started.md#export-results) include `summary.json` for the run summary and `history.json` for the step-by-step history.
 
 ## Citation and license
 

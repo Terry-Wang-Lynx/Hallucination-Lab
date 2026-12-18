@@ -75,16 +75,16 @@ uv pip install --python "$WORK/venv/bin/python" --no-deps \
 "$WORK/venv/bin/python" - <<'PY'
 import hallucination_lab as hl
 
-cfg, base_dir = hl.load_toml_config("examples/vhh_alfa_probe.toml")
+cfg, base_dir = hl.load_toml_config("examples/antibody/vhh_alfa.toml")
 print(cfg["version"], base_dir.name)
 PY
 ```
 
-This prints `hallucination-lab <version>` on stderr and `1 examples` on stdout (schema `version = 1` and resolved directory `examples`, without importing JAX, NumPy, or AlphaFold 3).
+This prints `hallucination-lab <version>` on stderr and `1 antibody` on stdout (schema `version = 1` and resolved directory `antibody`, without importing JAX, NumPy, or AlphaFold 3).
 
 ## Run your first job
 
-The bundled probe configs use the general `hallucination-lab` CLI and a minimal single-bin loss (`examples.probe_loss:build_distogram_bin_probe`) to verify the workflow. For SBP Design, use its separate entry point in the [SBP Design guide](../examples/sbp/README.md). Replace `/path/to/af3.bin` with your weights path.
+The bundled probe configs use the general `hallucination-lab` CLI and a minimal single-bin loss (`examples.engine.probe_loss:build_distogram_bin_probe`) to verify the workflow. For SBP Design, use its separate entry point in the [SBP Design guide](../examples/sbp/README.md). Replace `/path/to/af3.bin` with your weights path.
 
 <details>
 <summary>Installed from a wheel outside a source checkout</summary>
@@ -105,12 +105,12 @@ Run a read-only check before allocating a GPU.
 
 ```bash
 PYTHONPATH="$PWD" hallucination-lab check --operation run \
-  --config examples/vhh_alfa_probe.toml \
+  --config examples/antibody/vhh_alfa.toml \
   --set 'model.weights_path="/path/to/af3.bin"' \
-  --loss-impl examples.probe_loss:build_distogram_bin_probe
+  --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
 ```
 
-Look for `"request_status": "DONE"` and `"ok": true` on `stdout`. The `payload.execution_preview` field reflects the config only. Actual backend execution and fallback details are written to `revisions/manifest_*.json` (see [API & CLI](api-and-cli.md)).
+Look for `request_status` set to `"DONE"` and `payload.ok` set to `true` on `stdout`. The `payload.execution_preview` field reflects the config only. Actual backend execution and fallback details are written to `revisions/manifest_*.json` (see [API & CLI](api-and-cli.md)).
 
 ### Run on a GPU
 
@@ -119,10 +119,10 @@ For a new run, choose an unused path for `--output`. If you change `./runs/vhh_p
 ```bash
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
 PYTHONPATH="$PWD" hallucination-lab run \
-  --config examples/vhh_alfa_probe.toml \
+  --config examples/antibody/vhh_alfa.toml \
   --output ./runs/vhh_probe \
   --set 'model.weights_path="/path/to/af3.bin"' \
-  --loss-impl examples.probe_loss:build_distogram_bin_probe
+  --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
 ```
 
 Keep `JAX_PLATFORMS=cuda,cpu` so CUDA stays primary while CPU remains available for native CUDA MSA selection. Set `PYTHONPATH="$PWD"` when loading local `examples.*` modules. See [API & CLI](api-and-cli.md) and [Troubleshooting](known-limitations.md).
@@ -145,35 +145,47 @@ The `final` and `best` summaries pick two sequences from the run.
 - `final` is the sequence from the last completed step (`commit_seq = N`).
 - `best` is the sequence with the lowest evaluation score, or the highest if `direction = "maximize"`. If scores tie, the earliest result wins (lowest `commit_seq`).
 
-<details>
-<summary>Export, score, and multi-seed batch</summary>
+### Export results
+
+`export` reads the finished run directory (`./runs/vhh_probe`) without changing it and writes the exported files to a new, separate export directory (`./exports/vhh_probe`). Choose a new `--output` directory if you run `export` again.
 
 ```bash
-# Export summary.json, history.json, distograms/, and report.md
 hallucination-lab export \
   --run-dir ./runs/vhh_probe \
   --output ./exports/vhh_probe \
   --format markdown
+```
 
+In `./exports/vhh_probe`, `export` writes these key outputs alongside `resolved_config.json` and `export_manifest.json`.
+
+- `summary.json` holds the run summary, including the `final` and `best` sequences and scores.
+- `history.json` holds the step-by-step evaluation and optimization history.
+- `distograms/` holds the exported `.npz` distogram arrays.
+- `report.md` is added only when you pass `--format markdown`, giving a readable summary of the run.
+
+<details>
+<summary>Score and multi-seed batch</summary>
+
+```bash
 # Evaluate one candidate sequence without creating a run directory
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
 PYTHONPATH="$PWD" hallucination-lab score \
-  --config examples/vhh_alfa_probe.toml \
+  --config examples/antibody/vhh_alfa.toml \
   --var-seq vhh_local_demo=HVLE \
   --set 'model.weights_path="/path/to/af3.bin"' \
-  --loss-impl examples.probe_loss:build_distogram_bin_probe
+  --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
 
 # Run multiple seeds in one resident GPU process
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
 PYTHONPATH="$PWD" hallucination-lab batch \
-  --config examples/vhh_alfa_probe.toml \
+  --config examples/antibody/vhh_alfa.toml \
   --seeds 101,102,103 \
   --output ./runs/vhh_batch \
   --set 'model.weights_path="/path/to/af3.bin"' \
-  --loss-impl examples.probe_loss:build_distogram_bin_probe
+  --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
 ```
 
-For heterogeneous queues, custom extension aliases, and batch resume, see [Batch runtime](batch-runtime.md) and [`examples/batch_example.toml`](../examples/batch_example.toml).
+For heterogeneous queues, custom extension aliases, and batch resume, see [Batch runtime](batch-runtime.md) and [`examples/engine/batch.toml`](../examples/engine/batch.toml).
 
 </details>
 
@@ -190,23 +202,23 @@ receipt = hl.check(
         operation="check",
         inputs={
             "target_operation": "run",
-            "config_path": "examples/custom_extensions.toml",
+            "config_path": "examples/engine/custom_extensions.toml",
         },
         overrides={"model": {"weights_path": "/path/to/af3.bin"}},
     ),
     extensions=hl.ExtensionBindings(
-        opt_loss=hl.ExtensionRef("examples.custom_extensions:build_contact_loss"),
-        optimizer=hl.ExtensionRef("examples.custom_extensions:build_clipped_rmsprop"),
+        opt_loss=hl.ExtensionRef("examples.engine.custom_extensions:build_contact_loss"),
+        optimizer=hl.ExtensionRef("examples.engine.custom_extensions:build_clipped_rmsprop"),
     ),
 )
 assert receipt.payload["ok"] is True
 ```
 
-For in-memory execution without a run directory (`check_problem`, `score_candidate`, `run_in_memory`), see [`examples/in_memory_reference.py`](../examples/in_memory_reference.py). Its offline CPU walkthrough uses a mock backend without a GPU or weights, but still requires an installed AlphaFold 3 environment.
+For in-memory execution without a run directory (`check_problem`, `score_candidate`, `run_in_memory`), see [`examples/engine/in_memory.py`](../examples/engine/in_memory.py). Its offline CPU walkthrough uses a mock backend without a GPU or weights, but still requires an installed AlphaFold 3 environment.
 
 ```bash
 JAX_PLATFORMS=cpu CUDA_VISIBLE_DEVICES="" \
-PYTHONPATH="$PWD" python examples/in_memory_reference.py --cpu-contract-demo
+PYTHONPATH="$PWD" python examples/engine/in_memory.py --cpu-contract-demo
 ```
 
 </details>

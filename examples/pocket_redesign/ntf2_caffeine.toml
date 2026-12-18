@@ -1,9 +1,9 @@
-# Workflow Probe Example 1: Fixed eGFP + Editable Short Chain (RCSB PDB 9F22)
-# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature binder protocol).
-# Reference: Commun Biol (2025), DOI 10.1038/s42003-025-08352-w, revision 2025-11-12.
-# Chromophore conversion: 9F22 entity 1 _entity_poly_seq pos 68 (auth_seq 66, CRO) is represented as its
-#   standard linear precursor TYG at 1-based positions 68..70 (0-based 67..69, length 241).
-# Chain B is a 15-aa random-start editable demo chain (9F22 DARPin chain B is not used).
+# Pocket redesign example: Protein Pocket + Given Caffeine Ligand (RCSB PDB 8UQF + CCD CFF)
+# Pipeline verification example only (uses a minimal single-bin probe loss, not a mature pocket protocol).
+# Reference: Nat Commun (2026), DOI 10.1038/s41467-026-70953-8, revision 2026-07-08.
+# Chain A (hcy129_mpnn5, 135 aa) edits 18 original pocket positions (0-based 19,20,23,55,58,59,62,67,69,
+#   93,95,104,106,108,110,124,126,128; WT WYMFMIALVAMFVDYLSI); remaining 117 residues and ligand CFF are fixed.
+# Original cortisol (HCY) and waters are omitted; fixed ligand chain C uses CCD CFF (caffeine, 14 heavy atoms).
 # Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
@@ -16,8 +16,7 @@ retain_distograms = true
 
 [model]
 backend = "af3"
-num_msa = 16  # Query-only demo (1 active query row, 0 homologs): reduced from 1024 to omit blank
-              # MSA padding on 24 GB GPUs without truncating valid input; not claimed equivalent to 1024.
+num_msa = 1024
 msa_sampling = "af3"
 remat_pairformer = true
 remat_recycle = true
@@ -40,36 +39,40 @@ recycle_count = 0
 rng_policy = "fixed"
 
 [problem]
-init_mode = "random"
-init_std = 0.02
+init_mode = "sequence"
+init_sequence_logit = 3.0
+
+[problem.init_sequences]
+pocket_local = "WYMFMIALVAMFVDYLSI"
 
 [problem.design_vars]
-binder = 15
+pocket_local = 18
 
 [[problem.states]]
-state_id = "gfp_binder_9f22"
-token_buckets = [256]
+state_id = "pocket_8uqf_cff"
+token_buckets = [160]
 feature_seed = 13
 
 [[problem.states.chains]]
 kind = "protein"
 chain_id = "A"
-business_entity_id = "egfp_9f22_precursor"
+business_entity_id = "hcy129_mpnn5_8uqf"
 copy_index = 1
-sequence = "SSMVSKGEELFTGVVPILVELDGDVNGHKFSVSGEGEGDATYGKLTLKFICTTGKLPVPWPTLVTTLTYGVQCFSRYPDHMKQHDFFKSAMPEGYVQERTIFFKDDGNYKTRAEVKFEGDTLVNRIELKGIDFKEDGNILGHKLEYNYNSHNVYIMADKQKNGIKVNFKIRHNIEDGSVQLADHYQQNTPIGDGPVLLPDNHYLSTQSALSKDPNEKRDHMVLLEFVTAAGITLGMDELYK"
+sequence = "MSGTSSEEAKEAIIAMLKEWYDAMNEGDMEKLRSLVDPDASFVDARTNQVYDKDQFLQMIKEALEQDLKVEVKSIDIEQQPDGDVVIVKVKVRATMVRNGQEHVFEVVDTYEFRRKGDSWKIVKLVSEITQLGSG"
 
 [[problem.states.chains]]
-kind = "protein"
-chain_id = "B"
-business_entity_id = "random_demo_binder"
+kind = "ligand"
+chain_id = "C"
+business_entity_id = "caffeine_cff"
 copy_index = 1
-length = 15
+ligand_kind = "ccd"
+ccd_ids = ["CFF"]
 
 [[problem.states.design_bindings]]
-var_id = "binder"
-var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-chain_id = "B"
-residue_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+var_id = "pocket_local"
+var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+chain_id = "A"
+residue_indices = [19, 20, 23, 55, 58, 59, 62, 67, 69, 93, 95, 104, 106, 108, 110, 124, 126, 128]
 
 [schedule]
 kind = "phased"

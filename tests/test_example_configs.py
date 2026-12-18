@@ -15,10 +15,10 @@ from hallucination_lab.config import load_toml_config, resolve_config
 from hallucination_lab.contracts import SCHEMA_VERSION
 
 SINGLE_TASK_EXAMPLES = (
-    ("vhh_alfa_probe.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
-    ("gfp_binder_probe.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
-    ("pocket_redesign_probe.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
-    ("custom_extensions.toml", "examples.contact_entropy_loss", "examples.clipped_rmsprop"),
+    ("antibody/vhh_alfa.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("binder/gfp.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("pocket_redesign/ntf2_caffeine.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("engine/custom_extensions.toml", "examples.contact_entropy_loss", "examples.clipped_rmsprop"),
 )
 
 
@@ -62,7 +62,7 @@ def test_batch_example_preflight_api_and_cli_read_only(
     monkeypatch.syspath_prepend(str(repo_root))
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
-    batch_toml = repo_root / "examples" / "batch_example.toml"
+    batch_toml = repo_root / "examples" / "engine" / "batch.toml"
     expected_ids = ["vhh_demo_s101", "vhh_demo_s102", "vhh_lr005", "custom_ext_s104"]
 
     out_api = tmp_path / "batch_api_not_created"
@@ -75,11 +75,11 @@ def test_batch_example_preflight_api_and_cli_read_only(
                     "batch_config_path": str(batch_toml),
                     "output_dir": str(out_api),
                     "loss_bindings": {
-                        "probe": "examples.probe_loss:build_distogram_bin_probe",
-                        "contact": "examples.custom_extensions:build_contact_loss",
+                        "probe": "examples.engine.probe_loss:build_distogram_bin_probe",
+                        "contact": "examples.engine.custom_extensions:build_contact_loss",
                     },
                     "optimizer_bindings": {
-                        "rmsprop": "examples.custom_extensions:build_clipped_rmsprop",
+                        "rmsprop": "examples.engine.custom_extensions:build_clipped_rmsprop",
                     },
                 },
                 overrides={"model": {"weights_path": str(fake_w)}},
@@ -104,11 +104,11 @@ def test_batch_example_preflight_api_and_cli_read_only(
             "--set",
             f'model.weights_path="{fake_w}"',
             "--bind-loss",
-            "probe=examples.probe_loss:build_distogram_bin_probe",
+            "probe=examples.engine.probe_loss:build_distogram_bin_probe",
             "--bind-loss",
-            "contact=examples.custom_extensions:build_contact_loss",
+            "contact=examples.engine.custom_extensions:build_contact_loss",
             "--bind-optimizer",
-            "rmsprop=examples.custom_extensions:build_clipped_rmsprop",
+            "rmsprop=examples.engine.custom_extensions:build_clipped_rmsprop",
         ]
     )
     assert rc == 0, stderr

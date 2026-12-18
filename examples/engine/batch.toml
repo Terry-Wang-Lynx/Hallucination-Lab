@@ -2,18 +2,18 @@
 #
 # Preflight check (read-only, zero GPU allocation):
 #   PYTHONPATH="$PWD" hallucination-lab check --operation batch \
-#     --batch-config examples/batch_example.toml \
+#     --batch-config examples/engine/batch.toml \
 #     --output ./batch_out \
 #     --set 'model.weights_path="/path/to/af3.bin"' \
-#     --bind-loss probe=examples.probe_loss:build_distogram_bin_probe \
-#     --bind-loss contact=examples.custom_extensions:build_contact_loss \
-#     --bind-optimizer rmsprop=examples.custom_extensions:build_clipped_rmsprop
+#     --bind-loss probe=examples.engine.probe_loss:build_distogram_bin_probe \
+#     --bind-loss contact=examples.engine.custom_extensions:build_contact_loss \
+#     --bind-optimizer rmsprop=examples.engine.custom_extensions:build_clipped_rmsprop
 #
 # Run or resume on GPU (change `check --operation batch` to `batch` above).
 version = 1
 
 [defaults]
-config_path = "vhh_alfa_probe.toml"
+config_path = "../antibody/vhh_alfa.toml"
 loss_ref = "probe"
 
 [batch]
