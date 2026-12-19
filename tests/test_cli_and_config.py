@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tomllib
 
@@ -213,7 +215,25 @@ def test_defaults_parity_across_schema_file_python_and_run_config(minimal_config
 
     assert eff["model"]["num_msa"] == CONFIG_SCHEMA["model.num_msa"].default
     assert eff["run"]["retain_distograms"] == CONFIG_SCHEMA["run.retain_distograms"].default
-    assert "alphafold3" not in sys.modules and "jax" not in sys.modules
+    probe = (
+        "import sys, tomllib\n"
+        "from pathlib import Path\n"
+        "from hallucination_lab.config import RunConfig, resolve_config, resolve_run_config\n"
+        f"p = Path({str(minimal_config_path)!r})\n"
+        "resolve_config(config_path=p, operation='run')\n"
+        "resolve_config(config=tomllib.loads(p.read_text(encoding='utf-8')), operation='run')\n"
+        "RunConfig()\n"
+        "resolve_run_config(RunConfig())\n"
+        "assert 'alphafold3' not in sys.modules and 'jax' not in sys.modules, "
+        "[m for m in ('alphafold3', 'jax') if m in sys.modules]\n"
+    )
+    env = dict(os.environ)
+    env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+    pkg_parent = str(Path(resolve_config.__code__.co_filename).resolve().parents[2])
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{pkg_parent}{os.pathsep}{existing_pp}" if existing_pp else pkg_parent
+    proc = subprocess.run([sys.executable, "-B", "-c", probe], env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"Clean import probe failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
 
 def test_cli_set_rejects_immutable_version_override(run_cli, minimal_config_path: Path) -> None:

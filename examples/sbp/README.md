@@ -23,10 +23,11 @@ The commands below run the built-in RbsB–cortisol example directly with `hallu
 
 Run these commands from any writable directory after activating the AlphaFold 3 Python 3.12 environment from [Install](#install). Relative paths such as `./runs/rbsb_s0` and `./exports/rbsb_s0` are created under your current working directory.
 
-In your current Bash session, replace `/path/to/af3.bin` with the absolute path to your local `af3.bin` file once so the commands below reuse `"$AF3_WEIGHTS"`.
+In your current Bash session, replace `/path/to/af3.bin` with the absolute path to your local `af3.bin` file and disable JAX GPU memory preallocation once so the commands below reuse `"$AF3_WEIGHTS"`.
 
 ```bash
 AF3_WEIGHTS="/path/to/af3.bin"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
 ```
 
 ### CPU preflight

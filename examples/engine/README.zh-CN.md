@@ -10,7 +10,13 @@
 
 ## 测试目标
 
-[`probe_loss.py`](probe_loss.py)（`examples.engine.probe_loss`）提供 [Binder](../binder/README.zh-CN.md)、[抗体](../antibody/README.zh-CN.md)和[口袋改造](../pocket_redesign/README.zh-CN.md)共用的简单测试目标。这些目标只读取单个距离分布区间，用来检查预检、更新、评分和导出流程能否跑通。实际开展设计时请换用自定义损失函数（见[自定义扩展](#自定义扩展)）。
+[`probe_loss.py`](probe_loss.py)（`examples.engine.probe_loss`）提供最小单区间距离分布测试目标，用来检查预检、更新、评分、批量队列和导出流程能否跑通。配套的三份流水线验证配置如下：
+
+- [`vhh_alfa.toml`](vhh_alfa.toml)：固定靶点加 4 残基局部编辑片段（NbALFA + ALFA-tag，PDB `6I2G`），同时用作 [`batch.toml`](batch.toml) 的基础配置。
+- [`gfp.toml`](gfp.toml)：固定靶点蛋白加 15 残基随机起始链（eGFP，PDB `9F22`）。
+- [`ntf2_caffeine.toml`](ntf2_caffeine.toml)：固定骨架加 18 个可编辑位点与固定 CCD 配体（NTF2 + 咖啡因 `CFF`，PDB `8UQF`）。
+
+正式设计任务指南见[示例](../README.zh-CN.md)，编写自定义损失函数见[自定义扩展](#自定义扩展)。
 
 ## 自定义扩展
 

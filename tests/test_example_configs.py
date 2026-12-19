@@ -15,10 +15,13 @@ from hallucination_lab.config import load_toml_config, resolve_config
 from hallucination_lab.contracts import SCHEMA_VERSION
 
 SINGLE_TASK_EXAMPLES = (
-    ("antibody/vhh_alfa.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
-    ("binder/gfp.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
-    ("pocket_redesign/ntf2_caffeine.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("engine/vhh_alfa.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("engine/gfp.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("engine/ntf2_caffeine.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
     ("engine/custom_extensions.toml", "examples.contact_entropy_loss", "examples.clipped_rmsprop"),
+    ("vhh/hel_d3l11.toml", "hallucination_lab.applications.vhh.hdc_loss", "hallucination_lab.adam"),
+    ("binder/hel_binder.toml", "hallucination_lab.applications.binder.design_loss", "hallucination_lab.adam"),
+    ("pocket/ntf2_cortisol.toml", "hallucination_lab.applications.pocket.design_loss", "hallucination_lab.adam"),
 )
 
 

@@ -137,6 +137,27 @@ def get_preset_digest(preset_id: str = DEFAULT_PRESET_ID) -> str:
     return digest
 
 
+def _validate_mutable_idx0(sequence: str, mutable_residues_1based: Sequence[int]) -> list[int]:
+    mut_idx0 = [int(r) - 1 for r in mutable_residues_1based]
+    if not mut_idx0 or any(i < 0 or i >= len(sequence) for i in mut_idx0):
+        raise _cfg_err("mutable_residues_1based", "Mutable residues must be non-empty 1-based indices within sequence.")
+    return mut_idx0
+
+
+def _extract_wt_mut_seq(sequence: str, mutable_residues_1based: Sequence[int]) -> str:
+    return "".join(sequence[i] for i in _validate_mutable_idx0(sequence, mutable_residues_1based))
+
+
+def _extract_wt_hinge_seq(sequence: str, hinge_residues_1based: Sequence[int]) -> str:
+    hinge_idx0 = [int(r) - 1 for r in hinge_residues_1based]
+    if any(i < 0 or i >= len(sequence) for i in hinge_idx0):
+        raise _cfg_err(
+            "hinge_residues_1based",
+            f"Hinge residues must be 1-based indices within sequence (1..{len(sequence)}).",
+        )
+    return "".join(sequence[i] for i in hinge_idx0)
+
+
 def build_wt_noisy_init_vars(
     sequence: str,
     mutable_residues_1based: Sequence[int],
@@ -156,9 +177,7 @@ def build_wt_noisy_init_vars(
     seed = _validate_seed(seed, "seed")
     import numpy as np  # noqa: PLC0415
 
-    mut_idx0 = [int(r) - 1 for r in mutable_residues_1based]
-    if not mut_idx0 or any(i < 0 or i >= len(sequence) for i in mut_idx0):
-        raise _cfg_err("mutable_residues_1based", "Mutable residues must be non-empty 1-based indices within sequence.")
+    mut_idx0 = _validate_mutable_idx0(sequence, mutable_residues_1based)
     aa_to_idx = {aa: idx for idx, aa in enumerate(aa_alphabet)}
 
     rng = np.random.default_rng(seed)
@@ -447,8 +466,45 @@ def build_sbp_config(
         "states": [apo_state, holo_state],
     }
     ov_problem = ov.get("problem", {}) if isinstance(ov.get("problem"), Mapping) else {}
-    init_overridden = any(k in ov_problem for k in ("init_mode", "init_vars", "init_vars_path", "init_sequences"))
-    if init_mode == "wt_noisy" and not init_overridden:
+    has_ov_mode = "init_mode" in ov_problem
+    has_iv = "init_vars" in ov_problem and ov_problem["init_vars"] is not None
+    has_ivp = "init_vars_path" in ov_problem and ov_problem["init_vars_path"] is not None
+    has_iseq = "init_sequences" in ov_problem and ov_problem["init_sequences"] is not None
+    has_explicit_ov = has_iv or has_ivp
+
+    if has_iv and has_ivp:
+        raise _cfg_err("problem.init_vars", "Cannot specify both problem.init_vars and problem.init_vars_path.")
+    if has_explicit_ov and has_iseq:
+        raise _cfg_err(
+            "problem.init_mode",
+            "Conflicting problem overrides: cannot combine problem.init_vars/init_vars_path with problem.init_sequences.",
+        )
+
+    if has_ov_mode:
+        ov_mode = ov_problem["init_mode"]
+        if ov_mode == "sequence" and has_explicit_ov:
+            raise _cfg_err(
+                "problem.init_mode",
+                "Conflicting problem overrides: problem.init_mode='sequence' cannot be combined with init_vars/init_vars_path.",
+            )
+        if ov_mode == "explicit" and has_iseq:
+            raise _cfg_err(
+                "problem.init_mode",
+                "Conflicting problem overrides: problem.init_mode='explicit' cannot be combined with init_sequences.",
+            )
+        if ov_mode == "random" and (has_explicit_ov or has_iseq):
+            raise _cfg_err(
+                "problem.init_mode",
+                "Conflicting problem overrides: problem.init_mode='random' cannot be combined with init_vars/init_vars_path/init_sequences.",
+            )
+        problem["init_mode"] = ov_mode
+        if ov_mode == "sequence" and not has_iseq:
+            problem["init_sequences"] = {var_id: _extract_wt_mut_seq(eff_seq, eff_mut)}
+    elif has_explicit_ov:
+        problem["init_mode"] = "explicit"
+    elif has_iseq:
+        problem["init_mode"] = "sequence"
+    elif init_mode == "wt_noisy":
         problem["init_mode"] = "explicit"
         problem["init_vars"] = {
             var_id: build_wt_noisy_init_vars(
@@ -462,7 +518,7 @@ def build_sbp_config(
         }
     elif init_mode == "sequence":
         problem["init_mode"] = "sequence"
-        problem["init_sequences"] = {var_id: "".join(eff_seq[r - 1] for r in eff_mut)}
+        problem["init_sequences"] = {var_id: _extract_wt_mut_seq(eff_seq, eff_mut)}
     else:
         problem["init_mode"] = init_mode
 
@@ -473,7 +529,11 @@ def build_sbp_config(
         use_preset_loss = preset is not None and not scaffold_changed
         same_mut = use_preset_loss and eff_mut == list(preset_data["scaffold"]["mutable_residues_1based"])  # type: ignore[index]
         same_hinge = use_preset_loss and eff_hinge == list(preset_data["scaffold"]["hinge_residues_1based"])  # type: ignore[index]
-        hinge_wt = None if same_hinge else ("".join(eff_seq[r - 1] for r in eff_hinge) if (eff_hinge_enabled and eff_hinge) else None)
+        hinge_wt = (
+            None
+            if same_hinge
+            else (_extract_wt_hinge_seq(eff_seq, eff_hinge) if (eff_hinge_enabled and eff_hinge) else None)
+        )
         meta_params, _ = normalize_sbp_loss_params(
             preset=preset if use_preset_loss else None,
             preset_digest=preset_digest if use_preset_loss else None,

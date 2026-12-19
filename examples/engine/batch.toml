@@ -13,7 +13,7 @@
 version = 1
 
 [defaults]
-config_path = "../antibody/vhh_alfa.toml"
+config_path = "vhh_alfa.toml"
 loss_ref = "probe"
 
 [batch]

@@ -6,7 +6,7 @@
 
 <p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab 基于 AlphaFold 3 预测的距离分布优化蛋白质序列。"></p>
 
-<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="参考结构展示 Binder、抗体、口袋改造、多链和多态设计等功能。"><br><sub>已提供（实线框） · 规划中（虚线框）</sub></p>
+<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="参考结构展示 Binder、抗体、口袋设计、多链和多态设计等功能。"><br><sub>已提供（实线框） · 规划中（虚线框）</sub></p>
 
 ## 安装
 
@@ -16,7 +16,7 @@
 
 ## 使用
 
-通用任务使用 `hallucination-lab` 命令行和 `hallucination_lab` Python 接口，两者共用相同的配置项，详见 [API 与命令行文档](docs/api-and-cli.md)。SBP Design 使用 `hallucination-lab-sbp` 命令行和 `hallucination_lab.applications.sbp` Python 接口，用法见 [SBP Design 指南](examples/sbp/README.zh-CN.md)。
+通用任务使用 `hallucination-lab` 命令行和 `hallucination_lab` Python 接口，两者共用相同的配置项，详见 [API 与命令行文档](docs/api-and-cli.md)。内置设计任务在 `hallucination_lab.applications` 下各自提供独立命令行和 Python 接口：[SBP Design](examples/sbp/README.zh-CN.md)、[VHH CDR Redesign](examples/vhh/README.zh-CN.md)、[Protein Binder Design](examples/binder/README.zh-CN.md) 和 [Pocket Design](examples/pocket/README.zh-CN.md)。
 
 查看版本和可用命令。
 
@@ -24,6 +24,9 @@
 hallucination-lab --version
 hallucination-lab --help
 hallucination-lab-sbp --help
+hallucination-lab-vhh --help
+hallucination-lab-binder --help
+hallucination-lab-pocket --help
 ```
 
 完整流程见[快速入门](docs/getting-started.md#run-your-first-job)，也可以从下面两个 CPU 示例入手。两者都能在无 GPU 和模型权重的条件下运行。[极简 CPU 示例](docs/getting-started.md#minimal-cpu-example)不需要 AlphaFold 3。[Python 内存示例](examples/engine/README.zh-CN.md#python-内存示例)使用模拟后端，需安装 AlphaFold 3。
@@ -33,9 +36,11 @@ hallucination-lab-sbp --help
 | 设计任务 | 说明 |
 | --- | --- |
 | [SBP Design](examples/sbp/README.zh-CN.md) | 设计响应小分子结合的双态变构蛋白 |
-| [Binder](examples/binder/README.zh-CN.md) | 演示如何在靶蛋白固定时编辑结合链 |
-| [抗体](examples/antibody/README.zh-CN.md) | 演示如何编辑纳米抗体（VHH）的指定位点 |
-| [口袋改造](examples/pocket_redesign/README.zh-CN.md) | 演示如何在配体固定时编辑口袋残基 |
+| [VHH CDR Redesign](examples/vhh/README.zh-CN.md) | 在固定框架的纳米抗体（VHH）上重设计选定 CDR |
+| [Protein Binder Design](examples/binder/README.zh-CN.md) | 固定单链或多链靶蛋白，从头设计或重设计蛋白结合剂 |
+| [Pocket Design](examples/pocket/README.zh-CN.md) | 在已有蛋白骨架上改造原口袋或设计新的小分子结合口袋 |
+
+自定义扩展、批量运行和 Python 内存接口见[通用示例](examples/engine/README.zh-CN.md)。
 
 ## 输出
 

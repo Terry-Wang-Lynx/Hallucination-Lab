@@ -22,6 +22,9 @@ license-files = ["LICENSE", "NOTICE"]
 [project.scripts]
 hallucination-lab = "hallucination_lab.cli:cli_entrypoint"
 hallucination-lab-sbp = "hallucination_lab.applications.sbp.cli:cli_entrypoint"
+hallucination-lab-vhh = "hallucination_lab.applications.vhh.cli:cli_entrypoint"
+hallucination-lab-binder = "hallucination_lab.applications.binder.cli:cli_entrypoint"
+hallucination-lab-pocket = "hallucination_lab.applications.pocket.cli:cli_entrypoint"
 
 [dependency-groups]
 dev = [

@@ -59,10 +59,11 @@ python cuda/export_weights.py --verify /path/to/af3.bin build/cuda/weights
 
 ## Configure environment variables
 
-Point Hallucination Lab to the built CUDA directory before running.
+Point Hallucination Lab to the built CUDA directory and disable JAX GPU memory preallocation before running.
 
 ```bash
 export HALLUCINATION_LAB_CUDA_DIR=/path/to/build/cuda
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
 # Optional: only needed if weights live outside <HALLUCINATION_LAB_CUDA_DIR>/weights
 export HALLUCINATION_LAB_CUDA_WEIGHTS_DIR=/path/to/cuda_weights
 ```

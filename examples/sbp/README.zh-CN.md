@@ -23,10 +23,11 @@ hallucination-lab-sbp --help
 
 激活[安装](#安装)步骤准备好的 AlphaFold 3 Python 3.12 环境后，可在任意可写目录中执行以下命令。`./runs/rbsb_s0` 和 `./exports/rbsb_s0` 等相对路径都会创建在当前工作目录下。
 
-先在当前 Bash 会话中设置一次本地 `af3.bin` 权重的绝对路径，把 `/path/to/af3.bin` 替换为实际路径，后续命令会复用 `"$AF3_WEIGHTS"`。
+先在当前 Bash 会话中设置一次本地 `af3.bin` 权重的绝对路径（把 `/path/to/af3.bin` 替换为实际路径）并关闭 JAX 显存预占，后续命令会复用 `"$AF3_WEIGHTS"`。
 
 ```bash
 AF3_WEIGHTS="/path/to/af3.bin"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
 ```
 
 ### CPU 预检

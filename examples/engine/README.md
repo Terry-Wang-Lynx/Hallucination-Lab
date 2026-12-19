@@ -10,7 +10,13 @@ To check an install without AlphaFold 3, a GPU, or weights, run the [minimal CPU
 
 ## Test objective
 
-[`probe_loss.py`](probe_loss.py) (`examples.engine.probe_loss`) provides the simple test objectives shared by [Binder](../binder/README.md), [Antibody](../antibody/README.md), and [Pocket redesign](../pocket_redesign/README.md). Each objective reads a single distogram distance bin to check that preflight, updates, scoring, and export run end to end. For actual design tasks, write a custom loss (see [Custom extensions](#custom-extensions)).
+[`probe_loss.py`](probe_loss.py) (`examples.engine.probe_loss`) provides minimal single-bin distogram test objectives for verifying preflight, updates, scoring, batch queues, and export end to end. Three pipeline-check configs pair with it:
+
+- [`vhh_alfa.toml`](vhh_alfa.toml): fixed target plus a 4-residue local edit slice (NbALFA + ALFA-tag, PDB `6I2G`), also used as the base config in [`batch.toml`](batch.toml).
+- [`gfp.toml`](gfp.toml): fixed target protein plus a 15-residue random-start chain (eGFP, PDB `9F22`).
+- [`ntf2_caffeine.toml`](ntf2_caffeine.toml): fixed protein scaffold plus 18 editable positions and a fixed CCD ligand (NTF2 + caffeine `CFF`, PDB `8UQF`).
+
+For built-in design task guides, see [Examples](../README.md); for custom task losses, see [Custom extensions](#custom-extensions).
 
 ## Custom extensions
 

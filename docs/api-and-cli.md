@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Getting Started](getting-started.md) · [Batch Runtime](batch-runtime.md) · [Parameter Reference](parameter-reference.md) · [Troubleshooting](known-limitations.md)
 
-The Python package (`hallucination_lab`) and CLI (`hallucination-lab` or `python -m hallucination_lab`) expose the same 9 operations, `Request` and `Receipt` schemas, validation order, and exit codes. SBP Design has its own CLI (`hallucination-lab-sbp`) and Python entry point (`hallucination_lab.applications.sbp`), documented in the [SBP Design guide](../examples/sbp/README.md).
+The Python package (`hallucination_lab`) and CLI (`hallucination-lab` or `python -m hallucination_lab`) expose the same 9 operations, `Request` and `Receipt` schemas, validation order, and exit codes. Built-in design applications provide dedicated CLIs (`hallucination-lab-sbp`, `hallucination-lab-vhh`, `hallucination-lab-binder`, `hallucination-lab-pocket`) and matching Python modules under `hallucination_lab.applications`; see the [Examples index](../examples/README.md).
 
 ## Operations
 
@@ -186,7 +186,7 @@ The `resume` operation always writes to a new `--output` directory. It copies pa
 
 ### Checkpoint and resume example
 
-This example uses the `examples/antibody/vhh_alfa.toml` job from [Getting started](getting-started.md).
+This example uses the `examples/engine/vhh_alfa.toml` job from [Getting started](getting-started.md).
 
 ```bash
 # 1. While ./runs/vhh_probe is running, request a checkpoint and stop from a second terminal

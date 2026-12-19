@@ -75,16 +75,16 @@ uv pip install --python "$WORK/venv/bin/python" --no-deps \
 "$WORK/venv/bin/python" - <<'PY'
 import hallucination_lab as hl
 
-cfg, base_dir = hl.load_toml_config("examples/antibody/vhh_alfa.toml")
+cfg, base_dir = hl.load_toml_config("examples/engine/vhh_alfa.toml")
 print(cfg["version"], base_dir.name)
 PY
 ```
 
-This prints `hallucination-lab <version>` on stderr and `1 antibody` on stdout (schema `version = 1` and resolved directory `antibody`, without importing JAX, NumPy, or AlphaFold 3).
+This prints `hallucination-lab <version>` on stderr and `1 engine` on stdout (schema `version = 1` and resolved directory `engine`, without importing JAX, NumPy, or AlphaFold 3).
 
 ## Run your first job
 
-The bundled probe configs use the general `hallucination-lab` CLI and a minimal single-bin loss (`examples.engine.probe_loss:build_distogram_bin_probe`) to verify the workflow. For SBP Design, use its separate entry point in the [SBP Design guide](../examples/sbp/README.md). Replace `/path/to/af3.bin` with your weights path.
+The bundled probe configs use the general `hallucination-lab` CLI and a minimal single-bin loss (`examples.engine.probe_loss:build_distogram_bin_probe`) to verify the workflow. For built-in design tasks (SBP Design, VHH CDR Redesign, Protein Binder Design, and Pocket Design), use their dedicated CLIs in the [Examples index](../examples/README.md). Replace `/path/to/af3.bin` with your weights path.
 
 <details>
 <summary>Installed from a wheel outside a source checkout</summary>
@@ -105,7 +105,7 @@ Run a read-only check before allocating a GPU.
 
 ```bash
 PYTHONPATH="$PWD" hallucination-lab check --operation run \
-  --config examples/antibody/vhh_alfa.toml \
+  --config examples/engine/vhh_alfa.toml \
   --set 'model.weights_path="/path/to/af3.bin"' \
   --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
 ```
@@ -119,7 +119,7 @@ Choose an unused path for `--output`. If you use a path other than `./runs/vhh_p
 ```bash
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
 PYTHONPATH="$PWD" hallucination-lab run \
-  --config examples/antibody/vhh_alfa.toml \
+  --config examples/engine/vhh_alfa.toml \
   --output ./runs/vhh_probe \
   --set 'model.weights_path="/path/to/af3.bin"' \
   --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
@@ -170,7 +170,7 @@ In `./exports/vhh_probe`, `export` writes these key outputs alongside `resolved_
 # Evaluate one candidate sequence without creating a run directory
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
 PYTHONPATH="$PWD" hallucination-lab score \
-  --config examples/antibody/vhh_alfa.toml \
+  --config examples/engine/vhh_alfa.toml \
   --var-seq vhh_local_demo=HVLE \
   --set 'model.weights_path="/path/to/af3.bin"' \
   --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
@@ -178,7 +178,7 @@ PYTHONPATH="$PWD" hallucination-lab score \
 # Run multiple seeds in one resident GPU process
 CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda,cpu XLA_PYTHON_CLIENT_PREALLOCATE=false \
 PYTHONPATH="$PWD" hallucination-lab batch \
-  --config examples/antibody/vhh_alfa.toml \
+  --config examples/engine/vhh_alfa.toml \
   --seeds 101,102,103 \
   --output ./runs/vhh_batch \
   --set 'model.weights_path="/path/to/af3.bin"' \

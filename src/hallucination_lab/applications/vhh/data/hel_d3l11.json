@@ -1,0 +1,56 @@
+{
+  "preset_id": "hel_d3l11",
+  "source": {
+    "complex_pdb": "6JB8",
+    "target_chain": "B",
+    "target_uniprot": "P00698",
+    "target_name": "Hen egg-white lysozyme (HEL)",
+    "vhh_chain": "A",
+    "vhh_name": "D3-L11 VHH variable domain (residues 1-127, excluding C-terminal His-tag)",
+    "cdr_scheme": "IMGT"
+  },
+  "target": {
+    "chain_id": "A",
+    "business_entity_id": "hel_6jb8_b",
+    "sequence": "KVFGRCELAAAMKRHGLDNYRGYSLGNWVCAAKFESNFNTQATNRNTDGSTDYGILQINSRWWCNDGRTPGSRNLCNIPCSALLSSDITASVNCAKKIVSDGNGMNAWVAWRNRCKGTDVQAWIRGCRL",
+    "unpaired_msa_file": "hel_fixed64.a3m",
+    "hotspot_residues_1based": [
+      52,
+      61,
+      101,
+      103
+    ]
+  },
+  "vhh": {
+    "chain_id": "B",
+    "business_entity_id": "d3l11_vhh_6jb8_a",
+    "sequence": "DVQLVESGGGSVQAGGSLRLSCAASGSTDSIEYMTWFRQAPGKAREGVAALYTHTGNTYYTDSVKGRFTISQDKAKNMAYLRMDSVKSEDTAIYTCGATRKYVPVRFALDQSSYDYWGQGTQVTVSS",
+    "cdr_spans_1based": {
+      "CDR1": [
+        26,
+        33
+      ],
+      "CDR2": [
+        51,
+        58
+      ],
+      "CDR3": [
+        97,
+        116
+      ]
+    },
+    "default_editable_cdrs": [
+      "CDR1",
+      "CDR2",
+      "CDR3"
+    ]
+  },
+  "states": {
+    "state_id": "vhh_hel",
+    "token_buckets": [
+      256
+    ],
+    "feature_seed": 101,
+    "num_msa": 64
+  }
+}
