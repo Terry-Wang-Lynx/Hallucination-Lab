@@ -103,7 +103,7 @@ Instead, declare alias names (`loss_ref`, `eval_loss_ref`, `optimizer_ref`) in `
 version = 1
 
 [defaults]
-config_path = "../antibody/vhh_alfa.toml"  # optional base single-task config
+config_path = "vhh_alfa.toml"              # optional base single-task config (examples/engine/vhh_alfa.toml)
 loss_ref = "probe"                         # optional extension alias
 overrides = { "model.execution_mode" = "auto" }
 

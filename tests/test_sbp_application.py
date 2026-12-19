@@ -1952,3 +1952,399 @@ def test_illegal_seeds_and_root_seed_rejected(tmp_path: Path) -> None:
         )
         assert rc != 0
         assert json.loads(err)["error"]["code"] == ErrorCode.CONFIG.value
+
+
+
+def test_sbp_init_overrides_inference_conflicts_none_and_batch(tmp_path: Path) -> None:
+    """Verify SBP init override inference, conflict checks, None handling, sequence+manual, full_length_rng, and batch."""
+    fake_w = tmp_path / "af3.bin"
+    fake_w.write_bytes(b"placeholder")
+    data, _ = load_preset_data()
+    seq = data["scaffold"]["sequence"]
+    mut = data["scaffold"]["mutable_residues_1based"]
+    var_id = "sbp_site"
+    n_mut = len(mut)
+    wt_mut_seq = "".join(seq[r - 1] for r in mut)
+
+    zero_vars = {var_id: [[0.0] * 20 for _ in range(n_mut)]}
+    iv_file = tmp_path / "sbp_init.json"
+    iv_file.write_text(json.dumps(zero_vars), encoding="utf-8")
+    custom_seq = {var_id: "A" * n_mut}
+
+    # 1. Default wt_noisy preserves SBP full_length_rng sampler, same-seed bit-exact, different-seed distinct
+    cfg_s0_a = build_sbp_config(weights_path=fake_w, root_seed=0)
+    cfg_s0_b = build_sbp_config(weights_path=fake_w, overrides={"run.root_seed": 0})
+    cfg_s7 = build_sbp_config(weights_path=fake_w, overrides={"run.root_seed": 7})
+    cfg_short_rng = build_sbp_config(weights_path=fake_w, root_seed=0, full_length_rng=False)
+    ref_full = build_wt_noisy_init_vars(seq, mut, seed=0, full_length_rng=True)
+    assert cfg_s0_a["problem"]["init_mode"] == "explicit"
+    assert cfg_s0_a["problem"]["init_vars"][var_id] == ref_full
+    assert cfg_s0_a["problem"]["init_vars"] == cfg_s0_b["problem"]["init_vars"]
+    assert cfg_s0_a["problem"]["init_vars"] != cfg_s7["problem"]["init_vars"]
+    assert cfg_s0_a["problem"]["init_vars"] != cfg_short_rng["problem"]["init_vars"]
+
+    # 2. Manual 3 sources alone infer explicit / explicit / sequence (from default wt_noisy, sequence, and random)
+    for base_mode in ("wt_noisy", "sequence", "random"):
+        cfg_iv = build_sbp_config(weights_path=fake_w, init_mode=base_mode, overrides={"problem.init_vars": zero_vars})
+        eff_iv = resolve_config(config=cfg_iv, operation="run").effective["problem"]
+        assert eff_iv["init_mode"] == "explicit", base_mode
+        assert eff_iv["init_vars"][var_id][0][0] == 0.0, base_mode
+        assert eff_iv["init_sequences"] is None, base_mode
+
+        cfg_ivp = build_sbp_config(weights_path=fake_w, init_mode=base_mode, overrides={"problem.init_vars_path": str(iv_file)})
+        eff_ivp = resolve_config(config=cfg_ivp, operation="run").effective["problem"]
+        assert eff_ivp["init_mode"] == "explicit", base_mode
+        assert eff_ivp["init_vars"] is None, base_mode
+        assert eff_ivp["init_vars_path"] == str(iv_file), base_mode
+        assert eff_ivp["init_sequences"] is None, base_mode
+
+        cfg_iseq = build_sbp_config(weights_path=fake_w, init_mode=base_mode, overrides={"problem.init_sequences": custom_seq})
+        eff_iseq = resolve_config(config=cfg_iseq, operation="run").effective["problem"]
+        assert eff_iseq["init_mode"] == "sequence", base_mode
+        assert eff_iseq["init_sequences"] == custom_seq, base_mode
+        assert eff_iseq["init_vars"] is None, base_mode
+
+    # 3. Explicit problem.init_mode overrides follow core semantics
+    eff_rand = resolve_config(
+        config=build_sbp_config(weights_path=fake_w, init_mode="sequence", overrides={"problem.init_mode": "random"}),
+        operation="run",
+    ).effective["problem"]
+    assert eff_rand["init_mode"] == "random"
+    assert eff_rand["init_vars"] is None and eff_rand["init_sequences"] is None
+
+    eff_seq_auto = resolve_config(
+        config=build_sbp_config(weights_path=fake_w, overrides={"problem.init_mode": "sequence"}),
+        operation="run",
+    ).effective["problem"]
+    assert eff_seq_auto["init_mode"] == "sequence"
+    assert eff_seq_auto["init_sequences"] == {var_id: wt_mut_seq}
+    assert eff_seq_auto["init_vars"] is None
+
+    eff_seq_to_exp = resolve_config(
+        config=build_sbp_config(
+            weights_path=fake_w,
+            init_mode="sequence",
+            overrides={"problem": {"init_mode": "explicit", "init_vars": zero_vars}},
+        ),
+        operation="run",
+    ).effective["problem"]
+    assert eff_seq_to_exp["init_mode"] == "explicit"
+    assert eff_seq_to_exp["init_sequences"] is None
+    assert eff_seq_to_exp["init_vars"][var_id][0][0] == 0.0
+
+    # Explicit invalid core init_mode="wt_noisy" in overrides still rejected by core
+    cfg_bad_mode = build_sbp_config(weights_path=fake_w, overrides={"problem.init_mode": "wt_noisy"})
+    with pytest.raises(HallucinationLabError) as exc_wt:
+        resolve_config(config=cfg_bad_mode, operation="run")
+    assert exc_wt.value.diagnostic.code == ErrorCode.CONFIG
+    assert exc_wt.value.diagnostic.field == "problem.init_mode"
+
+    # 4. Conflicting manual sources / modes rejected with ErrorCode.CONFIG
+    with pytest.raises(HallucinationLabError) as exc_both:
+        build_sbp_config(
+            weights_path=fake_w,
+            overrides={"problem": {"init_vars": zero_vars, "init_vars_path": str(iv_file)}},
+        )
+    assert exc_both.value.diagnostic.code == ErrorCode.CONFIG
+    assert exc_both.value.diagnostic.field == "problem.init_vars"
+
+    for bad_prob in (
+        {"init_vars": zero_vars, "init_sequences": custom_seq},
+        {"init_vars_path": str(iv_file), "init_sequences": custom_seq},
+        {"init_mode": "sequence", "init_vars": zero_vars},
+        {"init_mode": "sequence", "init_vars_path": str(iv_file)},
+        {"init_mode": "explicit", "init_sequences": custom_seq},
+        {"init_mode": "random", "init_vars": zero_vars},
+        {"init_mode": "random", "init_vars_path": str(iv_file)},
+        {"init_mode": "random", "init_sequences": custom_seq},
+    ):
+        with pytest.raises(HallucinationLabError) as exc_conf:
+            build_sbp_config(weights_path=fake_w, overrides={"problem": bad_prob})
+        assert exc_conf.value.diagnostic.code == ErrorCode.CONFIG, bad_prob
+        assert exc_conf.value.diagnostic.field == "problem.init_mode", bad_prob
+
+    # 5. None values are not misjudged as active manual overrides
+    for none_key in ("init_vars_path", "init_sequences"):
+        cfg_none = build_sbp_config(weights_path=fake_w, overrides={f"problem.{none_key}": None})
+        eff_none = resolve_config(config=cfg_none, operation="run").effective["problem"]
+        assert eff_none["init_mode"] == "explicit", none_key
+        assert eff_none["init_vars"] is not None, none_key
+
+    eff_none_ivp = resolve_config(
+        config=build_sbp_config(weights_path=fake_w, overrides={"problem": {"init_vars": None, "init_vars_path": str(iv_file)}}),
+        operation="run",
+    ).effective["problem"]
+    assert eff_none_ivp["init_mode"] == "explicit"
+    assert eff_none_ivp["init_vars"] is None
+    assert eff_none_ivp["init_vars_path"] == str(iv_file)
+
+    eff_none_iseq = resolve_config(
+        config=build_sbp_config(weights_path=fake_w, overrides={"problem": {"init_vars": None, "init_sequences": custom_seq}}),
+        operation="run",
+    ).effective["problem"]
+    assert eff_none_iseq["init_mode"] == "sequence"
+    assert eff_none_iseq["init_sequences"] == custom_seq
+
+    eff_seq_none_iv = resolve_config(
+        config=build_sbp_config(weights_path=fake_w, init_mode="sequence", overrides={"problem.init_vars": None}),
+        operation="run",
+    ).effective["problem"]
+    assert eff_seq_none_iv["init_mode"] == "sequence"
+    assert eff_seq_none_iv["init_sequences"] == {var_id: wt_mut_seq}
+
+    cfg_clear_iv = build_sbp_config(weights_path=fake_w, overrides={"problem.init_vars": None})
+    assert cfg_clear_iv["problem"]["init_mode"] == "explicit"
+    with pytest.raises(HallucinationLabError) as exc_clear:
+        resolve_config(config=cfg_clear_iv, operation="run")
+    assert exc_clear.value.diagnostic.code == ErrorCode.CONFIG
+    assert "requires" in exc_clear.value.diagnostic.message
+
+    # 6. CLI show-config & batch configs with manual sources
+    rc, out, err = _run_sbp_cli(
+        ["show-config", "--weights", str(fake_w), "--set", f"problem.init_vars_path={json.dumps(str(iv_file))}"]
+    )
+    assert rc == 0, err
+    cli_cfg = json.loads(out)
+    assert cli_cfg["problem"]["init_mode"] == "explicit"
+    assert cli_cfg["problem"]["init_vars_path"] == str(iv_file)
+    assert "init_vars" not in cli_cfg["problem"]
+
+    for ov_dict, exp_mode in (
+        ({"problem.init_vars": zero_vars}, "explicit"),
+        ({"problem.init_vars_path": str(iv_file)}, "explicit"),
+        ({"problem.init_sequences": custom_seq}, "sequence"),
+    ):
+        batch_doc = build_sbp_batch_config([0, 1], weights_path=fake_w, overrides=ov_dict)
+        assert len(batch_doc["tasks"]) == 2
+        for task in batch_doc["tasks"]:
+            eff_t = resolve_config(config=task["config"], operation="run").effective["problem"]
+            assert eff_t["init_mode"] == exp_mode, ov_dict
+
+
+
+def test_sbp_out_of_range_mutable_residues_gives_config_error_not_index_error(tmp_path: Path) -> None:
+    """Out-of-range/empty mutable_residues_1based must raise CONFIG (never raw IndexError) across init modes and CLI."""
+    fake_w = tmp_path / "af3.bin"
+    fake_w.write_bytes(b"placeholder")
+    data, _ = load_preset_data()
+    seq = data["scaffold"]["sequence"]
+    oob = len(seq) + 1
+    iv_file = tmp_path / "sbp_init_1.json"
+    iv_file.write_text(json.dumps({"sbp_site": [[0.0] * 20]}), encoding="utf-8")
+
+    # 1. Default wt_noisy, sequence, and override init_mode='sequence' raise CONFIG on mutable_residues_1based
+    for bad_mut in ([oob], [0], [-1], []):
+        for kwargs in (
+            {},
+            {"init_mode": "sequence"},
+            {"overrides": {"problem.init_mode": "sequence"}},
+        ):
+            with pytest.raises(HallucinationLabError) as exc:
+                build_sbp_config(weights_path=fake_w, mutable_residues_1based=bad_mut, **kwargs)
+            assert exc.value.diagnostic.code == ErrorCode.CONFIG, (bad_mut, kwargs)
+            assert exc.value.diagnostic.field == "mutable_residues_1based", (bad_mut, kwargs)
+
+    # 2. Non-wt_noisy/non-sequence paths also raise CONFIG (matching v3, never raw IndexError)
+    for kwargs in (
+        {"init_mode": "random"},
+        {"overrides": {"problem.init_mode": "random"}},
+        {"overrides": {"problem.init_vars_path": str(iv_file)}},
+        {"overrides": {"problem.init_vars": {"sbp_site": [[0.0] * 20]}}},
+        {"overrides": {"problem.init_sequences": {"sbp_site": "A"}}},
+    ):
+        with pytest.raises(HallucinationLabError) as exc_other:
+            build_sbp_config(weights_path=fake_w, mutable_residues_1based=[oob], **kwargs)
+        assert exc_other.value.diagnostic.code == ErrorCode.CONFIG, kwargs
+
+    # 3. Custom-loss + hinge_enabled=False avoids IndexError; negative 0-based index caught by resolve_config (CONFIG)
+    cfg_custom_zero = build_sbp_config(
+        weights_path=fake_w,
+        mutable_residues_1based=[0],
+        hinge_enabled=False,
+        init_mode="random",
+        loss={"id": "custom.loss", "version": "1.0.0", "direction": "minimize", "params": {}},
+    )
+    with pytest.raises(HallucinationLabError) as exc_core:
+        resolve_config(config=cfg_custom_zero, operation="run")
+    assert exc_core.value.diagnostic.code == ErrorCode.CONFIG
+
+    cfg_custom_oob = build_sbp_config(
+        weights_path=fake_w,
+        mutable_residues_1based=[oob],
+        hinge_enabled=False,
+        init_mode="random",
+        loss={"id": "custom.loss", "version": "1.0.0", "direction": "minimize", "params": {}},
+    )
+    assert cfg_custom_oob["problem"]["states"][0]["design_bindings"][0]["residue_indices"] == [len(seq)]
+
+    # 4. Batch builder also reports CONFIG on mutable_residues_1based
+    with pytest.raises(HallucinationLabError) as exc_batch:
+        build_sbp_batch_config([0, 1], weights_path=fake_w, mutable_residues_1based=[oob])
+    assert exc_batch.value.diagnostic.code == ErrorCode.CONFIG
+    assert exc_batch.value.diagnostic.field == "mutable_residues_1based"
+
+    # 5. CLI check with invalid TOML binding index returns exit 2 CONFIG JSON (pure-Python, no JAX/AF3 required)
+    bad_toml = tmp_path / "bad_sbp_neg.toml"
+    src_toml = (Path(__file__).resolve().parents[1] / "examples/sbp/rbsb_cortisol.toml").read_text(encoding="utf-8")
+    assert "residue_indices = [5," in src_toml
+    bad_toml.write_text(src_toml.replace("residue_indices = [5,", "residue_indices = [-1,", 1), encoding="utf-8")
+    rc_toml, _, err_toml = _run_sbp_cli(["check", "--config", str(bad_toml), "--weights", str(fake_w)])
+    assert rc_toml == 2, err_toml
+    assert json.loads(err_toml)["error"]["code"] == ErrorCode.CONFIG.value
+
+    # 6. CLI show-config with --set problem.init_mode="sequence" still derives WT mutable sequence cleanly
+    rc_seq, out_seq, err_seq = _run_sbp_cli(
+        ["show-config", "--weights", str(fake_w), "--set", 'problem.init_mode="sequence"']
+    )
+    assert rc_seq == 0, err_seq
+    seq_doc = json.loads(out_seq)
+    assert seq_doc["problem"]["init_mode"] == "sequence"
+    wt_mut_seq = "".join(seq[r - 1] for r in data["scaffold"]["mutable_residues_1based"])
+    assert seq_doc["problem"]["init_sequences"] == {"sbp_site": wt_mut_seq}
+
+
+def test_sbp_cli_check_out_of_range_loss_mutable_residues_with_af3(tmp_path: Path) -> None:
+    """CLI check with out-of-range loss.params.mutable_residues_1based returns exit 2 CONFIG when JAX/AF3 is installed."""
+    pytest.importorskip("jax")
+    pytest.importorskip("alphafold3")
+
+    fake_w = tmp_path / "af3.bin"
+    fake_w.write_bytes(b"placeholder")
+    data, _ = load_preset_data()
+    oob = len(data["scaffold"]["sequence"]) + 1
+    rc_ov, _, err_ov = _run_sbp_cli(
+        ["check", "--weights", str(fake_w), "--set", f"loss.params.mutable_residues_1based=[{oob}]"]
+    )
+    assert rc_ov == 2, err_ov
+    assert json.loads(err_ov)["error"]["code"] == ErrorCode.CONFIG.value
+
+
+def test_sbp_hinge_residues_bounds_and_semantics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Out-of-range/zero/negative hinge_residues_1based must raise CONFIG on hinge_residues_1based before indexing, while preserving valid, disabled, empty, and custom-loss semantics."""
+    from hallucination_lab.applications.sbp import loss as sbp_loss  # noqa: PLC0415
+
+    fake_w = tmp_path / "af3.bin"
+    fake_w.write_bytes(b"placeholder")
+    data, _ = load_preset_data()
+    seq = data["scaffold"]["sequence"]
+    n = len(seq)
+    oob = n + 1
+
+    # 1. Upper OOB, zero, negative, and mixed illegal hinge residues raise CONFIG on hinge_residues_1based
+    #    before normalize_sbp_loss_params is invoked (no IndexError and no Python negative-index wraparound).
+    norm_calls: list[dict[str, object]] = []
+    orig_norm = sbp_loss.normalize_sbp_loss_params
+
+    def _spy_norm(*args: object, **kwargs: object) -> object:
+        norm_calls.append(dict(kwargs))
+        return orig_norm(*args, **kwargs)
+
+    monkeypatch.setattr(sbp_loss, "normalize_sbp_loss_params", _spy_norm)
+    for bad_hinge in ([oob], [0], [-1], [-oob], [102, 0], [102, oob]):
+        for kwargs in (
+            {},
+            {"init_mode": "random"},
+            {"init_mode": "sequence"},
+        ):
+            norm_calls.clear()
+            with pytest.raises(HallucinationLabError) as exc:
+                build_sbp_config(weights_path=fake_w, hinge_residues_1based=bad_hinge, **kwargs)
+            assert exc.value.diagnostic.code == ErrorCode.CONFIG, (bad_hinge, kwargs)
+            assert exc.value.diagnostic.field == "hinge_residues_1based", (bad_hinge, kwargs)
+            assert not norm_calls, f"normalize_sbp_loss_params called before bounds check for {bad_hinge}"
+
+    # Random init with matching OOB mutable + hinge also raises CONFIG on hinge_residues_1based (never IndexError)
+    norm_calls.clear()
+    with pytest.raises(HallucinationLabError) as exc_rand_mut:
+        build_sbp_config(
+            weights_path=fake_w,
+            mutable_residues_1based=[oob],
+            hinge_residues_1based=[oob],
+            init_mode="random",
+        )
+    assert exc_rand_mut.value.diagnostic.code == ErrorCode.CONFIG
+    assert exc_rand_mut.value.diagnostic.field == "hinge_residues_1based"
+    assert not norm_calls
+
+    # Custom scaffold OOB / zero / negative hinge raises CONFIG on hinge_residues_1based
+    custom_seq = "ACDEFGHIKL"
+    custom_lig = {"kind": "smiles", "chain_id": "L", "smiles": "CCO"}
+    for bad_hinge in ([len(custom_seq) + 1], [0], [-1]):
+        norm_calls.clear()
+        with pytest.raises(HallucinationLabError) as exc_cust:
+            build_sbp_config(
+                weights_path=fake_w,
+                preset=None,
+                sequence=custom_seq,
+                mutable_residues_1based=[1, 5, 10],
+                hinge_residues_1based=bad_hinge,
+                ligand=custom_lig,
+                apo_enabled=False,
+                holo_enabled=False,
+            )
+        assert exc_cust.value.diagnostic.code == ErrorCode.CONFIG, bad_hinge
+        assert exc_cust.value.diagnostic.field == "hinge_residues_1based", bad_hinge
+        assert not norm_calls
+
+    # Batch builder propagates CONFIG on hinge_residues_1based
+    with pytest.raises(HallucinationLabError) as exc_batch:
+        build_sbp_batch_config([0, 1], weights_path=fake_w, hinge_residues_1based=[oob])
+    assert exc_batch.value.diagnostic.code == ErrorCode.CONFIG
+    assert exc_batch.value.diagnostic.field == "hinge_residues_1based"
+
+    monkeypatch.undo()
+
+    # 2. Valid custom hinge sites (preset subset and custom scaffold exact 1..N boundaries)
+    cfg_valid_subset = build_sbp_config(weights_path=fake_w, hinge_residues_1based=[102, 237])
+    lp = cfg_valid_subset["loss"]["params"]
+    assert lp["hinge_enabled"] is True
+    assert lp["hinge_residues_1based"] == [102, 237]
+    assert lp["hinge_wt_aas"] == seq[101] + seq[236]
+    resolve_config(config=cfg_valid_subset, operation="run")
+
+    cfg_valid_bounds = build_sbp_config(
+        weights_path=fake_w,
+        preset=None,
+        sequence=custom_seq,
+        mutable_residues_1based=[1, 5, 10],
+        hinge_residues_1based=[1, 10],
+        ligand=custom_lig,
+        apo_enabled=False,
+        holo_enabled=False,
+    )
+    lp_b = cfg_valid_bounds["loss"]["params"]
+    assert lp_b["hinge_enabled"] is True
+    assert lp_b["hinge_residues_1based"] == [1, 10]
+    assert lp_b["hinge_wt_aas"] == "AL"
+    resolve_config(config=cfg_valid_bounds, operation="run")
+
+    # 3. Empty hinge list and hinge_enabled=False preserve existing semantics
+    cfg_empty_auto = build_sbp_config(weights_path=fake_w, hinge_residues_1based=[])
+    assert cfg_empty_auto["loss"]["params"]["hinge_enabled"] is False
+    assert cfg_empty_auto["loss"]["params"]["hinge_residues_1based"] == []
+    assert "hinge_wt_aas" not in cfg_empty_auto["loss"]["params"]
+
+    cfg_empty_explicit = build_sbp_config(weights_path=fake_w, hinge_residues_1based=[], hinge_enabled=True)
+    assert cfg_empty_explicit["loss"]["params"]["hinge_enabled"] is True
+    assert cfg_empty_explicit["loss"]["params"]["hinge_residues_1based"] == []
+    assert "hinge_wt_aas" not in cfg_empty_explicit["loss"]["params"]
+
+    for dis_hinge in ([102, 103], [oob]):
+        cfg_dis = build_sbp_config(weights_path=fake_w, hinge_residues_1based=dis_hinge, hinge_enabled=False)
+        assert cfg_dis["loss"]["params"]["hinge_enabled"] is False
+        assert "hinge_wt_aas" not in cfg_dis["loss"]["params"]
+
+    with pytest.raises(HallucinationLabError) as exc_dis_zero:
+        build_sbp_config(weights_path=fake_w, hinge_residues_1based=[0], hinge_enabled=False)
+    assert exc_dis_zero.value.diagnostic.code == ErrorCode.CONFIG
+
+    # 4. Custom loss ignores built-in hinge sites even when OOB/zero/negative
+    custom_loss = {"id": "custom.loss", "version": "1.0.0", "direction": "minimize", "params": {}}
+    for ignored_hinge in ([oob], [0], [-1], []):
+        cfg_cl = build_sbp_config(
+            weights_path=fake_w,
+            hinge_residues_1based=ignored_hinge,
+            hinge_enabled=True,
+            loss=custom_loss,
+        )
+        assert cfg_cl["loss"] == custom_loss

@@ -9,12 +9,14 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__all__ = ["sbp"]
+__all__ = ["binder", "pocket", "sbp", "vhh"]
+
+_APPS = frozenset(__all__)
 
 
 def __getattr__(name: str) -> Any:
-    if name == "sbp":
-        mod = importlib.import_module("hallucination_lab.applications.sbp")
-        globals()["sbp"] = mod
+    if name in _APPS:
+        mod = importlib.import_module(f"hallucination_lab.applications.{name}")
+        globals()[name] = mod
         return mod
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

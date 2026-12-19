@@ -6,7 +6,7 @@
 
 <p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab optimizes protein sequences using AlphaFold 3 distograms."></p>
 
-<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="Reference structures illustrate binder design, antibodies, pocket redesign, and multi-chain and multi-state design."><br><sub>Available (solid) · Planned (dashed)</sub></p>
+<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="Reference structures illustrate binder design, antibodies, Pocket Design, and multi-chain and multi-state design."><br><sub>Available (solid) · Planned (dashed)</sub></p>
 
 ## Installation
 
@@ -16,7 +16,7 @@ See the [installation guide](docs/getting-started.md#prerequisites) for prerequi
 
 ## Usage
 
-General tasks use the `hallucination-lab` CLI and the `hallucination_lab` Python API with the same configuration options ([API and CLI guide](docs/api-and-cli.md)). SBP Design uses the `hallucination-lab-sbp` CLI and `hallucination_lab.applications.sbp` Python API ([SBP Design guide](examples/sbp/README.md)).
+General tasks use the `hallucination-lab` CLI and the `hallucination_lab` Python API with the same configuration options ([API and CLI guide](docs/api-and-cli.md)). Built-in design tasks provide dedicated CLIs and Python modules under `hallucination_lab.applications`: [SBP Design](examples/sbp/README.md), [VHH CDR Redesign](examples/vhh/README.md), [Protein Binder Design](examples/binder/README.md), and [Pocket Design](examples/pocket/README.md).
 
 Check the installed version and list the available commands.
 
@@ -24,6 +24,9 @@ Check the installed version and list the available commands.
 hallucination-lab --version
 hallucination-lab --help
 hallucination-lab-sbp --help
+hallucination-lab-vhh --help
+hallucination-lab-binder --help
+hallucination-lab-pocket --help
 ```
 
 Follow the [getting started guide](docs/getting-started.md#run-your-first-job) for a full run, or start with either CPU example below. Both run without a GPU or model weights. The [minimal CPU example](docs/getting-started.md#minimal-cpu-example) does not need AlphaFold 3. The [offline Python example](examples/engine/README.md#in-memory-python-api) uses a mock backend and still requires AlphaFold 3.
@@ -33,9 +36,11 @@ Follow the [getting started guide](docs/getting-started.md#run-your-first-job) f
 | Design task | Description |
 | --- | --- |
 | [SBP Design](examples/sbp/README.md) | Design dual-state allosteric proteins that respond to small-molecule binding |
-| [Binder](examples/binder/README.md) | Example of editing a binder chain with the target held fixed |
-| [Antibody](examples/antibody/README.md) | Example of editing selected residues in a nanobody (VHH) |
-| [Pocket redesign](examples/pocket_redesign/README.md) | Example of editing pocket residues with the ligand held fixed |
+| [VHH CDR Redesign](examples/vhh/README.md) | Redesign selected CDRs on an existing nanobody (VHH) while keeping the framework fixed |
+| [Protein Binder Design](examples/binder/README.md) | Design de novo binders or redesign existing binders against single- or multi-chain targets |
+| [Pocket Design](examples/pocket/README.md) | Redesign an existing pocket or design a new small-molecule pocket on an existing scaffold |
+
+For custom extensions, batch runs, and the in-memory Python API, see [Engine examples](examples/engine/README.md).
 
 ## Outputs
 

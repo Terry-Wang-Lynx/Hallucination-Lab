@@ -11,7 +11,7 @@ not include ``examples/``.
 
 CLI example:
     PYTHONPATH="$PWD" hallucination-lab check --operation run \
-        --config examples/antibody/vhh_alfa.toml \
+        --config examples/engine/vhh_alfa.toml \
         --set 'model.weights_path="/path/to/af3.bin"' \
         --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
 """
