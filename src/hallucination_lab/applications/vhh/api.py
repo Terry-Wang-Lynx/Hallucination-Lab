@@ -1,4 +1,4 @@
-"""Python API for VHH CDR Redesign built on the public Hallucination Lab engine."""
+"""Python API for VHH Design built on the public Hallucination Lab engine."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def build_vhh_batch_config(
 VHH_APP_SPEC = AppSpec(
     app_name="vhh",
     prog="hallucination-lab-vhh",
-    description="VHH CDR Redesign application (built-in HEL + D3-L11 default, open engine v1 interface).",
+    description="VHH Design: redesign selected CDRs while keeping the framework fixed.",
     loss_id=VHH_LOSS_ID,
     loss_locator=VHH_LOSS_LOCATOR,
     default_loss_ref=VHH_DEFAULT_LOSS_REF,

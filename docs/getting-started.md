@@ -84,7 +84,7 @@ This prints `hallucination-lab <version>` on stderr and `1 engine` on stdout (sc
 
 ## Run your first job
 
-The bundled probe configs use the general `hallucination-lab` CLI and a minimal single-bin loss (`examples.engine.probe_loss:build_distogram_bin_probe`) to verify the workflow. For built-in design tasks (SBP Design, VHH CDR Redesign, Protein Binder Design, and Pocket Design), use their dedicated CLIs in the [Examples index](../examples/README.md). Replace `/path/to/af3.bin` with your weights path.
+The bundled probe configs use the general `hallucination-lab` CLI and a minimal single-bin loss (`examples.engine.probe_loss:build_distogram_bin_probe`) to verify the workflow. For built-in design tasks (SBP Design, VHH Design, Protein Binder Design, Pocket Design, and Multi-chain Design), use their dedicated CLIs in the [Examples index](../examples/README.md). Replace `/path/to/af3.bin` with your weights path.
 
 <details>
 <summary>Installed from a wheel outside a source checkout</summary>

@@ -1,0 +1,32 @@
+{
+  "preset_id": "a2b2_denovo",
+  "description": "De novo A2B2 heterotetramer: two 64-aa sequence groups (group_a on chains A and C; group_b on chains B and D) with explicit inter-group interactions (A,B), (A,D), (C,B), (C,D).",
+  "chain_groups": [
+    {
+      "group_id": "group_a",
+      "var_id": "group_a",
+      "business_entity_id": "group_a",
+      "chain_ids": ["A", "C"],
+      "length": 64
+    },
+    {
+      "group_id": "group_b",
+      "var_id": "group_b",
+      "business_entity_id": "group_b",
+      "chain_ids": ["B", "D"],
+      "length": 64
+    }
+  ],
+  "interactions": [
+    ["A", "B"],
+    ["A", "D"],
+    ["C", "B"],
+    ["C", "D"]
+  ],
+  "states": {
+    "state_id": "multichain_a2b2",
+    "token_buckets": [256],
+    "feature_seed": 101,
+    "num_msa": 2
+  }
+}

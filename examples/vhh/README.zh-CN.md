@@ -1,8 +1,8 @@
-# VHH CDR Redesign
+# VHH Design
 
 [示例](../README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [English](README.md)
 
-VHH CDR Redesign 在已有纳米抗体（VHH）上重设计选定的 CDR 位点，框架区、未选中的 CDR 以及单链或多链靶蛋白保持不变。内置示例以鸡蛋清溶菌酶（HEL）为靶点、D3-L11 为 VHH 骨架，无需手写配置文件即可运行。
+VHH Design 在已有纳米抗体（VHH）上重设计选定的 CDR 位点，框架区、未选中的 CDR 以及单链或多链靶蛋白保持不变。内置示例以鸡蛋清溶菌酶（HEL）为靶点、D3-L11 为 VHH 骨架，无需手写配置文件即可运行。
 
 **推荐工具**　[BindCraft2](https://www.pacesalab.com/bindcraft) 支持 VHH 设计；[Germinal](https://github.com/SantiagoMille/germinal) 适合针对指定表位的抗体设计。
 

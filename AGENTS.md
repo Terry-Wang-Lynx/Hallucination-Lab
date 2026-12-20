@@ -9,7 +9,7 @@ Start with the guide for your task. Consult the parameter reference and source f
 | Installation | [docs/getting-started.md](docs/getting-started.md) |
 | CUDA setup | [cuda/README.md](cuda/README.md) |
 | Examples and design tasks | [examples/README.md](examples/README.md) |
-| Built-in task apps (`hallucination-lab-{sbp,vhh,binder,pocket}`) | [SBP](examples/sbp/README.md) · [VHH](examples/vhh/README.md) · [Binder](examples/binder/README.md) · [Pocket](examples/pocket/README.md) |
+| Built-in task apps (`hallucination-lab-{sbp,vhh,binder,pocket,multichain}`) | [SBP](examples/sbp/README.md) · [VHH](examples/vhh/README.md) · [Binder](examples/binder/README.md) · [Pocket](examples/pocket/README.md) · [Multi-chain](examples/multichain/README.md) |
 | Engine examples | [examples/engine/README.md](examples/engine/README.md) |
 | CLI and API | [docs/api-and-cli.md](docs/api-and-cli.md) |
 | Batch runtime | [docs/batch-runtime.md](docs/batch-runtime.md) |

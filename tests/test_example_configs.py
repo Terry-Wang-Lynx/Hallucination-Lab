@@ -22,6 +22,8 @@ SINGLE_TASK_EXAMPLES = (
     ("vhh/hel_d3l11.toml", "hallucination_lab.applications.vhh.hdc_loss", "hallucination_lab.adam"),
     ("binder/hel_binder.toml", "hallucination_lab.applications.binder.design_loss", "hallucination_lab.adam"),
     ("pocket/ntf2_cortisol.toml", "hallucination_lab.applications.pocket.design_loss", "hallucination_lab.adam"),
+    ("multichain/a2b2_denovo.toml", "hallucination_lab.applications.multichain.design_loss", "hallucination_lab.adam"),
+    ("multichain/c3_homotrimer_symmetry.toml", "hallucination_lab.applications.multichain.design_loss", "hallucination_lab.adam"),
 )
 
 
