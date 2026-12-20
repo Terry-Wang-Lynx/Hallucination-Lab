@@ -1,0 +1,3 @@
+task = "pocket"
+name = "demo-pocket"
+input = "example"

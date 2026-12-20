@@ -646,25 +646,21 @@ def _deep_merge_with_sources(
             or (not in_ov and isinstance(base_v, Mapping))
             or (not in_ov and not in_base and isinstance(def_v, Mapping))
         ):
-            if (in_ov and ov_v is None) or (not in_ov and in_base and base_v is None):
-                merged[k] = None
-                sources[path] = "override" if in_ov else "config"
-            else:
-                child = _deep_merge_with_sources(
-                    def_v if isinstance(def_v, Mapping) else {},
-                    base_v if isinstance(base_v, Mapping) else {},
-                    ov_v if isinstance(ov_v, Mapping) else {},
-                    prefix=path,
-                    sources=sources,
-                )
-                merged[k] = child
-                if not child:
-                    if in_ov:
-                        sources[path] = "override"
-                    elif in_base:
-                        sources[path] = "config"
-                    elif in_def:
-                        sources[path] = "default"
+            child = _deep_merge_with_sources(
+                def_v if isinstance(def_v, Mapping) else {},
+                base_v if isinstance(base_v, Mapping) else {},
+                ov_v if isinstance(ov_v, Mapping) else {},
+                prefix=path,
+                sources=sources,
+            )
+            merged[k] = child
+            if not child:
+                if in_ov:
+                    sources[path] = "override"
+                elif in_base:
+                    sources[path] = "config"
+                elif in_def:
+                    sources[path] = "default"
         elif in_ov:
             merged[k] = thaw_json_value(ov_v)
             sources[path] = "override"
@@ -1737,7 +1733,10 @@ class RunConfig:
     model_weights_path: str | None = _schema_default("model.weights_path")
     model_name: str | None = _schema_default("model.model_name")
 
-    def __post_init__(self) -> None:
+    # A resolved file may supply precision settings without pinning the tier.
+    _precision_defaults: dataclasses.InitVar[PrecisionPolicy | None] = None
+
+    def __post_init__(self, _precision_defaults: PrecisionPolicy | None) -> None:
         raw_pp = self.precision_policy
         raw_impl = _validate_field_value("implementation", self.implementation)
         raw_cgp = _validate_field_value("cuda_grad_precision", self.cuda_grad_precision)
@@ -1757,7 +1756,11 @@ class RunConfig:
                     explicit_cuda_grad_precision=(raw_cgp is not None),
                     explicit_compute_backend=raw_cb,
                 )
-            object.__setattr__(self, "precision_policy", PrecisionPolicy(tier=resolved_tier))
+            policy = (
+                PrecisionPolicy(tier=resolved_tier) if _precision_defaults is None
+                else dataclasses.replace(_precision_defaults, tier=resolved_tier, policy_digest="")
+            )
+            object.__setattr__(self, "precision_policy", policy)
         for field_name in _RUN_CONFIG_FIELDS:
             coerced = _validate_field_value(field_name, getattr(self, field_name))
             object.__setattr__(self, field_name, coerced)
@@ -1911,6 +1914,8 @@ def resolve_run_config(
         for fn, is_explicit in base_explicit_flags.items():
             if not is_explicit and fn not in override_values:
                 effective_kwargs[fn] = None
+                if fn == "precision_policy":
+                    effective_kwargs["_precision_defaults"] = base.precision_policy
                 sources[fn] = "default"
         base_explicit_impl = base_explicit_flags["implementation"]
     else:

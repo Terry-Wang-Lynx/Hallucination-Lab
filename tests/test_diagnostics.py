@@ -86,7 +86,7 @@ def test_in_memory_adapter_none_contract(monkeypatch: pytest.MonkeyPatch) -> Non
 
     from hallucination_lab.api import check_problem, run_in_memory, score_candidate
     from hallucination_lab.contracts import DesignSpace, HallucinationLabError, LossMetadata, PreparedProblem
-    from hallucination_lab.core.alphabet import AA_ALPHABET_AF3, AF3_ALPHABET_DIGEST
+    from hallucination_lab.engine.alphabet import AA_ALPHABET_AF3, AF3_ALPHABET_DIGEST
 
     prepared = PreparedProblem(
         design_space=DesignSpace(vars={"v0": 2}, aa_alphabet=AA_ALPHABET_AF3, alphabet_digest=AF3_ALPHABET_DIGEST),
@@ -119,7 +119,7 @@ def test_in_memory_adapter_none_contract(monkeypatch: pytest.MonkeyPatch) -> Non
     if importlib.util.find_spec("jax") is None or importlib.util.find_spec("numpy") is None:
         for mod_name, attrs in (
             (
-                "hallucination_lab.core.engine",
+                "hallucination_lab.engine.loop",
                 {
                     "evaluate_hard_candidate": None,
                     "InMemoryHooks": object,
@@ -127,9 +127,9 @@ def test_in_memory_adapter_none_contract(monkeypatch: pytest.MonkeyPatch) -> Non
                     "validate_opt_loss_for_optimization": lambda *_a, **_k: None,
                 },
             ),
-            ("hallucination_lab.core.multistate", {"MultistateBinder": object}),
-            ("hallucination_lab.core.backward", {"BackwardEngine": object}),
-            ("hallucination_lab.core.representation", {"SequenceRepresentation": object}),
+            ("hallucination_lab.engine.multistate", {"MultistateBinder": object}),
+            ("hallucination_lab.engine.backward", {"BackwardEngine": object}),
+            ("hallucination_lab.engine.representation", {"SequenceRepresentation": object}),
         ):
             stub = ModuleType(mod_name)
             for attr_name, attr_val in attrs.items():

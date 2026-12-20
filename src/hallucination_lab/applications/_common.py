@@ -1,4 +1,4 @@
-"""Shared lightweight stdlib helpers and engine API/CLI facade for applications.
+"""Shared lightweight stdlib helpers and engine API facade for applications.
 
 Pure standard library at import time: NumPy is imported lazily only inside
 ``build_wt_noisy_init_vars``.
@@ -6,7 +6,6 @@ Pure standard library at import time: NumPy is imported lazily only inside
 
 from __future__ import annotations
 
-import argparse
 import copy
 import importlib
 from dataclasses import dataclass
@@ -15,10 +14,8 @@ import math
 from pathlib import Path
 import sys
 import tomllib
-from typing import Any, Callable, Final, Mapping, Sequence, TextIO
-import uuid
+from typing import Any, Callable, Final, Mapping, Sequence
 
-import hallucination_lab
 from hallucination_lab import api as engine_api
 from hallucination_lab.config import (
     nest_dotted_overrides,
@@ -28,17 +25,13 @@ from hallucination_lab.config import (
 from hallucination_lab.contracts import (
     AF3AdapterProtocol,
     Diagnostic,
-    ERROR_EXIT_CODES,
     ErrorCode,
     ExtensionBindings,
     ExtensionRef,
     HallucinationLabError,
     Receipt,
     Request,
-    RequestStatus,
     SCHEMA_VERSION,
-    VALID_OPERATIONS,
-    receipt_to_dict,
 )
 
 AF3_CANONICAL_AA: Final[tuple[str, ...]] = (
@@ -59,7 +52,6 @@ AF3_DISTOGRAM_EDGES_A: Final[tuple[float, ...]] = tuple(
 )
 AF3_DISTOGRAM_LAST_EDGE_A: Final[float] = AF3_DISTOGRAM_EDGES_A[-1]
 
-APP_COMMANDS: Final[tuple[str, ...]] = (*VALID_OPERATIONS, "show-config")
 UNSET: Final[object] = object()
 
 
@@ -411,7 +403,7 @@ def build_ligand_chain(
     default_chain_id: str,
     field: str,
     phase: str,
-) -> tuple[dict[str, Any], str | None, str | None]:
+) -> dict[str, Any]:
     if not isinstance(ligand, Mapping):
         raise cfg_err(phase, field, f"{field} must be a mapping.")
     lig = copy.deepcopy(dict(ligand))
@@ -421,8 +413,11 @@ def build_ligand_chain(
     chain_id = str(lig.pop("chain_id", default_chain_id)).strip()
     if not chain_id:
         raise cfg_err(phase, f"{field}.chain_id", f"{field}.chain_id must be non-empty.")
-    user_mmcif = lig.pop("user_ccd_mmcif", None)
-    user_path = lig.pop("user_ccd_path", None)
+    # The engine validates each user CCD on its ligand before merging definitions.
+    user_mmcif = lig.get("user_ccd_mmcif")
+    user_path = lig.get("user_ccd_path")
+    if isinstance(user_path, Path):
+        lig["user_ccd_path"] = str(user_path.expanduser())
     if kind == "user_ccd" and user_mmcif is not None and user_path is not None:
         raise cfg_err(phase, field, f"{field} cannot set both user_ccd_mmcif and user_ccd_path.")
     chain: dict[str, Any] = {
@@ -431,7 +426,7 @@ def build_ligand_chain(
         "ligand_kind": kind,
     }
     chain.update(lig)
-    return chain, (None if user_mmcif is None else str(user_mmcif)), (None if user_path is None else str(user_path))
+    return chain
 
 
 def apply_overrides_safely(
@@ -551,8 +546,6 @@ def derive_wt_var_seqs(cfg_doc: Mapping[str, Any], *, phase: str) -> dict[str, s
 @dataclass(frozen=True)
 class AppSpec:
     app_name: str
-    prog: str
-    description: str
     loss_id: str
     loss_locator: str
     default_loss_ref: str
@@ -1520,335 +1513,3 @@ def app_export(*, run_dir: str | Path, output_dir: str | Path, format: str = "js
             inputs={"run_dir": str(Path(run_dir).expanduser()), "output_dir": str(Path(output_dir).expanduser()), "format": format},
         )
     )
-
-
-# === Unified CLI Parser & Dispatcher ===
-
-
-class _CliUsageError(Exception):
-    def __init__(self, message: str, field: str = "cli") -> None:
-        super().__init__(message)
-        self.message = message
-        self.field = field
-
-
-class _SafeParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:  # type: ignore[override]
-        raise _CliUsageError(message)
-
-    def exit(self, status: int = 0, message: str | None = None) -> None:  # type: ignore[override]
-        if status == 0:
-            raise SystemExit(0)
-        raise _CliUsageError(message or "Invalid CLI arguments.")
-
-
-def _parse_kv_bindings(items: Sequence[str] | None, flag: str) -> dict[str, str] | None:
-    if not items:
-        return None
-    out: dict[str, str] = {}
-    for raw in items:
-        if "=" not in raw:
-            raise _CliUsageError(f"{flag} expects NAME=MODULE:ATTR, got {raw!r}.", field=flag)
-        k, v = raw.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if not k or not v:
-            raise _CliUsageError(f"{flag} expects non-empty NAME=MODULE:ATTR, got {raw!r}.", field=flag)
-        out[k] = v
-    return out
-
-
-def _parse_var_seqs(items: Sequence[str] | None) -> dict[str, str] | None:
-    if not items:
-        return None
-    out: dict[str, str] = {}
-    for raw in items:
-        if "=" not in raw:
-            raise _CliUsageError(f"--var-seq expects VAR_ID=SEQUENCE, got {raw!r}.", field="inputs.candidate")
-        k, v = raw.split("=", 1)
-        out[k.strip()] = v.strip()
-    return out
-
-
-def _add_compute_flags(p: argparse.ArgumentParser, *, include_optimizer: bool = True) -> None:
-    p.add_argument("--config", default=None, help="Standard Hallucination Lab v1 TOML config.")
-    p.add_argument("--weights", default=None, help="Path to official AF3 weights (overrides model.weights_path).")
-    p.add_argument("--set", dest="overrides", action="append", default=None, help="Override config key (KEY=TOML_VALUE), repeatable.")
-    p.add_argument("--precision", default=None, help="Precision tier override (native|balanced|fast).")
-    p.add_argument("--implementation", default=None, help="Backend implementation (native|balanced_jax|balanced_cuda|fast).")
-    p.add_argument("--execution-mode", default=None, help="Execution mode (auto|speed|memory).")
-    p.add_argument("--cuda-grad-precision", default=None, help="CUDA backward precision (bf16|tf32|fp32).")
-    p.add_argument("--loss-impl", default=None, help="Custom opt loss locator (pkg.mod:factory).")
-    p.add_argument("--eval-loss-impl", default=None, help="Custom eval loss locator (pkg.mod:factory).")
-    if include_optimizer:
-        p.add_argument("--optimizer-impl", default=None, help="Custom optimizer locator (pkg.mod:factory).")
-
-
-def _build_app_parser(spec: AppSpec) -> _SafeParser:
-    root = _SafeParser(prog=spec.prog, description=spec.description, add_help=True)
-    root.add_argument("-V", "--version", action="store_true", help="Print version and exit.")
-    sub = root.add_subparsers(dest="command")
-
-    p_show = sub.add_parser("show-config", help="Print compiled standard Hallucination Lab v1 JSON config.")
-    p_show.add_argument("--weights", default=None)
-    p_show.add_argument("--set", dest="overrides", action="append", default=None)
-    p_show.add_argument("--output", default=None)
-
-    p_chk = sub.add_parser("check", help="Validate a request without executing optimization.")
-    p_chk.add_argument("--operation", dest="target_operation", default="run", choices=VALID_OPERATIONS)
-    _add_compute_flags(p_chk)
-    for flag in ("--batch-config", "--seeds", "--resume-mode", "--continue-on-error", "--retry-failed", "--output", "--run-dir", "--snapshot", "--snapshot-id", "--candidate", "--format"):
-        p_chk.add_argument(flag, default=None)
-    for flag in ("--var-seq", "--bind-loss", "--bind-eval-loss", "--bind-optimizer"):
-        p_chk.add_argument(flag, action="append", default=None)
-
-    p_sc = sub.add_parser("score", help="Score a discrete candidate sequence (or wild-type with --wt).")
-    _add_compute_flags(p_sc, include_optimizer=False)
-    p_sc.add_argument("--candidate", default=None)
-    p_sc.add_argument("--var-seq", action="append", default=None)
-    p_sc.add_argument("--wt", action="store_true")
-
-    p_run = sub.add_parser("run", help="Run persistent optimization.")
-    _add_compute_flags(p_run)
-    p_run.add_argument("--output", required=True)
-
-    p_bat = sub.add_parser("batch", help="Run or resume a multi-seed or multi-task batch.")
-    _add_compute_flags(p_bat)
-    p_bat.add_argument("--batch-config", default=None)
-    p_bat.add_argument("--seeds", default=None)
-    p_bat.add_argument("--output", required=True)
-    p_bat.add_argument("--resume-mode", default=None)
-    p_bat.add_argument("--continue-on-error", default=None)
-    p_bat.add_argument("--retry-failed", default=None)
-    for flag in ("--bind-loss", "--bind-eval-loss", "--bind-optimizer"):
-        p_bat.add_argument(flag, action="append", default=None)
-
-    p_res = sub.add_parser("resume", help="Resume a run from a confirmed snapshot.")
-    p_res.add_argument("--run-dir", default=None)
-    p_res.add_argument("--snapshot", default=None)
-    p_res.add_argument("--snapshot-id", default=None)
-    p_res.add_argument("--output", required=True)
-    p_res.add_argument("--loss-impl", default=None)
-    p_res.add_argument("--eval-loss-impl", default=None)
-    p_res.add_argument("--optimizer-impl", default=None)
-
-    for op_name in ("status", "checkpoint", "stop"):
-        p_op = sub.add_parser(op_name, help=f"Execute engine {op_name!r} on a run directory.")
-        p_op.add_argument("--run-dir", required=True)
-
-    p_exp = sub.add_parser("export", help="Export final/best results from a run directory.")
-    p_exp.add_argument("--run-dir", required=True)
-    p_exp.add_argument("--output", required=True)
-    p_exp.add_argument("--format", default="json")
-    return root
-
-
-def _collect_inputs(ns: argparse.Namespace) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for attr, key in (
-        ("precision", "precision_tier"), ("implementation", "implementation"),
-        ("execution_mode", "execution_mode"), ("cuda_grad_precision", "cuda_grad_precision"),
-        ("loss_impl", "loss_impl"), ("eval_loss_impl", "eval_loss_impl"),
-        ("optimizer_impl", "optimizer_impl"), ("output", "output_dir"),
-        ("run_dir", "run_dir"), ("snapshot", "snapshot_ref"), ("snapshot_id", "snapshot_id"),
-        ("candidate", "candidate_path"), ("format", "format"),
-        ("resume_mode", "resume_mode"), ("continue_on_error", "continue_on_error"),
-        ("retry_failed", "retry_failed"),
-    ):
-        val = getattr(ns, attr, None)
-        if val is not None:
-            out[key] = val
-    for attr, key, flag in (
-        ("bind_loss", "loss_bindings", "--bind-loss"),
-        ("bind_eval_loss", "eval_loss_bindings", "--bind-eval-loss"),
-        ("bind_optimizer", "optimizer_bindings", "--bind-optimizer"),
-    ):
-        parsed = _parse_kv_bindings(getattr(ns, attr, None), flag)
-        if parsed:
-            out[key] = parsed
-    var_seqs = _parse_var_seqs(getattr(ns, "var_seq", None))
-    if var_seqs:
-        out["candidate"] = {"var_seqs": var_seqs}
-    return out
-
-
-def _write_json(stream: TextIO, obj: Mapping[str, Any]) -> None:
-    stream.write(json.dumps(obj, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n")
-    stream.flush()
-
-
-def _failed_receipt(operation: str, diag: Diagnostic, *, run_id: str | None = None) -> Receipt:
-    return Receipt(
-        version=SCHEMA_VERSION,
-        operation=operation,
-        request_id=f"req_{uuid.uuid4().hex[:16]}",
-        run_id=run_id,
-        request_status=RequestStatus.FAILED,
-        run_status=None,
-        payload=None,
-        error=diag,
-    )
-
-
-def run_app_cli(
-    spec: AppSpec,
-    argv: Sequence[str] | None = None,
-    *,
-    adapter: AF3AdapterProtocol | None = None,
-    extensions: ExtensionBindings | None = None,
-    task_extensions: Mapping[str, ExtensionBindings] | None = None,
-    named_extensions: Mapping[str, ExtensionBindings] | None = None,
-    on_run_started: Callable[[str, Path], None] | None = None,
-    stdout: TextIO | None = None,
-    stderr: TextIO | None = None,
-) -> int:
-    out_stream = sys.stdout if stdout is None else stdout
-    err_stream = sys.stderr if stderr is None else stderr
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    op_hint = raw_argv[0] if raw_argv and raw_argv[0] in APP_COMMANDS else "cli"
-
-    parser = _build_app_parser(spec)
-    if raw_argv in (["-h"], ["--help"]):
-        parser.print_help(err_stream)
-        err_stream.flush()
-        return 0
-    if raw_argv in (["-V"], ["--version"]):
-        err_stream.write(f"{spec.prog} {hallucination_lab.__version__}\n")
-        err_stream.flush()
-        return 0
-    if len(raw_argv) == 2 and raw_argv[0] in APP_COMMANDS and raw_argv[1] in ("-h", "--help"):
-        for action in parser._actions:
-            if isinstance(action, argparse._SubParsersAction):
-                action.choices[raw_argv[0]].print_help(err_stream)
-                err_stream.flush()
-                return 0
-
-    try:
-        ns = parser.parse_args(raw_argv)
-        if getattr(ns, "version", False):
-            err_stream.write(f"{spec.prog} {hallucination_lab.__version__}\n")
-            err_stream.flush()
-            return 0
-        cmd = ns.command
-        if not cmd:
-            raise _CliUsageError(f"Missing subcommand; expected one of {', '.join(APP_COMMANDS)}.")
-        if cmd == "show-config":
-            cfg = spec.build_config(weights_path=ns.weights, overrides=ns.overrides)
-            if ns.output:
-                out_p = Path(ns.output).expanduser()
-                out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-                _write_json(out_stream, {"status": "ok", "output_path": str(out_p.resolve())})
-            else:
-                _write_json(out_stream, cfg)
-            return 0
-
-        eng_inputs = _collect_inputs(ns)
-        if cmd == "check":
-            receipt = app_check(
-                spec,
-                target_operation=ns.target_operation,
-                config_path=ns.config,
-                batch_config_path=ns.batch_config,
-                seeds=ns.seeds,
-                overrides=ns.overrides,
-                weights_path=ns.weights,
-                inputs=eng_inputs,
-                extensions=extensions,
-                task_extensions=task_extensions,
-                named_extensions=named_extensions,
-                adapter=adapter,
-            )
-        elif cmd == "score":
-            var_seqs = eng_inputs.pop("candidate", {}).get("var_seqs") if "candidate" in eng_inputs else None
-            receipt = app_score(
-                spec,
-                config_path=ns.config,
-                overrides=ns.overrides,
-                weights_path=ns.weights,
-                candidate_path=eng_inputs.pop("candidate_path", None),
-                var_seqs=var_seqs,
-                wt=bool(ns.wt),
-                inputs=eng_inputs,
-                extensions=extensions,
-                adapter=adapter,
-            )
-        elif cmd == "run":
-            receipt = app_run(
-                spec,
-                output_dir=eng_inputs.pop("output_dir"),
-                config_path=ns.config,
-                overrides=ns.overrides,
-                weights_path=ns.weights,
-                inputs=eng_inputs,
-                extensions=extensions,
-                adapter=adapter,
-                on_run_started=on_run_started,
-            )
-        elif cmd == "batch":
-            receipt = app_batch(
-                spec,
-                output_dir=eng_inputs.pop("output_dir"),
-                batch_config_path=ns.batch_config,
-                config_path=ns.config,
-                seeds=ns.seeds,
-                resume_mode=eng_inputs.pop("resume_mode", None),
-                continue_on_error=eng_inputs.pop("continue_on_error", None),
-                retry_failed=eng_inputs.pop("retry_failed", None),
-                overrides=ns.overrides,
-                weights_path=ns.weights,
-                inputs=eng_inputs,
-                extensions=extensions,
-                task_extensions=task_extensions,
-                named_extensions=named_extensions,
-                adapter=adapter,
-            )
-        elif cmd == "resume":
-            receipt = app_resume(
-                spec,
-                output_dir=eng_inputs.pop("output_dir"),
-                run_dir=eng_inputs.pop("run_dir", None),
-                snapshot_ref=eng_inputs.pop("snapshot_ref", None),
-                snapshot_id=eng_inputs.pop("snapshot_id", None),
-                inputs=eng_inputs,
-                extensions=extensions,
-                adapter=adapter,
-                on_run_started=on_run_started,
-            )
-        elif cmd == "status":
-            receipt = app_status(run_dir=ns.run_dir)
-        elif cmd == "checkpoint":
-            receipt = app_checkpoint(run_dir=ns.run_dir)
-        elif cmd == "stop":
-            receipt = app_stop(run_dir=ns.run_dir)
-        elif cmd == "export":
-            receipt = app_export(run_dir=ns.run_dir, output_dir=ns.output, format=ns.format)
-        else:
-            raise _CliUsageError(f"Unsupported command {cmd!r}.")
-
-        _write_json(out_stream, receipt_to_dict(receipt))
-        return 0
-    except _CliUsageError as exc:
-        diag = Diagnostic(
-            code=ErrorCode.USAGE,
-            phase=f"{spec.app_name}.cli.usage",
-            field=exc.field,
-            impact=f"Invalid {spec.prog} CLI invocation rejected before execution.",
-            message=exc.message,
-        )
-        _write_json(err_stream, receipt_to_dict(_failed_receipt(op_hint, diag)))
-        return ERROR_EXIT_CODES[ErrorCode.USAGE]
-    except HallucinationLabError as exc:
-        diag = exc.diagnostic
-        rec = exc.receipt if exc.receipt is not None else _failed_receipt(op_hint, diag, run_id=diag.related_ids.get("run_id"))
-        _write_json(err_stream, receipt_to_dict(rec))
-        return ERROR_EXIT_CODES[diag.code]
-    except Exception as exc:
-        diag = Diagnostic(
-            code=ErrorCode.INTERNAL,
-            phase=f"{spec.app_name}.cli.internal",
-            field=None,
-            impact=f"Unexpected internal error during {spec.prog} CLI execution.",
-            message=f"Unexpected internal failure: {type(exc).__name__}.",
-        )
-        _write_json(err_stream, receipt_to_dict(_failed_receipt(op_hint, diag)))
-        return ERROR_EXIT_CODES[ErrorCode.INTERNAL]

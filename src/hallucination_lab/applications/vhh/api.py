@@ -38,8 +38,6 @@ def build_vhh_batch_config(
 
 VHH_APP_SPEC = AppSpec(
     app_name="vhh",
-    prog="hallucination-lab-vhh",
-    description="VHH Design: redesign selected CDRs while keeping the framework fixed.",
     loss_id=VHH_LOSS_ID,
     loss_locator=VHH_LOSS_LOCATOR,
     default_loss_ref=VHH_DEFAULT_LOSS_REF,

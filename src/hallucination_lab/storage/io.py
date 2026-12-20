@@ -160,89 +160,56 @@ def thaw_json_value(
     allow_dataclass: bool = False,
 ) -> Any:
     """Recursively convert frozen mappings/tuples/enums into plain finite JSON structures."""
-    if value is None or isinstance(value, (bool, int, str)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=non_finite_code,
-                    phase=phase,
-                    field=field,
-                    impact=(
-                        _DEFAULT_INTEGRITY_IMPACT
-                        if non_finite_code == ErrorCode.INTEGRITY
-                        else _DEFAULT_EXECUTION_IMPACT
-                    ),
-                    message=f"Non-finite floating-point value in {field}.",
-                )
-            )
-        return value
-    if allow_enum and isinstance(value, Enum):
-        return value.value
-    if isinstance(value, Mapping):
-        out: dict[str, Any] = {}
-        for k, v in sorted(value.items(), key=lambda kv: (str(kv[0]), type(kv[0]).__name__)):
-            if require_str_keys and not isinstance(k, str):
+
+    def bad_type(path: str, message: str, *, impact: str | None = None) -> HallucinationLabError:
+        if impact is None:
+            impact = _DEFAULT_INTEGRITY_IMPACT if bad_type_code == ErrorCode.INTEGRITY else _DEFAULT_CONTRACT_IMPACT
+        return HallucinationLabError(
+            Diagnostic(code=bad_type_code, phase=phase, field=path, impact=impact, message=message)
+        )
+
+    def convert(item: Any, path: str) -> Any:
+        if item is None or isinstance(item, (bool, int, str)):
+            return item
+        if isinstance(item, float):
+            if not math.isfinite(item):
                 raise HallucinationLabError(
                     Diagnostic(
-                        code=bad_type_code,
+                        code=non_finite_code,
                         phase=phase,
-                        field=field,
-                        impact=_DEFAULT_CONTRACT_IMPACT,
-                        message=f"Mapping keys for JSON record {field} must be str, got {type(k).__name__}.",
+                        field=path,
+                        impact=(
+                            _DEFAULT_INTEGRITY_IMPACT
+                            if non_finite_code == ErrorCode.INTEGRITY
+                            else _DEFAULT_EXECUTION_IMPACT
+                        ),
+                        message=f"Non-finite floating-point value in {path}.",
                     )
                 )
-            key_str = k if isinstance(k, str) else str(k)
-            out[key_str] = thaw_json_value(
-                v,
-                field=f"{field}.{key_str}" if require_str_keys else field,
-                phase=phase,
-                non_finite_code=non_finite_code,
-                bad_type_code=bad_type_code,
-                require_str_keys=require_str_keys,
-                allow_enum=allow_enum,
-                allow_dataclass=allow_dataclass,
-            )
-        return out
-    if isinstance(value, (list, tuple)):
-        return [
-            thaw_json_value(
-                v,
-                field=f"{field}[{i}]" if require_str_keys else field,
-                phase=phase,
-                non_finite_code=non_finite_code,
-                bad_type_code=bad_type_code,
-                require_str_keys=require_str_keys,
-                allow_enum=allow_enum,
-                allow_dataclass=allow_dataclass,
-            )
-            for i, v in enumerate(value)
-        ]
-    if allow_dataclass and dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return thaw_json_value(
-            dataclasses.asdict(value),
-            field=field,
-            phase=phase,
-            non_finite_code=non_finite_code,
-            bad_type_code=bad_type_code,
-            require_str_keys=require_str_keys,
-            allow_enum=allow_enum,
-            allow_dataclass=allow_dataclass,
-        )
-    raise HallucinationLabError(
-        Diagnostic(
-            code=bad_type_code,
-            phase=phase,
-            field=field,
-            impact=(
-                _DEFAULT_INTEGRITY_IMPACT
-                if bad_type_code == ErrorCode.INTEGRITY
-                else _DEFAULT_CONTRACT_IMPACT
-            ),
-            message=f"Unsupported non-JSON value type {type(value).__name__} in {field}.",
-        )
-    )
+            return item
+        if allow_enum and isinstance(item, Enum):
+            return convert(item.value, path)
+        if isinstance(item, Mapping):
+            out: dict[str, Any] = {}
+            for k, v in sorted(item.items(), key=lambda kv: (str(kv[0]), type(kv[0]).__name__)):
+                if require_str_keys and not isinstance(k, str):
+                    raise bad_type(
+                        path,
+                        f"Mapping keys for JSON record {path} must be str, got {type(k).__name__}.",
+                        impact=_DEFAULT_CONTRACT_IMPACT,
+                    )
+                key = k if isinstance(k, str) else str(k)
+                if key in out:
+                    raise bad_type(path, f"Mapping keys in {path} collide after conversion to strings.")
+                out[key] = convert(v, f"{path}.{key}" if require_str_keys else path)
+            return out
+        if isinstance(item, (list, tuple)):
+            return [convert(v, f"{path}[{i}]" if require_str_keys else path) for i, v in enumerate(item)]
+        if allow_dataclass and dataclasses.is_dataclass(item) and not isinstance(item, type):
+            return convert(dataclasses.asdict(item), path)
+        raise bad_type(path, f"Unsupported non-JSON value type {type(item).__name__} in {path}.")
+
+    return convert(value, field)
 
 
 def fsync_dir(dir_path: Path) -> None:

@@ -859,7 +859,7 @@ _VALID_TERMINAL_RULES: Final[frozenset[str]] = frozenset({"explicit", "last_phas
 
 
 def compute_step_rep_key_digest(root_seed: int, step_index: int) -> str:
-    """Pure-stdlib canonical ``rep_key_digest`` for ``(root_seed, step_index)`` matching ``core/engine.py``."""
+    """Pure-stdlib canonical ``rep_key_digest`` for ``(root_seed, step_index)`` matching ``engine/loop.py``."""
     if not _is_strict_int(root_seed):
         raise ValueError(f"root_seed must be a non-bool int, got {type(root_seed).__name__}.")
     if not _is_strict_int(step_index) or step_index < 0:
@@ -887,7 +887,7 @@ def validate_persisted_rng_state_strict(
     """Strictly validate persisted v1 ``rng_state.json`` without implicit bool/float/str coercions.
 
     Shared pure-stdlib contract rule for ``storage/`` (publish/write, disk verify, snapshot load)
-    and ``runtime/lifecycle.py`` (resume pre-verification before entering locked ``core/engine.py``).
+    and ``runtime/lifecycle.py`` (resume pre-verification before entering locked ``engine/loop.py``).
     """
     _err = partial(_integrity_error, phase)
 
@@ -991,7 +991,7 @@ def validate_persisted_schedule_state_strict(
     """Strictly validate persisted v1 ``schedule_state.json`` without implicit int/bool/float coercions.
 
     Shared pure-stdlib contract rule for ``storage/`` (publish/write, disk verify, snapshot load)
-    and ``runtime/lifecycle.py`` (resume pre-verification before entering locked ``core/schedule.py``).
+    and ``runtime/lifecycle.py`` (resume pre-verification before entering locked ``engine/schedule.py``).
     Preserves custom ``loss_params`` / ``opt_params`` / non-built-in ``internal_state`` finite JSON
     values, ``total_steps == 0``, early snapshots ``0 <= step_index < total_steps``, phased/explicit
     terminal rules, and ``adaptive_plateau`` nullable fields.

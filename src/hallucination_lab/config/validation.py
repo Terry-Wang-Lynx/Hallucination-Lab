@@ -2757,7 +2757,7 @@ def _eval_static_schedule_scalar(
 ) -> tuple[float | None, bool]:
     """Evaluate a validated static scalar or ``ParamCurve`` mapping at ``(local_step, phase_steps)`` or terminal ``u=1``.
 
-    Returns ``(value, is_numeric_or_curve)``. Matches ``core/schedule.py:ParamCurve.evaluate``
+    Returns ``(value, is_numeric_or_curve)``. Matches ``engine/schedule.py:ParamCurve.evaluate``
     and ``ParamCurve.terminal_value`` exactly for pure stdlib static preflight
     (no JAX/NumPy, O(1) per sampled step).
     """
@@ -2816,8 +2816,8 @@ def _collect_active_effective_lr_errors(
 ) -> None:
     """Sound O(num_phases) static preflight for active ``eff_lr = raw_lr * raw_scale`` in ``param_dtype``.
 
-    Follows exact ``core/schedule.py:SchedulePhaseSpec.evaluate_state`` and
-    ``core/optimizer.py:_resolve_effective_lr`` precedence:
+    Follows exact ``engine/schedule.py:SchedulePhaseSpec.evaluate_state`` and
+    ``engine/optimizer.py:_resolve_effective_lr`` precedence:
       - ``raw_lr``: ``opt_params['learning_rate']`` > phase/schedule ``learning_rate`` > ``optimizer.params.learning_rate``
       - ``raw_scale``: ``opt_params['lr_scale']`` > ``step_scale * ((1 - soft_weight) + soft_weight * temperature)`` (when ``temp_lr_scaling``) else ``step_scale``
       - Only final Python-float product ``eff_lr = raw_lr * raw_scale`` is cast to ``param_dtype``.
@@ -2910,24 +2910,29 @@ def _collect_active_effective_lr_errors(
                 opt_p_map,
                 f"{prefix}.opt_params",
             ))
-    elif kind == "colabdesign_3stage":
+    elif kind in ("colabdesign_3stage", "bindcraft2_3stage"):
         lr_val = sched_cfg.get("learning_rate", 0.1)
         end_temp = sched_cfg.get("end_temperature", 0.01)
-        s_iters = sched_cfg.get("soft_iters", 300)
-        t_iters = sched_cfg.get("temp_iters", 100)
-        h_iters = sched_cfg.get("hard_iters", 10)
-        if isinstance(s_iters, int) and not isinstance(s_iters, bool) and s_iters > 0:
+        if kind == "colabdesign_3stage":
+            mix_iters = sched_cfg.get("soft_iters", 300)
+            anneal_iters = sched_cfg.get("temp_iters", 100)
+            hard_iters = sched_cfg.get("hard_iters", 10)
+        else:
+            mix_iters = sched_cfg.get("logit_iters", 75)
+            anneal_iters = sched_cfg.get("anneal_iters", 45)
+            hard_iters = sched_cfg.get("hard_iters", 15)
+        if isinstance(mix_iters, int) and not isinstance(mix_iters, bool) and mix_iters > 0:
             active_phases.append((
-                s_iters, lr_val, "schedule.learning_rate",
+                mix_iters, lr_val, "schedule.learning_rate",
                 1.0, "schedule.learning_rate",
                 True,
                 {"start": 0.0, "end": 1.0, "curve": "linear", "endpoint_convention": "colabdesign_1based"},
                 1.0, "schedule.end_temperature",
                 {}, "schedule.opt_params",
             ))
-        if isinstance(t_iters, int) and not isinstance(t_iters, bool) and t_iters > 0:
+        if isinstance(anneal_iters, int) and not isinstance(anneal_iters, bool) and anneal_iters > 0:
             active_phases.append((
-                t_iters, lr_val, "schedule.learning_rate",
+                anneal_iters, lr_val, "schedule.learning_rate",
                 1.0, "schedule.end_temperature",
                 True,
                 1.0,
@@ -2935,42 +2940,9 @@ def _collect_active_effective_lr_errors(
                 "schedule.end_temperature",
                 {}, "schedule.opt_params",
             ))
-        if isinstance(h_iters, int) and not isinstance(h_iters, bool) and h_iters > 0:
+        if isinstance(hard_iters, int) and not isinstance(hard_iters, bool) and hard_iters > 0:
             active_phases.append((
-                h_iters, lr_val, "schedule.learning_rate",
-                1.0, "schedule.end_temperature",
-                True,
-                1.0, end_temp, "schedule.end_temperature",
-                {}, "schedule.opt_params",
-            ))
-    elif kind == "bindcraft2_3stage":
-        lr_val = sched_cfg.get("learning_rate", 0.1)
-        end_temp = sched_cfg.get("end_temperature", 0.01)
-        l_iters = sched_cfg.get("logit_iters", 75)
-        a_iters = sched_cfg.get("anneal_iters", 45)
-        h_iters = sched_cfg.get("hard_iters", 15)
-        if isinstance(l_iters, int) and not isinstance(l_iters, bool) and l_iters > 0:
-            active_phases.append((
-                l_iters, lr_val, "schedule.learning_rate",
-                1.0, "schedule.learning_rate",
-                True,
-                {"start": 0.0, "end": 1.0, "curve": "linear", "endpoint_convention": "colabdesign_1based"},
-                1.0, "schedule.end_temperature",
-                {}, "schedule.opt_params",
-            ))
-        if isinstance(a_iters, int) and not isinstance(a_iters, bool) and a_iters > 0:
-            active_phases.append((
-                a_iters, lr_val, "schedule.learning_rate",
-                1.0, "schedule.end_temperature",
-                True,
-                1.0,
-                {"start": 1.0, "end": end_temp, "curve": "quadratic_decay", "endpoint_convention": "colabdesign_1based"},
-                "schedule.end_temperature",
-                {}, "schedule.opt_params",
-            ))
-        if isinstance(h_iters, int) and not isinstance(h_iters, bool) and h_iters > 0:
-            active_phases.append((
-                h_iters, lr_val, "schedule.learning_rate",
+                hard_iters, lr_val, "schedule.learning_rate",
                 1.0, "schedule.end_temperature",
                 True,
                 1.0, end_temp, "schedule.end_temperature",
@@ -3038,7 +3010,7 @@ def _collect_active_effective_lr_errors(
             lr_mult_lb = 1.0 if (not ap_enabled or gstep == 0) else ap_min_lr_mult
 
             # Precedence 1: opt_params['learning_rate'] > phase/schedule learning_rate > optimizer base_lr
-            # NOTE: core/schedule preserves opt_params as plain JSON values (never ParamCurve),
+            # NOTE: engine/schedule preserves opt_params as plain JSON values (never ParamCurve),
             # so built-in optimizer._resolve_effective_lr strictly requires a finite non-negative scalar.
             if "learning_rate" in opt_p_map:
                 raw_lr = _safe_to_finite_float(opt_p_map["learning_rate"])
@@ -3109,7 +3081,7 @@ def _collect_active_effective_lr_errors(
                 )
                 continue
 
-            # Exact AdaptivePlateauSchedule._wrap_state + core/optimizer.py:_resolve_effective_lr order:
+            # Exact AdaptivePlateauSchedule._wrap_state + engine/optimizer.py:_resolve_effective_lr order:
             # lr_scale is multiplied by lr_multiplier first, then multiplied by raw_lr in Python float64.
             # Compensating finite factors (e.g. 1e100 * 1e-100 == 1.0 or 1e100 * 0.0 == 0.0) stay finite!
             eff_scale_proven = float(raw_scale) * lr_mult_lb

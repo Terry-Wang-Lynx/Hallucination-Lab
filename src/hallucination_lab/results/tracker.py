@@ -2,7 +2,7 @@
 
 ResultTracker associates an update with its source step and a discrete
 evaluation with its commit. It shares comparison, cache and resume rules
-with core.engine through contracts, which also keeps old imports working.
+with engine.loop through contracts, which also keeps old imports working.
 """
 
 from __future__ import annotations

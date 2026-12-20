@@ -65,7 +65,7 @@ jobs:
       - name: Run all public software tests against installed wheel
         run: |
           venv="$RUNNER_TEMP/wheel-env"
-          "$venv/bin/python" -m pip install "pytest>=8" "numpy>=2.4.1,<3"
+          "$venv/bin/python" -m pip install "pytest>=8" "numpy>=2.4.1,<3" "tomli-w==1.2.0" "rdkit==2025.9.4"
           mkdir -p "$RUNNER_TEMP/test-tmp" "$RUNNER_TEMP/test-cache" "$RUNNER_TEMP/pytest"
           CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 \
             TMPDIR="$RUNNER_TEMP/test-tmp" TEMP="$RUNNER_TEMP/test-tmp" TMP="$RUNNER_TEMP/test-tmp" \

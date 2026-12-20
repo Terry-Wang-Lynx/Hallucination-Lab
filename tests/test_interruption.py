@@ -13,7 +13,7 @@ from hallucination_lab.runtime import lifecycle
 from hallucination_lab.contracts import (
     Diagnostic, ErrorCode, HallucinationLabError, RequestStatus, RunStatus, SCHEMA_VERSION,
 )
-from hallucination_lab.core.alphabet import AF3_ALPHABET_DIGEST
+from hallucination_lab.engine.alphabet import AF3_ALPHABET_DIGEST
 from hallucination_lab.results import ResultTracker
 from hallucination_lab.storage import load_run_state, submit_control_request
 

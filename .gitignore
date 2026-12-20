@@ -41,3 +41,11 @@ dist/
 .tmp-*
 /.tmp/
 .DS_Store
+
+# Local task outputs
+/runs/
+
+# Documentation site
+/node_modules/
+/.vitepress/cache/
+/.vitepress/.temp/

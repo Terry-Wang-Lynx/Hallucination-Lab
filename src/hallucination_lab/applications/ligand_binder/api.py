@@ -45,12 +45,6 @@ def build_ligand_binder_batch_config(
 
 LIGAND_BINDER_APP_SPEC = AppSpec(
     app_name="ligand_binder",
-    prog="hallucination-lab-ligand-binder",
-    description=(
-        "Ligand Binder Design application (built-in 100-aa protein + caffeine CFF default; supports "
-        "single-chain or multi-chain de novo/redesign binders, multiple ligands, dynamic candidate pockets, "
-        "optional helix bias, and optional C2/C3/C4 symmetry on protein chains)."
-    ),
     loss_id=LIGAND_BINDER_LOSS_ID,
     loss_locator=LIGAND_BINDER_LOSS_LOCATOR,
     default_loss_ref=LIGAND_BINDER_DEFAULT_LOSS_REF,

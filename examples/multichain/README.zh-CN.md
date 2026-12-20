@@ -1,164 +1,98 @@
 # Multi-chain Design
 
-[示例索引](../README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [English](README.md)
+指定需要相互作用的链对，从头或基于已有链联合设计多链蛋白复合物。内置示例为四条 64 残基链组成的 A₂B₂ 异源四聚体。多链设计也可以参考 [ColabDesign](https://github.com/sokrypton/ColabDesign) 与 [AlphaDesign](https://pubmed.ncbi.nlm.nih.gov/40527958/)。
 
-用 Multi-chain Design 可以从头设计多链蛋白复合物，也可以只修改已有复合物中的部分链或位点。内置示例是 A₂B₂ 四聚体，每条链长 64 个残基。
-
-**推荐工具**：[ColabDesign](https://github.com/sokrypton/ColabDesign)、[AlphaDesign](https://pubmed.ncbi.nlm.nih.gov/40527958/)。
-
-[快速开始](#快速开始) · [默认配置](#默认配置) · [替换为自己的输入](#替换为自己的输入) · [损失函数与可调默认值](#损失函数与可调默认值) · [可选循环对称](#可选循环对称) · [输出说明](#输出说明) · [参考资料](#参考资料)
-
-## 快速开始
-
-先按[安装指南](../../docs/getting-started.md#prerequisites)完成环境配置，然后在当前 Bash 会话中设置本地 `af3.bin` 权重路径并关闭 JAX 显存预分配：
+## 示例
 
 ```bash
-AF3_WEIGHTS="/path/to/af3.bin"
-export XLA_PYTHON_CLIENT_PREALLOCATE=false
+hl run examples/multichain/example.toml
 ```
 
-先执行只读 CPU 预检，再在 GPU 上运行并导出结果：
+<details>
+<summary>AI 提示词 · 运行示例</summary>
 
-```bash
-# 1. CPU 预检（确认 request_status="DONE" 且 payload.ok=true）
-hallucination-lab-multichain check --operation run --weights "$AF3_WEIGHTS"
-
-# 2. GPU 运行（默认 A2B2 100 步，balanced_cuda）
-hallucination-lab-multichain run --weights "$AF3_WEIGHTS" --output ./runs/multichain_a2b2_s0
-
-# 3. 确认完成（run_status="COMPLETED"）并导出
-hallucination-lab-multichain status --run-dir ./runs/multichain_a2b2_s0
-hallucination-lab-multichain export --run-dir ./runs/multichain_a2b2_s0 --output ./exports/multichain_a2b2_s0 --format markdown
+```text
+进入 Hallucination Lab 仓库根目录，激活 .venv。
+运行随附的 Multi-chain Design 示例：
+hl run examples/multichain/example.toml
+等待运行结束，按终端打印的实际输出目录核对 report.md 和 sequences.fasta，汇报运行状态、输出目录和这两个文件的路径。
+如果失败，说明出错位置和原因并停止，不要重复运行。
 ```
 
-每次运行或导出请使用新的 `--output` 目录。常用扩展命令（在仓库根目录运行）：
+</details>
 
-```bash
-# 直接使用内置静态 TOML 配置运行
-hallucination-lab-multichain run --config examples/multichain/a2b2_denovo.toml --weights "$AF3_WEIGHTS" --output ./runs/multichain_a2b2_toml
+[example.toml](example.toml) · 首次运行报告 `runs/demo-multichain/report.md`
 
-# 在 GPU 上评估指定候选序列（仅在重设计已有序列时使用 --wt）
-hallucination-lab-multichain score --weights "$AF3_WEIGHTS" \
-  --var-seq "group_a=REPLACE_WITH_64AA_GROUP_A" \
-  --var-seq "group_b=REPLACE_WITH_64AA_GROUP_B"
+## 使用自己的输入
 
-# 切换计算版本（native | balanced_jax | balanced_cuda | fast）
-hallucination-lab-multichain run --weights "$AF3_WEIGHTS" --implementation native --output ./runs/multichain_native
+运行 `hl init --task multichain --custom --name my-multichain` 通过向导生成 `my-multichain.toml`，也可以直接保存下方配置。
 
-# 单 GPU 进程内连续跑多个种子
-hallucination-lab-multichain batch --seeds 0,1,2 --weights "$AF3_WEIGHTS" --output ./runs/multichain_batch
+```toml
+task = "multichain"
+name = "my-multichain"
+chains = { A = 80, B = 80 }
+interfaces = ["A:B"]
 ```
 
-单任务快照续跑和批量续跑沿用核心引擎流程，详见[单卡批量运行](../../docs/batch-runtime.md)。
+<details>
+<summary>AI 提示词 · 核对我的输入</summary>
 
-## 默认配置
-
-| 项目 | 内置预设（`a2b2_denovo`） |
-| --- | --- |
-| 序列组 `group_a` | 链 `A` 和链 `C`（各 64 aa，从头设计），共用同一条序列 `group_a` |
-| 序列组 `group_b` | 链 `B` 和链 `D`（各 64 aa，从头设计），共用同一条序列 `group_b` |
-| 链间互作 | 指定 `(A, B)`、`(A, D)`、`(C, B)`、`(C, D)` 使 4 条链连成一个整体；未指定的 `(A, C)` 和 `(B, D)` 不加约束 |
-| 初始化 | `init_mode = "random"`、`init_std = 0.02`、`root_seed = 0`、`feature_seed = 101`、query-only（`num_msa = 2`） |
-| 日程与优化器 | `colabdesign_3stage`（`40` soft + `40` temp + `20` hard = 100 步，`recycle_count = 1`），`Adam`（`learning_rate = 0.1`） |
-| 计算版本 | 默认 `balanced_cuda`；支持 `native`、`balanced_jax`、`balanced_cuda`、`fast` |
-
-同目录 [`a2b2_denovo.toml`](a2b2_denovo.toml) 与默认预设一致，可复制修改后传给 `--config`，或用核心命令运行（`hallucination-lab run --config examples/multichain/a2b2_denovo.toml --loss-impl hallucination_lab.applications.multichain.loss:build_multichain_loss ...`）。随时可用 `hallucination-lab-multichain show-config` 查看完整 JSON 配置。
-
-## 替换为自己的输入
-
-通过 Python 接口（`hallucination_lab.applications.multichain`）可自由指定链数、链长、哪些链共用同一条序列（`chain_ids`）、哪些链保持固定（`fixed=True`），以及哪些链之间相互作用（`interactions`）。`interactions` 需写出足够的配对，将所有链连成一个整体；未列出的链对不加约束。
-
-```python
-from hallucination_lab.applications import multichain
-
-# 示例 1：从头同源三聚体（链 A、B、C 共用同一条 48 aa 序列）
-cfg_homo = multichain.build_multichain_config(
-    preset=None,
-    chain_groups=[{"group_id": "subunit", "chain_ids": ["A", "B", "C"], "length": 48}],
-    interactions=[["A", "B"], ["B", "C"], ["A", "C"]],
-    weights_path="/path/to/af3.bin",
-)
-
-# 示例 2：固定链 A + 链 B 和 C 共用同一条序列并只重设计部分位点
-cfg_partial = multichain.build_multichain_config(
-    preset=None,
-    chain_groups=[
-        {
-            "group_id": "scaffold",
-            "chain_id": "A",
-            "sequence": "REPLACE_WITH_FIXED_CHAIN_A",
-            "fixed": True,
-            "unpaired_msa_path": "/path/to/chain_a.a3m",  # 可选
-        },
-        {
-            "group_id": "partner",
-            "chain_ids": ["B", "C"],
-            "sequence": "REPLACE_WITH_EXISTING_PARTNER_SEQ",
-            "editable_residues_1based": [5, 6, 7, 12, 13, 14],  # 省略则整链重设计
-        },
-    ],
-    interactions=[["A", "B"], ["A", "C"]],  # 未指定的 (B, C) 不加约束
-    init_mode="wt_noisy",                   # 所有待设计组都提供初始序列时的默认初始化
-    weights_path="/path/to/af3.bin",
-)
-
-multichain.check(target_operation="run", config=cfg_partial)
-multichain.run(output_dir="./runs/multichain_partial", config=cfg_partial)
-multichain.export(run_dir="./runs/multichain_partial", output_dir="./exports/multichain_partial", format="markdown")
+```text
+阅读 examples/multichain/README.zh-CN.md 并激活 .venv。
+仅使用我提供的输入和设置，检查现有配置或整理 Multi-chain Design 的配置文件 my-multichain.toml。
+缺少必填字段或文件路径时先向我确认，不要猜测数值或改动任务默认参数。
+运行 hl check my-multichain.toml，汇报解析后的输入、计划后端、步数和输出目录。
+检查完成后即停止，不要启动运行，也不要把检查结果报告为已完成运行。
 ```
 
-如果只微调默认预设或自定义 TOML 中的少量字段，可直接使用可重复的 `--set` 覆盖（字段见[配置参数参考](../../docs/parameter-reference.md)）：
-
-```bash
-hallucination-lab-multichain run \
-  --weights "$AF3_WEIGHTS" \
-  --set 'run.root_seed=7' \
-  --set 'loss.params.inter_cutoff_A=12.0' \
-  --output ./runs/multichain_s7
-```
-
-## 损失函数与可调默认值
-
-`MultichainDesignLoss`（`hallucination_lab.applications.multichain.design_loss`）由三项距离分布目标组成（`0.50 * inter_contact + 0.30 * intra_contact + 0.20 * interface_entropy`，越低越好）：
-
-| 损失项 | 默认权重 | 关键可调默认值 | 含义 |
-| --- | ---: | --- | --- |
-| `inter_contact` | `0.50` | `inter_cutoff_A = 14.0`，`inter_top_k = 2`，`inter_patch_size = 12`，`interaction_weights = None` | 每个指定互作链对的双向接触 NLL / `ln(64)`（各界面默认等权；显式 `interaction_weights` 必须为正） |
-| `intra_contact` | `0.30` | `intra_cutoff_A = 14.0`，`intra_top_k = 2`，`intra_seqsep = 9` | 每条链各自的长程链内接触 NLL / `ln(64)`（`\|i - j\| >= intra_seqsep`），再跨链平均 |
-| `interface_entropy` | `0.20` | — | 每个指定互作链对的归一化距离分布熵 |
-
-上述权重、截断距离、top-k / patch 大小及 `intra_seqsep` 均可在 `[loss.params]`、`--set 'loss.params.<key>=...'` 或 `build_multichain_config(...)` 中调整。优化输出离散序列与距离分布预测；候选复合物需结合独立 3D 结构预测复核。
-
-## 可选循环对称
-
-配置 `loss.params.symmetry` 可加入可选的 `C2`、`C3` 或 `C4` 循环对称项（默认不启用）。
+</details>
 
 | 字段 | 说明 |
 | --- | --- |
-| `type` | `"C2"`、`"C3"` 或 `"C4"` |
-| `units` | 按顺序列出 `n` 个重复单元，每个单元为一条或多条链的 ID 列表（如 C3 同源三聚体为 `[["A"], ["B"], ["C"]]`，A₂B₂ 为 `[["A", "B"], ["C", "D"]]`）。每条蛋白链只出现一次；各单元对应位置须有相同的链长、序列变量和固定位点；将每个单元换成下一个单元后，互作关系保持不变。 |
-| `weight` | 非负有限实数；设为 `0` 时不启用，C3 示例使用 `0.1`。 |
+| `chains` / `protein` | 链名到长度、序列或单条 FASTA 的映射（`{ A = 80, B = 80 }`），或通过 `protein = "data/complex.fasta"` 传入多条 FASTA |
+| `interfaces` | 需要互作的链对列表，例如 `["A:B"]` |
+| `chain_groups` | 可选 TOML 字段，替代 `chains`/`protein` 并通过 `chain_ids` 指定共享同一序列的多条副本链 |
+| `symmetry` | 可选 TOML 对称性字段，用于配置 `type`、`units` 与 `weight` |
 
-可参考同目录 C3 示例 [`c3_homotrimer_symmetry.toml`](c3_homotrimer_symmetry.toml)：
+相对路径按 TOML 文件所在目录解析，结果写入当前启动目录。多条 FASTA 用每条标题首词作链名，单条 FASTA 标题首词为单个大写字母（如 `>A`）时保留该链名，普通描述标题使用默认链名。
+
+`interfaces` 按链名填写互作链对，例如 `"A:B"`。完整格式见[准备输入](../../docs/user-guide/inputs.zh-CN.md)。
+
+## 运行并查看结果
 
 ```bash
-hallucination-lab-multichain check --operation run --config examples/multichain/c3_homotrimer_symmetry.toml --weights "$AF3_WEIGHTS"
-hallucination-lab-multichain run --config examples/multichain/c3_homotrimer_symmetry.toml --weights "$AF3_WEIGHTS" --output ./runs/multichain_c3_sym
+hl check my-multichain.toml
 ```
 
-启用后（`weight > 0`），`summary.json` 和 `history.json` 会额外记录 `base_loss` 与 `symmetry`。
+仅当最后一行以 `Native available` 或 `Native and Balanced CUDA available` 开头时再运行。出现 `Static checks only` 等其他提示请停止。
 
-## 输出说明
+```bash
+hl run my-multichain.toml
+```
 
-执行 `export --format markdown` 后，先查看 `./exports/multichain_a2b2_s0/report.md`。同目录还保存：
+<details>
+<summary>AI 提示词 · 检查并运行</summary>
 
-- `summary.json`：运行状态，以及 `final` 和 `best` 两组结果。`final` 和 `best` 各自包含该步所有链的序列和评分：
-  - `final` 来自最后一个已完成步骤（默认 40+40+20 下为 `commit 100`）。
-  - `best` 来自可比较步骤（`0..N`）中评估分最低的一步，分数相同时取最早一步。
-- `history.json`：逐步优化与评估记录，包含总分以及链间接触、链内折叠和界面熵分项。
-- `resolved_config.json` 与 `distograms/`：实际生效配置和导出的距离分布数组。实际后端与回退记录见 `runs/multichain_a2b2_s0/revisions/manifest_*.json` 及 `report.md`。
+```text
+阅读 examples/multichain/README.zh-CN.md 并激活 .venv。
+先运行 hl check my-multichain.toml。仅当最后一行以 "Native available" 或 "Native and Balanced CUDA available" 开头时再运行 hl run my-multichain.toml。
+校验失败时先与我核对修正。出现 "Static checks only" 等其他提示时停止并汇报，不要运行。
+等待完成，按终端打印的实际输出目录核对 report.md 和 sequences.fasta，汇报运行状态、输出目录和两个文件路径。若失败则报告原因并停止。
+```
+
+</details>
+
+首次运行写入 `runs/my-multichain/`。不使用 `--resume` 再次运行同名任务时，会依次新建 `runs/my-multichain-1/`、`runs/my-multichain-2/` 等目录，不覆盖已有结果，终端会打印实际输出路径。可用 `hl status <目录>` 查看进度或读取已保存结果。
+
+- `report.md` 记录运行状态、评分、最后一步 **Final** 和评分最优步 **Best**，样式见[输出示例](../../docs/user-guide/report.zh-CN.md)。
+- `sequences.fasta` 保存 **Final** 和 **Best** 序列。
+- `summary.json`、`history.json` 和 `resolved.toml` 保存结构化摘要、逐步历史与实际配置。
+
+> **AI 提示词 · 查询状态并解读报告：** 对我的输出目录运行 `hl status`，再读取 `report.md` 和 `sequences.fasta`。汇报运行状态、实际目录、**Final** 与 **Best** 的步数和评分以及两条序列是否一致；只读查看，不要启动、续跑或修改任务。
 
 ## 参考资料
 
 - [ColabDesign](https://github.com/sokrypton/ColabDesign)（`colabdesign/af/loss.py`）— 距离分布接触与熵损失约定。
-- [AlphaDesign](https://pubmed.ncbi.nlm.nih.gov/40527958/) — *AlphaDesign: A de novo protein design framework based on AlphaFold*（Jendrusch et al., *Molecular Systems Biology*, 2025）。
+- [AlphaDesign](https://pubmed.ncbi.nlm.nih.gov/40527958/) — Jendrusch et al., *Molecular Systems Biology*, 2025。
+
+[全部任务](../README.zh-CN.md) · [安装](../../docs/getting-started/install.zh-CN.md) · [准备输入](../../docs/user-guide/inputs.zh-CN.md) · [运行任务](../../docs/user-guide/running.zh-CN.md) · [读取结果](../../docs/user-guide/results.zh-CN.md) · [English](README.md)

@@ -223,15 +223,8 @@ def main(argv: list[str] | None = None) -> None:
         dist = matching_dists[0]
         check(importlib.metadata.version(expected_dist) == wheel_version, "metadata version mismatch")
         check(Path(dist.locate_file("")).resolve() == site_packages, "dist outside site-packages")
-        for script_name, script_value in expected_scripts.items():
-            console_eps = [
-                ep for ep in dist.entry_points
-                if ep.group == "console_scripts" and ep.name == script_name
-            ]
-            check(
-                len(console_eps) == 1 and console_eps[0].value == script_value,
-                f"bad console_scripts entry point for {script_name}: {[(ep.name, ep.value) for ep in console_eps]}",
-            )
+        scripts = [(ep.name, ep.value) for ep in dist.entry_points if ep.group == "console_scripts"]
+        check(sorted(scripts) == sorted(expected_scripts.items()), f"console script mismatch: {scripts}")
 
         check(expected_pkg not in sys.modules, f"{expected_pkg} already imported")
         mod = importlib.import_module(expected_pkg)

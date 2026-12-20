@@ -38,8 +38,6 @@ def build_binder_batch_config(
 
 BINDER_APP_SPEC = AppSpec(
     app_name="binder",
-    prog="hallucination-lab-binder",
-    description="Protein Binder Design application (built-in HEL de novo default; supports redesign and multi-chain targets).",
     loss_id=BINDER_LOSS_ID,
     loss_locator=BINDER_LOSS_LOCATOR,
     default_loss_ref=BINDER_DEFAULT_LOSS_REF,

@@ -1,130 +1,97 @@
 # VHH Design
 
-[Examples](../README.md) · [README](../../README.md) · [简体中文](README.zh-CN.md)
+Redesign manually annotated CDR positions on an existing nanobody (VHH) while keeping the framework and single- or multi-chain target fixed. The built-in example pairs HEL with the D3-L11 VHH. You can also consider [BindCraft2](https://www.pacesalab.com/bindcraft) for VHH design or [Germinal](https://github.com/SantiagoMille/germinal) for epitope-specific antibody design.
 
-VHH Design edits selected CDR positions on an existing nanobody (VHH) while keeping the framework, unselected CDRs, and single- or multi-chain target fixed. The built-in example pairs hen egg-white lysozyme (HEL) with the D3-L11 VHH and runs without writing a config file.
-
-**Recommended tools** [BindCraft2](https://www.pacesalab.com/bindcraft) supports VHH design. [Germinal](https://github.com/SantiagoMille/germinal) focuses on epitope-specific antibody design.
-
-[Quick start](#quick-start) · [Default configuration](#default-configuration) · [Use your own inputs](#use-your-own-inputs) · [Loss and tunable defaults](#loss-and-tunable-defaults) · [Outputs](#outputs) · [Reference](#reference)
-
-## Quick start
-
-Follow the [installation guide](../../docs/getting-started.md#prerequisites), then set your local `af3.bin` weights path and disable JAX GPU memory preallocation once in the current Bash session:
+## Example
 
 ```bash
-AF3_WEIGHTS="/path/to/af3.bin"
-export XLA_PYTHON_CLIENT_PREALLOCATE=false
+hl run examples/vhh/example.toml
 ```
 
-Run a read-only CPU preflight check, then run on a GPU and export results:
+<details>
+<summary>AI prompt · Run the example</summary>
 
-```bash
-# 1. CPU preflight (confirm request_status="DONE" and payload.ok=true)
-hallucination-lab-vhh check --operation run --weights "$AF3_WEIGHTS"
-
-# 2. GPU run (default 100 steps, balanced_cuda)
-hallucination-lab-vhh run --weights "$AF3_WEIGHTS" --output ./runs/vhh_s0
-
-# 3. Confirm completion (run_status="COMPLETED") and export
-hallucination-lab-vhh status --run-dir ./runs/vhh_s0
-hallucination-lab-vhh export --run-dir ./runs/vhh_s0 --output ./exports/vhh_s0 --format markdown
+```text
+In the Hallucination Lab repository, activate .venv.
+Run the bundled VHH Design example:
+hl run examples/vhh/example.toml
+Wait for completion, check report.md and sequences.fasta in the actual output directory printed by the command, and report the status, output directory, and both file paths.
+If the run fails, report the error and stop without retrying.
 ```
 
-Use a new `--output` directory for each run or export. Common extra commands:
+</details>
 
-```bash
-# Score the wild-type D3-L11 sequence on GPU without creating a run directory
-hallucination-lab-vhh score --wt --weights "$AF3_WEIGHTS"
-
-# Switch compute implementation (native | balanced_jax | balanced_cuda | fast)
-hallucination-lab-vhh run --weights "$AF3_WEIGHTS" --implementation native --output ./runs/vhh_native
-
-# Multi-seed batch in one GPU process
-hallucination-lab-vhh batch --seeds 0,1,2 --weights "$AF3_WEIGHTS" --output ./runs/vhh_batch
-```
-
-Single-run checkpoint/resume and batch resume follow the core engine workflow ([Batch runtime](../../docs/batch-runtime.md)).
-
-## Default configuration
-
-| Item | Built-in preset (`hel_d3l11`) |
-| --- | --- |
-| Target (fixed) | Chain `A`: HEL (129 aa, PDB `6JB8` chain B), 64-sequence fixed MSA ([`hel_fixed64.a3m`](hel_fixed64.a3m), `num_msa = 64`), hotspots `A: [52, 61, 101, 103]` |
-| VHH | Chain `B`: D3-L11 variable domain (127 aa, PDB `6JB8` chain A, residues 1–127) |
-| Editable region | IMGT CDR1 (`26–33`), CDR2 (`51–58`), CDR3 (`97–116`), 36 residues total (`vhh_cdr`); 91 framework residues stay fixed |
-| Initialization | `init_mode = "random"`, `init_std = 0.02`, `root_seed = 0`, `feature_seed = 101` |
-| Schedule and optimizer | `colabdesign_3stage` (`40` soft + `40` temp + `20` hard = 100 steps, `recycle_count = 1`), `Adam` (`learning_rate = 0.1`) |
-| Backend | Default `balanced_cuda`; supports `native`, `balanced_jax`, `balanced_cuda`, `fast` |
-
-The same-directory static config [`hel_d3l11.toml`](hel_d3l11.toml) matches the built-in preset and can be copied for file-based edits or run with the general CLI (`hallucination-lab run --config examples/vhh/hel_d3l11.toml --loss-impl hallucination_lab.applications.vhh.loss:build_vhh_loss ...`). Inspect the compiled JSON configuration anytime with `hallucination-lab-vhh show-config`.
+[example.toml](example.toml) · First-run report `runs/demo-vhh/report.md`
 
 ## Use your own inputs
 
-Use the Python API (`hallucination_lab.applications.vhh`) to substitute your own target, VHH sequence, CDR spans, or editable CDR subset. Framework residues outside `cdr_spans_1based` / `cdr_residues_1based` are always held fixed and cannot be added to `editable_residues_1based`.
+Run `hl init --task vhh --custom --name my-vhh` to create `my-vhh.toml` interactively, or save the file below.
 
-```python
-from hallucination_lab.applications import vhh
-
-# Example 1: Keep the built-in HEL + D3-L11 preset, edit CDR3 only, start near wild type
-cfg_cdr3 = vhh.build_vhh_config(
-    editable_cdrs=["CDR3"],
-    init_mode="wt_noisy",
-    weights_path="/path/to/af3.bin",
-)
-
-# Example 2: Custom multi-chain target + custom VHH (replace sequences and indices)
-cfg_custom = vhh.build_vhh_config(
-    preset=None,
-    target_chains=[
-        {"chain_id": "A", "sequence": "REPLACE_WITH_TARGET_CHAIN_A", "unpaired_msa_path": "/path/to/target_a.a3m"},
-        {"chain_id": "C", "sequence": "REPLACE_WITH_TARGET_CHAIN_C"},
-    ],
-    hotspot_residues_1based={"A": [30, 35, 42]},  # optional; omit or pass None to use all target residues
-    vhh_sequence="REPLACE_WITH_YOUR_VHH_SEQUENCE",
-    vhh_chain_id="B",
-    cdr_spans_1based={"CDR1": [26, 33], "CDR2": [51, 58], "CDR3": [97, 110]},
-    editable_cdrs=["CDR1", "CDR2", "CDR3"],
-    weights_path="/path/to/af3.bin",
-)
-
-vhh.check(target_operation="run", config=cfg_custom)
-vhh.run(output_dir="./runs/vhh_custom", config=cfg_custom)
-vhh.export(run_dir="./runs/vhh_custom", output_dir="./exports/vhh_custom", format="markdown")
+```toml
+task = "vhh"
+name = "my-vhh"
+target = "data/target.fasta"
+vhh = "data/vhh.fasta"
+editable = "31-34"
 ```
 
-For quick CLI tweaks on the default preset or a copied TOML, pass repeatable `--set` overrides (see [Parameter Reference](../../docs/parameter-reference.md)):
+<details>
+<summary>AI prompt · Check my inputs</summary>
+
+```text
+Read examples/vhh/README.md and activate .venv.
+Inspect my existing configuration or prepare my-vhh.toml for VHH Design using only the inputs and settings I provide.
+Ask for any missing required fields or file paths without guessing values or changing task defaults.
+Run hl check my-vhh.toml and report the resolved inputs, planned backend, steps, and output directory.
+Stop after the check; do not run the task or report this check as a completed run.
+```
+
+</details>
+
+| Field | Description |
+| --- | --- |
+| `target` | Fixed target protein FASTA file (single- or multi-chain) or direct sequence |
+| `vhh` | Starting single-chain VHH FASTA file or direct sequence |
+| `editable` | Manually annotated CDR positions to edit (no automatic CDR detection) |
+
+Relative paths resolve from the TOML file, and outputs are written under the current directory. A single-entry FASTA keeps an uppercase chain letter such as `>A` and uses the default chain ID for ordinary titles, while a multi-entry FASTA uses the first word of each header as the chain ID.
+
+Positions in `editable` are 1-based and include both ends on the VHH chain, such as `"31-34"` or `"B:31-34,52-56"`. See [Inputs](../../docs/user-guide/inputs.md) for format details.
+
+## Run and read results
 
 ```bash
-hallucination-lab-vhh run \
-  --weights "$AF3_WEIGHTS" \
-  --set 'run.root_seed=7' \
-  --set 'loss.params.cdr_localization_weight=0.4' \
-  --output ./runs/vhh_s7
+hl check my-vhh.toml
 ```
 
-## Loss and tunable defaults
+Continue only if the final line starts with `Native available` or `Native and Balanced CUDA available`. Stop on any other message such as `Static checks only`.
 
-`VhhDesignLoss` (`hallucination_lab.applications.vhh.hdc_loss`) combines three coordinate-free HDC distogram terms (`total = 0.50 * patch_contact + 0.30 * cdr_localization + 0.20 * intra_consistency`, with each NLL normalized by `ln(64)`):
+```bash
+hl run my-vhh.toml
+```
 
-| Term | Default weight | Key tunable defaults | Meaning |
-| --- | ---: | --- | --- |
-| `patch_contact` | `0.50` | `hotspot_cutoff_A = 20.0`, `hotspot_top_k = 10` | Target hotspot (or full target if omitted) to VHH CDR top-k contact NLL / `ln(64)` |
-| `cdr_localization` | `0.30` | `framework_cutoff_A = 20.0`, `framework_top_k = 10`, `framework_margin = 1.0` | Framework contact avoidance hinge `relu(margin - framework_contact_nll)` / `ln(64)` |
-| `intra_consistency` | `0.20` | `intra_cutoff_A = 14.0`, `intra_top_k = 2`, `intra_seqsep = 9` | Intra-VHH long-range contact NLL / `ln(64)` |
+<details>
+<summary>AI prompt · Check and run</summary>
 
-Default weights, distance cutoffs, top-k counts, and margins can be adjusted in `[loss.params]` or via `--set 'loss.params.<key>=...'` (pass weights directly to `build_vhh_config(...)` and other loss fields via `overrides`). Optimization outputs discrete sequences and distogram predictions.
+```text
+Read examples/vhh/README.md and activate .venv.
+Run hl check my-vhh.toml first. Continue to hl run my-vhh.toml only if the final line starts with "Native available" or "Native and Balanced CUDA available".
+If validation fails, resolve it with me first. On any other message such as "Static checks only", stop and report it without running.
+Wait for completion, verify report.md and sequences.fasta in the actual output directory printed by the command, and report the status, output directory, and both paths. If it fails, report the error and stop.
+```
 
-## Outputs
+</details>
 
-After `export --format markdown`, start with `./exports/vhh_s0/report.md`. Structured outputs live in the same directory:
+The first run writes to `runs/my-vhh/`. Running the same name again without `--resume` creates `runs/my-vhh-1/`, `runs/my-vhh-2/`, and so on instead of overwriting earlier results; the terminal prints the actual directory. Use `hl status <dir>` to check progress or read a saved run.
 
-- `summary.json`: run status, chain assignments, and the `final` and `best` discrete sequences and scores.
-  - `final` is the sequence from the last completed step (`commit 100` under the default 40+40+20 schedule).
-  - `best` is the sequence with the lowest discrete evaluation score across comparable commits (`0..N`), breaking ties by the earliest step.
-- `history.json`: per-step optimization and evaluation scores, including `patch_contact`, `cdr_localization`, `intra_consistency`, and unnormalized diagnostics (`hotspot_cdr_nll`, `framework_contact_nll`, `framework_avoid_nll`, `intra_nll`).
-- `resolved_config.json` and `distograms/`: effective config and exported distogram arrays. Actual backend execution and any JAX fallback are recorded in `runs/vhh_s0/revisions/manifest_*.json` and `report.md`.
+- `report.md` shows run status, scores, **Final** (last step), and **Best** (best-scoring step). See [Example output](../../docs/user-guide/report.md).
+- `sequences.fasta` contains the **Final** and **Best** sequences.
+- `summary.json`, `history.json`, and `resolved.toml` store structured metrics, step history, and the resolved configuration.
 
-## Reference
+> **AI prompt · Check status and explain report:** Run `hl status` on my output directory, then read `report.md` and `sequences.fasta`. Summarize the status, actual directory, **Final** and **Best** steps and scores, and whether their sequences match. Read-only; do not start, resume, or modify any run.
 
-Complex and sequences from RCSB PDB [6JB8](https://www.rcsb.org/structure/6JB8) ([Akiba et al., *Scientific Reports*, 2019](https://doi.org/10.1038/s41598-019-50722-y)); HEL sequence corresponds to UniProt `P00698`.
+## References
+
+- Built-in HEL and D3-L11 complex from RCSB PDB [6JB8](https://www.rcsb.org/structure/6JB8) ([Akiba et al., *Scientific Reports*, 2019](https://doi.org/10.1038/s41598-019-50722-y)), HEL corresponds to UniProt `P00698`.
+
+[All tasks](../README.md) · [Installation](../../docs/getting-started/install.md) · [Inputs](../../docs/user-guide/inputs.md) · [Running](../../docs/user-guide/running.md) · [Results](../../docs/user-guide/results.md) · [简体中文](README.zh-CN.md)

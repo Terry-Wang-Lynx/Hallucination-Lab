@@ -1,7 +1,5 @@
 # SBP contacts by ligand size
 
-[Method](../method.md) · [中文方法](../method.zh-CN.md) · [Figure 2](../figures/sbp-public-atlas-evidence.svg) · [All 271 positions](ligand_size_contacts.tsv) · [Per-complex data](ligand_size_observations.tsv)
-
 Nine positions were frequent contacts in all three groups, six on the N-lobe and three on the C-lobe. The labels refer to the structure of *E. coli* RbsB ([2DRI](https://www.rcsb.org/structure/2DRI), chain A). At the same spatial position, another protein may have a different amino acid.
 
 ## Sample
@@ -112,3 +110,5 @@ python3 examples/sbp/data/recompute.py --check
 ```
 
 </details>
+
+[Multi-state Design](../README.md) · [Method](../method.md) · [Figure 2](../figures/sbp-public-atlas-evidence.svg) · [All 271 positions](ligand_size_contacts.tsv) · [Per-complex data](ligand_size_observations.tsv) · [简体中文](README.zh-CN.md)

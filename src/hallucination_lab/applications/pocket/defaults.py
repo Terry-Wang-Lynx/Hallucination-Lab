@@ -233,26 +233,15 @@ def build_pocket_config(
 
     lig_chains: list[dict[str, Any]] = []
     used_ids = set(prot_seq_by_id.keys())
-    user_ccd_mmcifs: list[str] = []
-    user_ccd_paths: list[str] = []
     default_lig_letters = "CDEFGHIJKLMNOPQRSTUVWXYZ"
     for idx, raw_lig in enumerate(raw_ligands):
         fallback_cid = next((ch for ch in default_lig_letters if ch not in used_ids), f"L{idx + 1}")
-        lchain, ummcif, upath = build_ligand_chain(raw_lig, default_chain_id=fallback_cid, field=f"ligands[{idx}]", phase=_PHASE)
+        lchain = build_ligand_chain(raw_lig, default_chain_id=fallback_cid, field=f"ligands[{idx}]", phase=_PHASE)
         cid = str(lchain["chain_id"])
         if cid in used_ids:
             raise cfg_err(_PHASE, f"ligands[{idx}].chain_id", f"Duplicate chain_id {cid!r} across protein/ligand chains.")
         used_ids.add(cid)
         lig_chains.append(lchain)
-        if ummcif is not None:
-            user_ccd_mmcifs.append(ummcif)
-        if upath is not None:
-            user_ccd_paths.append(upath)
-
-    if user_ccd_mmcifs and user_ccd_paths:
-        raise cfg_err(_PHASE, "ligands", "Cannot mix inline user_ccd_mmcif and user_ccd_path across ligands.")
-    if len(user_ccd_paths) > 1 and len(set(user_ccd_paths)) > 1:
-        raise cfg_err(_PHASE, "ligands", "Multiple distinct user_ccd_path files are not supported in one state; pass inline user_ccd_mmcif or one combined CCD file.")
     lig_ids = [str(c["chain_id"]) for c in lig_chains]
 
     # Resolve optional scaffold reference pairs
@@ -343,11 +332,6 @@ def build_pocket_config(
         "chains": [*prot_chains, *lig_chains],
         "design_bindings": bindings,
     }
-    if user_ccd_mmcifs:
-        state["user_ccd_mmcif"] = "\n".join(user_ccd_mmcifs)
-    elif user_ccd_paths:
-        state["user_ccd_path"] = user_ccd_paths[0]
-
     if token_buckets is not None:
         if token_buckets:
             state["token_buckets"] = [pos_int(b, "token_buckets", _PHASE) for b in token_buckets]

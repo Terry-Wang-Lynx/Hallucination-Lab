@@ -42,15 +42,15 @@ from hallucination_lab.contracts import (
     PrecisionPolicy,
     StateForwardOutput,
 )
-from hallucination_lab.core.inputs import (
+from hallucination_lab.engine.inputs import (
     LigandChainInput,
     ProblemInputSpec,
     ProteinChainInput,
     StateInputSpec,
 )
-from hallucination_lab.core.loss import FunctionalLoss
-from hallucination_lab.core.optimizer import AdamOptimizer
-from hallucination_lab.core.schedule import ParamCurve, PhasedSchedule, SchedulePhaseSpec
+from hallucination_lab.engine.loss import FunctionalLoss
+from hallucination_lab.engine.optimizer import AdamOptimizer
+from hallucination_lab.engine.schedule import ParamCurve, PhasedSchedule, SchedulePhaseSpec
 
 
 def build_reference_problem(precision_policy: PrecisionPolicy, seed: int) -> ProblemInputSpec:
@@ -288,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
         mode_label = "cpu_contract_demo_toy_adapter_NOT_AF3"
         adapter: Any = _CpuContractDemoAdapter(precision_policy=policy)
     else:
-        from hallucination_lab.core.af3_adapter import AF3Adapter
+        from hallucination_lab.backends.af3_adapter import AF3Adapter
 
         mode_label = "real_af3_trunk_distogram"
         adapter = AF3Adapter.from_weights(args.weights, precision_policy=policy)

@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "hallucination-lab"
-version = "0.2.0.dev0"
+version = "1.0.0"
 description = "Protein sequence design engine powered by AlphaFold 3 distograms."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -15,19 +15,14 @@ dependencies = [
     "ml-dtypes>=0.5.4",
     "numpy>=2.4.1,<3",
     "rdkit==2025.9.4",
+    "tomli-w==1.2.0",
 ]
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 
 [project.scripts]
+hl = "hallucination_lab.commands:main"
 hallucination-lab = "hallucination_lab.cli:cli_entrypoint"
-hallucination-lab-sbp = "hallucination_lab.applications.sbp.cli:cli_entrypoint"
-hallucination-lab-vhh = "hallucination_lab.applications.vhh.cli:cli_entrypoint"
-hallucination-lab-binder = "hallucination_lab.applications.binder.cli:cli_entrypoint"
-hallucination-lab-pocket = "hallucination_lab.applications.pocket.cli:cli_entrypoint"
-hallucination-lab-multichain = "hallucination_lab.applications.multichain.cli:cli_entrypoint"
-hallucination-lab-denovo = "hallucination_lab.applications.denovo.cli:cli_entrypoint"
-hallucination-lab-ligand-binder = "hallucination_lab.applications.ligand_binder.cli:cli_entrypoint"
 
 [dependency-groups]
 dev = [
@@ -37,7 +32,7 @@ dev = [
 [tool.uv.build-backend]
 module-name = "hallucination_lab"
 module-root = "src"
-source-include = ["cuda/**", "docs/**", "examples/**", "AGENTS.md", "README.zh-CN.md", "CITATION.cff"]
+source-include = ["install.sh", "uv.lock", "cuda/**", "docs/**", "examples/**", "AGENTS.md", "AGENTS.zh-CN.md", "README.zh-CN.md", "CITATION.cff"]
 source-exclude = ["**/__pycache__/**", "**/*.pyc", "**/*.pyo"]
 
 [tool.pytest.ini_options]

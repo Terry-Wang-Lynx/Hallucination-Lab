@@ -1,0 +1,202 @@
+# Standard Hallucination Lab v1 configuration for SBP Hallucination (RbsB-Cortisol).
+# This fixture uses deterministic initial logits, without the seeded noise of the preset.
+version = 1
+
+[run]
+root_seed = 0
+vjp_mode = "auto"
+return_aux_embeddings = false
+retain_distograms = true
+
+[model]
+# Engine defaults resolve to balanced_cuda + tf32; override via --precision / --implementation / --cuda-grad-precision.
+backend = "af3"
+weights_path = "/path/to/af3.bin"
+num_msa = 2
+msa_sampling = "fixed"
+remat_pairformer = true
+remat_recycle = true
+execution_mode = "auto"
+
+[eval]
+atomic_feature_mode = "dynamic_argmax"
+recycle_count = 10
+rng_policy = "fixed"
+
+[problem]
+init_mode = "sequence"
+init_sequence_logit = 1.0
+
+[problem.design_vars]
+sbp_site = 100
+
+[problem.init_sequences]
+sbp_site = "LVVSTLNNPFFVDSQNNPAKELLINPTDSDAVGITLDRQATKASDNVLGELQGIAGTSAARERQPADFDRIKGLNVFAQNDEMAFDGTPDGEIAQLPDQI"
+
+[[problem.states]]
+state_id = "sbp_apo"
+token_buckets = [304]
+feature_seed = 101
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "A"
+business_entity_id = "rbsb_chain_a"
+sequence = "KDTIALVVSTLNNPFFVSLKDGAQKEADKLGYNLVVLDSQNNPAKELANVQDLTVRGTKILLINPTDSDAVGNAVKMANQANIPVITLDRQATKGEVVSHIASDNVLGGKIAGDYIAKKAGEGAKVIELQGIAGTSAARERGEGFQQAVAAHKFNVLASQPADFDRIKGLNVMQNLLTAHPDVQAVFAQNDEMALGALRALQTAGKSDVMVVGFDGTPDGEKAVNDGKLAATIAQLPDQIGAKGVETADKVLKGEKVQAKYPVDLKLVVKQ"
+unpaired_msa = ""
+paired_msa = ""
+templates = []
+
+[[problem.states.design_bindings]]
+var_id = "sbp_site"
+var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99]
+chain_id = "A"
+residue_indices = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 85, 86, 87, 88, 89, 90, 91, 92, 93, 101, 102, 103, 104, 105, 106, 107, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 186, 187, 188, 189, 190, 191, 192, 193, 213, 214, 215, 216, 217, 218, 219, 220, 232, 233, 234, 235, 236, 237, 238, 239]
+
+[[problem.states]]
+state_id = "sbp_holo"
+token_buckets = [304]
+feature_seed = 101
+
+[[problem.states.chains]]
+kind = "protein"
+chain_id = "A"
+business_entity_id = "rbsb_chain_a"
+sequence = "KDTIALVVSTLNNPFFVSLKDGAQKEADKLGYNLVVLDSQNNPAKELANVQDLTVRGTKILLINPTDSDAVGNAVKMANQANIPVITLDRQATKGEVVSHIASDNVLGGKIAGDYIAKKAGEGAKVIELQGIAGTSAARERGEGFQQAVAAHKFNVLASQPADFDRIKGLNVMQNLLTAHPDVQAVFAQNDEMALGALRALQTAGKSDVMVVGFDGTPDGEKAVNDGKLAATIAQLPDQIGAKGVETADKVLKGEKVQAKYPVDLKLVVKQ"
+unpaired_msa = ""
+paired_msa = ""
+templates = []
+
+[[problem.states.chains]]
+kind = "ligand"
+chain_id = "C"
+business_entity_id = "cortisol_hcy"
+ligand_kind = "ccd"
+ccd_ids = ["HCY"]
+
+[[problem.states.design_bindings]]
+var_id = "sbp_site"
+var_indices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99]
+chain_id = "A"
+residue_indices = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 85, 86, 87, 88, 89, 90, 91, 92, 93, 101, 102, 103, 104, 105, 106, 107, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 186, 187, 188, 189, 190, 191, 192, 193, 213, 214, 215, 216, 217, 218, 219, 220, 232, 233, 234, 235, 236, 237, 238, 239]
+
+[loss]
+id = "hallucination_lab.applications.sbp.design_loss"
+version = "1.0.0"
+direction = "minimize"
+comparability_scope = "hallucination_lab.applications.sbp.design_loss.v1"
+
+[loss.params]
+preset = "rbsb_cortisol"
+apo_state_id = "sbp_apo"
+holo_state_id = "sbp_holo"
+protein_chain_id = "A"
+ligand_chain_id = "C"
+var_id = "sbp_site"
+apo_enabled = true
+apo_tau = 0.02
+holo_enabled = true
+holo_tau = 0.5
+holo_weight = 2.734626765322389
+holo_exclude_first_bin = true
+hinge_enabled = true
+hinge_coefficient = 0.0075
+
+[schedule]
+kind = "phased"
+terminal_rule = "last_phase_end"
+
+[[schedule.phases]]
+phase_id = "raw_to_soft"
+steps = 40
+mode = "auto"
+alpha = 2.0
+temperature = 1.0
+hard_weight = 0.0
+learning_rate = 0.12
+temp_lr_scaling = true
+recycle_count = 10
+recycle_grad_mode = "last_only"
+atomic_feature_mode = "dynamic_argmax"
+bias_placement = "pre_temp"
+discrete_projection_mode = "logits_argmax"
+ste_backend = "softmax"
+logits_mask_zero = true
+token_seq_source = "pseudo"
+msa_query_source = "pseudo"
+profile_source = "pseudo"
+msa_query_grad = true
+profile_grad = true
+loss_params = { hard = 0.0 }
+
+[schedule.phases.soft_weight]
+start = 0.0
+end = 1.0
+curve = "linear"
+endpoint_convention = "colabdesign_1based"
+
+[[schedule.phases]]
+phase_id = "anneal"
+steps = 40
+mode = "auto"
+alpha = 2.0
+soft_weight = 1.0
+hard_weight = 0.0
+learning_rate = 0.10
+temp_lr_scaling = true
+recycle_count = 10
+recycle_grad_mode = "last_only"
+atomic_feature_mode = "dynamic_argmax"
+bias_placement = "pre_temp"
+discrete_projection_mode = "logits_argmax"
+ste_backend = "softmax"
+logits_mask_zero = true
+token_seq_source = "pseudo"
+msa_query_source = "pseudo"
+profile_source = "pseudo"
+msa_query_grad = true
+profile_grad = true
+loss_params = { hard = 0.0 }
+
+[schedule.phases.temperature]
+start = 1.0
+end = 0.2
+curve = "quadratic_decay"
+endpoint_convention = "colabdesign_1based"
+
+[[schedule.phases]]
+phase_id = "hard_ste"
+steps = 20
+mode = "hard"
+alpha = 2.0
+temperature = 0.2
+soft_weight = 1.0
+hard_weight = 1.0
+learning_rate = 0.05
+temp_lr_scaling = true
+recycle_count = 10
+recycle_grad_mode = "last_only"
+atomic_feature_mode = "dynamic_argmax"
+bias_placement = "pre_temp"
+discrete_projection_mode = "logits_argmax"
+ste_backend = "softmax"
+logits_mask_zero = true
+token_seq_source = "pseudo"
+msa_query_source = "pseudo"
+profile_source = "pseudo"
+msa_query_grad = true
+profile_grad = true
+loss_params = { hard = 1.0 }
+
+[optimizer]
+id = "hallucination_lab.sgd"
+version = "1.0.0"
+
+[optimizer.params]
+learning_rate = 0.12
+momentum = 0.0
+nesterov = false
+weight_decay = 0.0
+norm_seq_grad = true
+grad_norm_eps = 1e-7
+norm_seq_grad_scope = "per_var"

@@ -26,7 +26,6 @@ __all__ = [
     "export",
     "get_preset_digest",
     "load_preset_data",
-    "main",
     "normalize_multichain_loss_params",
     "normalize_symmetry_spec",
     "resume",
@@ -68,7 +67,6 @@ _LAZY: dict[str, tuple[str, str]] = {
     "score": ("hallucination_lab.applications.multichain.api", "score"),
     "status": ("hallucination_lab.applications.multichain.api", "status"),
     "stop": ("hallucination_lab.applications.multichain.api", "stop"),
-    "main": ("hallucination_lab.applications.multichain.cli", "main"),
 }
 
 

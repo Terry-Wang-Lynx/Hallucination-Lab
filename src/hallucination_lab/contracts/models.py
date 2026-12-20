@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 from enum import Enum
+from numbers import Integral
 from types import MappingProxyType
 from typing import Any, Final, Literal, Mapping, Protocol, Sequence, TypeAlias, runtime_checkable
 
@@ -229,8 +230,11 @@ class DesignBinding:
     def __post_init__(self) -> None:
         _require_non_empty_str("var_id", self.var_id)
         _require_non_empty_str("chain_id", self.chain_id)
-        object.__setattr__(self, "var_indices", tuple(int(i) for i in self.var_indices))
-        object.__setattr__(self, "residue_indices", tuple(int(i) for i in self.residue_indices))
+        for name in ("var_indices", "residue_indices"):
+            indices = tuple(getattr(self, name))
+            if any(isinstance(i, bool) or not isinstance(i, Integral) for i in indices):
+                raise ValueError(f"DesignBinding.{name} must contain only integers.")
+            object.__setattr__(self, name, tuple(int(i) for i in indices))
         if not self.var_indices or len(self.var_indices) != len(self.residue_indices):
             raise ValueError(
                 "DesignBinding requires non-empty equal-length var_indices and residue_indices."
@@ -756,7 +760,7 @@ class StateStepFeatures:
     """In-trace AF3 Trunk+Distogram input tensors assembled for one state (v=1).
 
     Passed alongside ``StepAtomMap`` and ``ModelIdentityFeatures`` into
-    ``AF3Adapter.forward``. Use ``core.pytree.pack_step_features`` when crossing
+    ``AF3Adapter.forward``. Use ``engine.pytree.pack_step_features`` when crossing
     JAX ``jit``/``vjp`` boundaries so dynamic digests never enter compile keys.
     """
 
@@ -821,7 +825,7 @@ class DistogramOutput:
 class StateForwardOutput:
     """Single-state AF3 Trunk + Distogram output (without Diffusion, v=1).
 
-    In Two-Pass VJP, ``core.pytree.pack_forward_output`` extracts ALL
+    In Two-Pass VJP, ``engine.pytree.pack_forward_output`` extracts ALL
     differentiable leaves (``distogram.{logits,probs,contact_probs}`` plus any
     differentiable tensors inside ``aux_outputs``) so Loss cotangents are never
     dropped.
@@ -903,6 +907,7 @@ class LossInput:
     seq_rep: SeqRepresentation | None
     sched_params: Mapping[str, Any]
     loss_cfg: Mapping[str, Any]
+    step_index: int | None = None  # Discrete evaluation is independent of optimization time.
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)

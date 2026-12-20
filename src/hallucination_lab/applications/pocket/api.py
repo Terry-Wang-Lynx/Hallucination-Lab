@@ -38,8 +38,6 @@ def build_pocket_batch_config(
 
 POCKET_APP_SPEC = AppSpec(
     app_name="pocket",
-    prog="hallucination-lab-pocket",
-    description="Pocket Design application (built-in NTF2 8UQF + cortisol default; supports new pockets, multi-ligand, and multi-chain pockets).",
     loss_id=POCKET_LOSS_ID,
     loss_locator=POCKET_LOSS_LOCATOR,
     default_loss_ref=POCKET_DEFAULT_LOSS_REF,

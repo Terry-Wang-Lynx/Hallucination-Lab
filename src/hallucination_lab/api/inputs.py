@@ -10,7 +10,7 @@ Input and candidate parsing subsystem under ``api/``. Handles:
 * Schedule and ``EvalProtocol`` construction from resolved v1 configs.
 
 Dependencies: stdlib, ``contracts``, ``config``, and ``storage`` (NumPy and
-``core.*`` are imported lazily inside functions; zero eager heavy imports).
+``engine.*`` are imported lazily inside functions; zero eager heavy imports).
 """
 
 from __future__ import annotations
@@ -139,7 +139,7 @@ def build_candidate_from_var_seqs(
     Keep the prepared fixed residues and ligand digests. For a standalone
     score with no editable residues, pass an empty ``var_seqs`` mapping.
     """
-    from hallucination_lab.core.multistate import resolve_state_binding_indices
+    from hallucination_lab.engine.multistate import resolve_state_binding_indices
     import numpy as np
 
     space = prepared.design_space
@@ -262,7 +262,7 @@ def build_fixed_candidate(prepared: PreparedProblem) -> DiscreteCandidate:
 def _ensure_prepared_problem(problem: Any) -> PreparedProblem:
     if isinstance(problem, PreparedProblem):
         return problem
-    from hallucination_lab.core.inputs import InputPrepare, ProblemInputSpec
+    from hallucination_lab.engine.inputs import InputPrepare, ProblemInputSpec
 
     if isinstance(problem, ProblemInputSpec):
         return InputPrepare().prepare(problem)
@@ -616,11 +616,10 @@ def _build_problem_input_spec(
     precision_policy: PrecisionPolicy,
     allow_zero_design_vars: bool = False,
     from_snapshot_problem_doc: Mapping[str, Any] | None = None,
-    parent_run_dir: Path | None = None,
 ) -> tuple[Any, dict[str, Any], dict[str, bytes]]:
-    """Build ``core.inputs.ProblemInputSpec`` and a self-contained ``problem_spec_doc``."""
+    """Build ``engine.inputs.ProblemInputSpec`` and a self-contained ``problem_spec_doc``."""
     import numpy as np  # noqa: PLC0415
-    from hallucination_lab.core.inputs import (  # noqa: PLC0415
+    from hallucination_lab.engine.inputs import (  # noqa: PLC0415
         LigandChainInput,
         ProblemInputSpec,
         ProteinChainInput,
@@ -1022,7 +1021,7 @@ def _validate_prepared_init_vars_finite(
 
 def _to_param_curve_or_val(val: Any) -> Any:
     if isinstance(val, Mapping):
-        from hallucination_lab.core.schedule import ParamCurve  # noqa: PLC0415
+        from hallucination_lab.engine.schedule import ParamCurve  # noqa: PLC0415
 
         return ParamCurve(
             start=float(val["start"]),
@@ -1044,9 +1043,9 @@ def _resolve_bias_numpy_dtype(
     eff_name = precision_policy.param_dtype if precision_policy is not None else param_dtype_name
     if eff_name is None or eff_name == "float64":
         return np.float64
-    # core/schedule.py:_canonicalize_for_digest requires .tolist() to emit standard Python floats
+    # engine/schedule.py:_canonicalize_for_digest requires .tolist() to emit standard Python floats
     # (ml_dtypes.bfloat16 is not a Python float). float32 is exact for float32 and lossless for bfloat16,
-    # and core/pytree.py:normalize_aa_bias casts explicitly to PrecisionPolicy.param_dtype.
+    # and engine/pytree.py:normalize_aa_bias casts explicitly to PrecisionPolicy.param_dtype.
     if eff_name in ("float32", "bfloat16"):
         return np.float32
     return np.float64
@@ -1159,7 +1158,7 @@ def _build_schedule_phase_spec(
     precision_policy: PrecisionPolicy | None = None,
     param_dtype_name: str | None = None,
 ) -> Any:
-    from hallucination_lab.core.schedule import SchedulePhaseSpec  # noqa: PLC0415
+    from hallucination_lab.engine.schedule import SchedulePhaseSpec  # noqa: PLC0415
 
     return SchedulePhaseSpec(
         phase_id=str(raw["phase_id"]),
@@ -1267,7 +1266,7 @@ def _build_schedule(
     precision_policy: PrecisionPolicy | None = None,
 ) -> tuple[ScheduleProtocol, dict[str, Any]]:
     """Build ``ScheduleProtocol`` from resolved ``[schedule]`` configuration."""
-    from hallucination_lab.core.schedule import (  # noqa: PLC0415
+    from hallucination_lab.engine.schedule import (  # noqa: PLC0415
         AdaptivePlateauSchedule,
         PhasedSchedule,
         bindcraft2_3stage_schedule,
@@ -1372,7 +1371,7 @@ def _build_schedule(
         )
     else:
         sched = base_sched
-    from hallucination_lab.core.schedule import get_schedule_spec_digest  # noqa: PLC0415
+    from hallucination_lab.engine.schedule import get_schedule_spec_digest  # noqa: PLC0415
 
     sched_dig = get_schedule_spec_digest(sched, phase="schedule.spec_digest") or ""
     return sched, {
@@ -1486,7 +1485,7 @@ def _bind_candidate_to_problem(
     required: bool,
 ) -> DiscreteCandidate | None:
     """Bind a pre-parsed candidate against ``PreparedProblem`` with contract and integrity checks."""
-    from hallucination_lab.core.engine import validate_discrete_candidate_against_problem  # noqa: PLC0415
+    from hallucination_lab.engine.loop import validate_discrete_candidate_against_problem  # noqa: PLC0415
 
     if parsed_candidate is None:
         if not prepared.design_space.vars:

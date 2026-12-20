@@ -40,11 +40,6 @@ def build_denovo_batch_config(
 
 DENOVO_APP_SPEC = AppSpec(
     app_name="denovo",
-    prog="hallucination-lab-denovo",
-    description=(
-        "De novo Design application (built-in 100-aa single-chain default; supports de novo "
-        "length design, full or partial sequence redesign, fixed residues, MSA/templates, and optional helix bias)."
-    ),
     loss_id=DENOVO_LOSS_ID,
     loss_locator=DENOVO_LOSS_LOCATOR,
     default_loss_ref=DENOVO_DEFAULT_LOSS_REF,

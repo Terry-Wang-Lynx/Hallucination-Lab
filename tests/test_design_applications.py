@@ -1,4 +1,4 @@
-"""Default-precision unit, preset, config, structure-parser, boundary, and CLI/API tests for VHH, Binder, and Pocket applications.
+"""Default-precision unit, preset, config, structure-parser, boundary, and API tests for VHH, Binder, and Pocket applications.
 
 FP64 exact NumPy parity and finite-difference gradient tests live in
 ``tests/test_design_applications_fp64.py`` so FP64 and default-precision suites
@@ -7,7 +7,6 @@ can run in separate Python processes without ``jax_enable_x64`` leakage.
 
 from __future__ import annotations
 
-import io
 import copy
 import json
 import os
@@ -125,23 +124,19 @@ for mod in (
     "hallucination_lab.applications.vhh.defaults",
     "hallucination_lab.applications.vhh.loss",
     "hallucination_lab.applications.vhh.api",
-    "hallucination_lab.applications.vhh.cli",
     "hallucination_lab.applications.binder",
     "hallucination_lab.applications.binder.defaults",
     "hallucination_lab.applications.binder.loss",
     "hallucination_lab.applications.binder.api",
-    "hallucination_lab.applications.binder.cli",
     "hallucination_lab.applications.pocket",
     "hallucination_lab.applications.pocket.structure",
     "hallucination_lab.applications.pocket.defaults",
     "hallucination_lab.applications.pocket.loss",
     "hallucination_lab.applications.pocket.api",
-    "hallucination_lab.applications.pocket.cli",
     "hallucination_lab.applications.multichain",
     "hallucination_lab.applications.multichain.defaults",
     "hallucination_lab.applications.multichain.loss",
     "hallucination_lab.applications.multichain.api",
-    "hallucination_lab.applications.multichain.cli",
 ):
     importlib.import_module(mod)
 leaked = [m for m in {FORBIDDEN_EAGER!r} if m in sys.modules]
@@ -159,7 +154,7 @@ assert not leaked, f"Eager heavy imports leaked: {{leaked}}"
 # 2. Presets, 4-Backend Resolution, Error Pinpointing, & Structure Parser (No JAX)
 # =============================================================================
 
-def test_vhh_preset_all_implementations_and_cli_check(tmp_path: Path) -> None:
+def test_vhh_preset_all_implementations_and_batch_check(tmp_path: Path) -> None:
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
 
@@ -184,7 +179,7 @@ def test_vhh_preset_all_implementations_and_cli_check(tmp_path: Path) -> None:
         r = resolve_config(config=cfg, overrides={"model": {"implementation": impl}}, operation="run")
         assert r.effective["model"]["implementation"] == impl
 
-    toml_p = REPO_ROOT / "examples/vhh/hel_d3l11.toml"
+    toml_p = REPO_ROOT / "tests/fixtures/applications/vhh/hel_d3l11.toml"
     r_toml = resolve_config(config_path=toml_p, overrides={"model": {"weights_path": str(fake_w)}}, operation="run")
     assert r_toml.effective["loss"]["id"] == vhh.VHH_LOSS_ID
     assert r_toml.effective["model"]["implementation"] == "balanced_cuda"
@@ -194,22 +189,17 @@ def test_vhh_preset_all_implementations_and_cli_check(tmp_path: Path) -> None:
     assert exc_info.value.diagnostic.code == ErrorCode.CONFIG
     assert exc_info.value.diagnostic.field == "editable_residues_1based"
 
-    buf_out, buf_err = io.StringIO(), io.StringIO()
-    code = vhh.main(["show-config", "--weights", str(fake_w)], stdout=buf_out, stderr=buf_err)
-    assert code == 0, buf_err.getvalue()
-    assert json.loads(buf_out.getvalue())["loss"]["id"] == vhh.VHH_LOSS_ID
-
+    assert cfg["loss"]["id"] == vhh.VHH_LOSS_ID
     out_batch = tmp_path / "vhh_batch_not_created"
-    buf_out, buf_err = io.StringIO(), io.StringIO()
-    code = vhh.main(["check", "--operation", "batch", "--seeds", "0,1", "--weights", str(fake_w), "--output", str(out_batch)], stdout=buf_out, stderr=buf_err)
-    assert code == 0, buf_err.getvalue()
+    doc = receipt_to_dict(vhh.check(
+        target_operation="batch", seeds="0,1", weights_path=fake_w, inputs={"output_dir": str(out_batch)},
+    ))
     assert not out_batch.exists()
-    doc = json.loads(buf_out.getvalue())
     assert doc["request_status"] == "DONE"
     assert len(doc["payload"]["batch_preview"]["backend_plan"]["tasks"]) == 2
 
 
-def test_binder_preset_all_implementations_and_cli_check(tmp_path: Path) -> None:
+def test_binder_preset_all_implementations_and_batch_check(tmp_path: Path) -> None:
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
 
@@ -221,25 +211,20 @@ def test_binder_preset_all_implementations_and_cli_check(tmp_path: Path) -> None
     for impl in ("native", "balanced_jax", "balanced_cuda", "fast"):
         assert resolve_config(config=cfg, overrides={"model": {"implementation": impl}}, operation="run").effective["model"]["implementation"] == impl
 
-    r_toml = resolve_config(config_path=REPO_ROOT / "examples/binder/hel_binder.toml", overrides={"model": {"weights_path": str(fake_w)}}, operation="run")
+    r_toml = resolve_config(config_path=REPO_ROOT / "tests/fixtures/applications/binder/hel_binder.toml", overrides={"model": {"weights_path": str(fake_w)}}, operation="run")
     assert r_toml.effective["loss"]["id"] == binder.BINDER_LOSS_ID
 
-    buf_out, buf_err = io.StringIO(), io.StringIO()
-    code = binder.main(["show-config", "--weights", str(fake_w)], stdout=buf_out, stderr=buf_err)
-    assert code == 0, buf_err.getvalue()
-    assert json.loads(buf_out.getvalue())["loss"]["id"] == binder.BINDER_LOSS_ID
-
+    assert cfg["loss"]["id"] == binder.BINDER_LOSS_ID
     out_batch = tmp_path / "binder_batch_not_created"
-    buf_out, buf_err = io.StringIO(), io.StringIO()
-    code = binder.main(["check", "--operation", "batch", "--seeds", "0,1", "--weights", str(fake_w), "--output", str(out_batch)], stdout=buf_out, stderr=buf_err)
-    assert code == 0, buf_err.getvalue()
+    doc = receipt_to_dict(binder.check(
+        target_operation="batch", seeds="0,1", weights_path=fake_w, inputs={"output_dir": str(out_batch)},
+    ))
     assert not out_batch.exists()
-    doc = json.loads(buf_out.getvalue())
     assert doc["request_status"] == "DONE"
     assert len(doc["payload"]["batch_preview"]["backend_plan"]["tasks"]) == 2
 
 
-def test_pocket_preset_structure_parser_and_cli_check(tmp_path: Path) -> None:
+def test_pocket_preset_structure_parser_and_batch_check(tmp_path: Path) -> None:
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
 
@@ -256,7 +241,7 @@ def test_pocket_preset_structure_parser_and_cli_check(tmp_path: Path) -> None:
     for impl in ("native", "balanced_jax", "balanced_cuda", "fast"):
         assert resolve_config(config=cfg, overrides={"model": {"implementation": impl}}, operation="run").effective["model"]["implementation"] == impl
 
-    r_toml = resolve_config(config_path=REPO_ROOT / "examples/pocket/ntf2_cortisol.toml", overrides={"model": {"weights_path": str(fake_w)}}, operation="run")
+    r_toml = resolve_config(config_path=REPO_ROOT / "tests/fixtures/applications/pocket/ntf2_cortisol.toml", overrides={"model": {"weights_path": str(fake_w)}}, operation="run")
     assert r_toml.effective["loss"]["id"] == pocket.POCKET_LOSS_ID
 
     # Synthetic multi-chain PDB reference parser test
@@ -281,17 +266,12 @@ def test_pocket_preset_structure_parser_and_cli_check(tmp_path: Path) -> None:
     assert exc_mis.value.diagnostic.code == ErrorCode.CONFIG
     assert exc_mis.value.diagnostic.field == "reference_structure"
 
-    buf_out, buf_err = io.StringIO(), io.StringIO()
-    code = pocket.main(["show-config", "--weights", str(fake_w)], stdout=buf_out, stderr=buf_err)
-    assert code == 0, buf_err.getvalue()
-    assert json.loads(buf_out.getvalue())["loss"]["id"] == pocket.POCKET_LOSS_ID
-
+    assert cfg["loss"]["id"] == pocket.POCKET_LOSS_ID
     out_batch = tmp_path / "pocket_batch_not_created"
-    buf_out, buf_err = io.StringIO(), io.StringIO()
-    code = pocket.main(["check", "--operation", "batch", "--seeds", "0,1", "--weights", str(fake_w), "--output", str(out_batch)], stdout=buf_out, stderr=buf_err)
-    assert code == 0, buf_err.getvalue()
+    doc = receipt_to_dict(pocket.check(
+        target_operation="batch", seeds="0,1", weights_path=fake_w, inputs={"output_dir": str(out_batch)},
+    ))
     assert not out_batch.exists()
-    doc = json.loads(buf_out.getvalue())
     assert doc["request_status"] == "DONE"
     assert len(doc["payload"]["batch_preview"]["backend_plan"]["tasks"]) == 2
 
@@ -546,7 +526,7 @@ def test_init_mode_and_problem_overrides_across_all_three_apps(tmp_path: Path) -
 # 3. Default-Precision End-to-End CPU Engine Tests (Mock Adapter + AF3 Featurizer)
 # =============================================================================
 
-def test_vhh_end_to_end_partial_cdr_multichain_target_fixed_framework_and_cli(tmp_path: Path) -> None:
+def test_vhh_end_to_end_partial_cdr_multichain_target_fixed_framework_and_check(tmp_path: Path) -> None:
     pytest.importorskip("jax")
     pytest.importorskip("alphafold3")
 
@@ -601,10 +581,9 @@ def test_vhh_end_to_end_partial_cdr_multichain_target_fixed_framework_and_cli(tm
             if i not in cdr3_idx0:
                 assert out_vhh[i] == vhh_seq[i], f"Fixed VHH pos {i+1} mutated in {role}!"
 
-    buf_out, buf_err = io.StringIO(), io.StringIO()
-    code = vhh.main(["check", "--operation", "run", "--weights", str(fake_w), "--implementation", "balanced_cuda"], stdout=buf_out, stderr=buf_err)
-    assert code == 0, buf_err.getvalue()
-    doc = json.loads(buf_out.getvalue())
+    doc = receipt_to_dict(vhh.check(
+        target_operation="run", weights_path=fake_w, overrides={"model.implementation": "balanced_cuda"},
+    ))
     assert doc["request_status"] == "DONE"
     assert doc["payload"]["ok"] is True
 

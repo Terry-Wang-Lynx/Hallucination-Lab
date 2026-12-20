@@ -1,10 +1,8 @@
 # SBP Design Method
 
-[SBP Design](README.md) · [README](../../README.md) · [Core Math](../../docs/core-math.md) · [Public statistics](data/README.md) · [简体中文](method.zh-CN.md)
-
 SBP Design uses solute-binding proteins (SBPs) as scaffolds to design proteins that change conformation upon small-molecule binding. Our example pairs *Escherichia coli* D-ribose-binding protein (RbsB) with cortisol (CCD `HCY`) and considers both the ligand-free (`apo`) and ligand-bound (`holo`) states.
 
-Hallucination Lab runs the dual-state Hallucination step (`hallucination-lab-sbp`), which outputs candidate sequences and distograms. Region selection, full AlphaFold 3 structure prediction, LASErMPNN inverse folding, and structure-based filtering run externally. See [SBP Design](README.md) for CLI and Python usage.
+Hallucination Lab runs the dual-state Hallucination step via `hl` (`task = "sbp"`), which outputs candidate sequences and distograms. Region selection, full AlphaFold 3 structure prediction, LASErMPNN inverse folding, and structure-based filtering run externally. See [Multi-state Design](README.md) for commands and configuration examples.
 
 <p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="Six-step SBP Design workflow: Choose regions, Hallucination in Hallucination Lab, then external AF3 structures, LASErMPNN inverse folding, AF3 query-only screening, and AF3 with-MSA verification."></p>
 
@@ -112,7 +110,7 @@ The total objective is `total_loss = apo_loss + holo_loss + hinge_prior`. Alongs
 
 The default schedule runs 100 steps in three stages (`40` linear `raw_to_soft` → `40` quadratic `anneal` from temperature `1.0` to `0.2` → `20` `hard_ste`), using 10 recycles with gradients on the final recycle only (`last_only`), `dynamic_argmax` atomic features, and normalized `SGD`. By default, Hallucination Lab runs its `balanced_cuda` backend (earlier recycles without gradients in `FP16/BF16`; final gradient recycle in `TF32`, with `bf16`/`tf32`/`fp32` overrides available).
 
-At completion, the software saves `final` (last step) and `best` (lowest discrete-sequence `eval_score` across commits `0..N`, earliest commit on ties). The separate `export` command writes per-step histories and distograms. An external full AlphaFold 3 installation predicts 3D structures from the exported candidate sequences (typically without extra MSA or templates across multiple seeds) to generate `apo` and `holo` backbones and bound ligand coordinates. Backbones that show intact lobes, open–closed contrast, and reasonable ligand placement in the cleft are selected as structural inputs for inverse folding.
+At completion, `hl run` saves `final` (last step) and `best` (lowest discrete-sequence `eval_score` across commits `0..N`, earliest commit on ties) in `runs/<name>/` (or `runs/<name>-1/`, `runs/<name>-2/`, and so on when reusing a name without `--resume`), including `report.md`, `sequences.fasta`, `summary.json`, `history.json`, and `resolved.toml`, while the lower-level `hallucination-lab export` command writes full engine bundles including distograms. An external full AlphaFold 3 installation predicts 3D structures from the candidate sequences (typically without extra MSA or templates across multiple seeds) to generate `apo` and `holo` backbones and bound ligand coordinates. Backbones that show intact lobes, open–closed contrast, and reasonable ligand placement in the cleft are selected as structural inputs for inverse folding.
 
 ## 4. Inverse folding (`LASErMPNN`)
 
@@ -173,3 +171,5 @@ Binding affinity, ligand selectivity, switching amplitude, and protein expressio
 - Johnson, J. M. & Church, G. M. Predicting ligand-binding function in families of bacterial receptors. *Proc. Natl. Acad. Sci. USA* **97**, 3965–3970 (2000). [PMC18125](https://pmc.ncbi.nlm.nih.gov/articles/PMC18125/)
 - Isberg, V. et al. Generic GPCR residue numbers — aligning topology maps while minding the gaps. *Trends Pharmacol. Sci.* **36**, 22–31 (2015). [PubMed 25541108](https://pubmed.ncbi.nlm.nih.gov/25541108/)
 - Public ligand-size contact statistics for Figure 2 are in [ligand_size_contacts.tsv](data/ligand_size_contacts.tsv) (all 271 positions of [2DRI](https://www.rcsb.org/structure/2DRI) chain A) and [ligand_size_observations.tsv](data/ligand_size_observations.tsv), linked by `complex_id` to the 124-complex public index in [complexes.tsv](data/complexes.tsv). Alignment rules, thresholds, and archived earlier analyses are documented in [Public statistics](data/README.md).
+
+[Multi-state Design](README.md) · [Public statistics](data/README.md) · [Mathematical definitions](../../docs/developer-guide/math.md) · [简体中文](method.zh-CN.md)

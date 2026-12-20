@@ -1,6 +1,4 @@
-# Native CUDA Runtime (`cuda/`)
-
-[Back to README](../README.md) · [Getting Started](../docs/getting-started.md)
+# Native CUDA runtime
 
 This directory contains the CUDA C++ sources and build script (`cuda/build.sh`) for the default `balanced_cuda` backend and the optional `fast` backend.
 
@@ -9,7 +7,7 @@ This directory contains the CUDA C++ sources and build script (`cuda/build.sh`) 
 
 The `balanced_cuda` backend uses `auto` execution mode, an FP16/BF16 non-differentiable recycle prefix, and a TF32 differentiable final recycle. Sequence variables, loss, and the default optimizer stay in FP32.
 
-This directory also includes `cuda/export_weights.py`, a CLI wrapper around `hallucination_lab.core.cuda_weights`.
+This directory also includes `cuda/export_weights.py`, a CLI wrapper around `hallucination_lab.backends.cuda_weights`.
 
 </details>
 
@@ -35,7 +33,19 @@ If you plan to run on a host with NVIDIA Driver >= 580 and an older system CUDA 
 bash cuda/build.sh --arch 89 --bundle-cuda-runtime build/cuda
 ```
 
-The build writes these files.
+<details>
+<summary>AI prompt · Build the CUDA libraries</summary>
+
+```text
+In the Hallucination Lab repository root, check Linux x86-64, the NVIDIA GPU architecture, and CUDA 13 nvcc (or NVCC).
+If the host is incompatible or nvcc is missing, stop and report what is missing.
+Otherwise run bash cuda/build.sh --arch <sm_arch> build/cuda using the matching architecture (add --bundle-cuda-runtime only if I ask for it).
+Confirm that build/cuda/libhl_af3_trunk_r10.so, build/cuda/libhl_af3_grad_r10.so, build_receipt_trunk.json, and build_receipt_grad.json exist, and report the output directory and build status.
+```
+
+</details>
+
+The build writes these files:
 
 - `build/cuda/libhl_af3_trunk_r10.so` — forward recycle prefix runtime
 - `build/cuda/libhl_af3_grad_r10.so` — differentiable final-recycle forward/backward runtime
@@ -43,11 +53,11 @@ The build writes these files.
 
 ## Convert and verify AF3 weights
 
-After installing the wheel (recommended), convert and verify weights without needing a source checkout. The `export-weights` command verifies automatically unless `--no-verify` is passed.
+After installing the wheel (recommended), convert and verify weights without needing a source checkout. `export-weights` verifies automatically unless `--no-verify` is passed.
 
 ```bash
-python -m hallucination_lab.core.cuda_weights export-weights /path/to/af3.bin /path/to/cuda_weights
-python -m hallucination_lab.core.cuda_weights verify-weights /path/to/af3.bin /path/to/cuda_weights
+python -m hallucination_lab.backends.cuda_weights export-weights /path/to/af3.bin /path/to/cuda_weights
+python -m hallucination_lab.backends.cuda_weights verify-weights /path/to/af3.bin /path/to/cuda_weights
 ```
 
 Before installing the wheel, run `cuda/export_weights.py` from a full source checkout or extracted sdist. The script imports from sibling `../src`, so it needs `src/` alongside `cuda/` or an installed wheel.
@@ -56,6 +66,8 @@ Before installing the wheel, run `cuda/export_weights.py` from a full source che
 python cuda/export_weights.py /path/to/af3.bin build/cuda/weights
 python cuda/export_weights.py --verify /path/to/af3.bin build/cuda/weights
 ```
+
+> **AI prompt · Verify converted weights:** Activate `.venv` and run `python -m hallucination_lab.backends.cuda_weights verify-weights` (or `python cuda/export_weights.py --verify`) against my `af3.bin` and existing CUDA weights directory without re-exporting or overwriting shards. Report whether verification passed and the verified directory path.
 
 ## Configure environment variables
 
@@ -77,7 +89,7 @@ Inputs with `model.msa_sampling = "fixed"` or a single active MSA row do not cal
 
 Under `balanced_cuda` and `fast`, omitting `recycle_grad_mode` defaults to `last_only`, using a non-differentiable prefix and a differentiable final recycle.
 
-Multi-recycle native CUDA (`recycle_count > 0`) with `model.num_msa > 1` requires `model.msa_sampling = "fixed"`. Runs fall back to JAX under any of these conditions.
+Multi-recycle native CUDA (`recycle_count > 0`) with `model.num_msa > 1` requires `model.msa_sampling = "fixed"`. Runs fall back to JAX under any of these conditions:
 
 - `HALLUCINATION_LAB_CUDA_DIR` is unset.
 - `recycle_count > 0` with explicit `recycle_grad_mode = "full"`.
@@ -104,3 +116,5 @@ When execution stats are present, the `Execution Backend` section of exported `r
 ## Third-party code
 
 `cuda/upstream/` contains code from Sergey Ovchinnikov’s ColabFold CUDA and `colabfold-cpp`. See [NOTICE](../NOTICE) for the exact versions and the [Beer-Ware License](upstream/LICENSE) for the original terms.
+
+[Installation](../docs/getting-started/install.md) · [Architecture](../docs/developer-guide/architecture.md) · [Parameters](../docs/reference/parameters.md) · [Developer guide](../docs/developer-guide/README.md) · [简体中文](README.zh-CN.md)

@@ -1,10 +1,8 @@
 # SBP Design 方法
 
-[SBP Design](README.zh-CN.md) · [项目主页](../../README.zh-CN.md) · [核心数学原理](../../docs/core-math.md) · [公开统计](data/README.md) · [English](method.md)
-
 SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应小分子结合而改变构象。我们以大肠杆菌核糖结合蛋白（RbsB）和皮质醇（CCD `HCY`）为例，分别考虑无配体（`apo`）和有配体（`holo`）两种状态。
 
-Hallucination Lab 通过 `hallucination-lab-sbp` 运行双态 Hallucination 步骤，输出候选序列和距离分布。选区、完整 AlphaFold 3 结构预测、LASErMPNN 逆折叠和结构筛选由外部工具完成。命令行与 Python 用法见 [SBP Design](README.zh-CN.md)。
+Hallucination Lab 通过 `hl`（`task = "sbp"`）运行双态 Hallucination 步骤，输出候选序列和距离分布。选区、完整 AlphaFold 3 结构预测、LASErMPNN 逆折叠和结构筛选由外部工具完成。命令和配置示例见 [Multi-state Design](README.zh-CN.md)。
 
 <p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="SBP Design 六步流程图：先确定选区，在 Hallucination Lab 内完成双态 Hallucination 输出序列，随后经外部工具依次进行 AF3 三维结构预测、LASErMPNN 核心逆折叠、AF3 无额外 MSA 初筛与带 MSA 复核。"></p>
 
@@ -41,7 +39,7 @@ Hallucination Lab 通过 `hallucination-lab-sbp` 运行双态 Hallucination 步�
 
 可将这些高频接触区域作为起点，结合目标骨架与配体确定具体位点。大配体组的 19 个复合物中有 17 个结合核苷。
 
-[查看全部 271 个位置的接触频率](data/ligand_size_contacts.tsv) · [数据与统计方法](data/README.md)
+[查看全部 271 个位置的接触频率](data/ligand_size_contacts.tsv) · [数据与统计方法](data/README.zh-CN.md)
 
 ### RbsB–皮质醇的可变区、互作窗口与分区定义
 
@@ -112,7 +110,7 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 
 默认采用 100 步三阶段日程（`40` 步线性 `raw_to_soft` → `40` 步二次退火 `anneal`，温度 `1.0 → 0.2` → `20` 步 `hard_ste`），配合 `R = 10` 轮 recycle（仅最后一轮求梯度，`last_only`）、`dynamic_argmax` 原子特征与归一化 `SGD`。默认使用引擎 `balanced_cuda` 后端（前几轮不求梯度用 `FP16/BF16`，最后一轮求梯度用 `TF32`，支持命令行按需切换精度）。
 
-运行结束后，软件保存最后一步 `final` 与全程离散序列评分最低的 `best`（平局取最早步）。轨迹记录与距离分布由 `export` 写出。外部完整 AlphaFold 3 使用导出的候选序列预测三维结构（通常在无额外 MSA、无模板条件下多随机种子预测），得到 `apo` 与 `holo` 骨架及配体坐标。确认两瓣完整、具备开闭差异且配体位于裂隙后，再挑选成对骨架进入逆折叠。
+运行结束后，`hl run` 会在 `runs/<name>/`（不使用 `--resume` 复用同名时依次新建 `runs/<name>-1/`、`runs/<name>-2/` 等目录）中写出最后一步 `final` 与全程离散序列评分最低的 `best`（平局取最早步），包含 `report.md`、`sequences.fasta`、`summary.json`、`history.json` 与 `resolved.toml`；如需包含距离分布的完整引擎导出包，可使用底层 `hallucination-lab export` 命令。外部完整 AlphaFold 3 使用候选序列预测三维结构（通常在无额外 MSA、无模板条件下多随机种子预测），得到 `apo` 与 `holo` 骨架及配体坐标。确认两瓣完整、具备开闭差异且配体位于裂隙后，再挑选成对骨架进入逆折叠。
 
 ## 4. 逆折叠（`LASErMPNN`）
 
@@ -172,4 +170,6 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 - Scheepers, G. H., Lycklama a Nijeholt, J. A. & Poolman, B. An updated structural classification of substrate-binding proteins. *FEBS Lett.* **590**, 4393–4401 (2016). [PubMed 27714801](https://pubmed.ncbi.nlm.nih.gov/27714801/)
 - Johnson, J. M. & Church, G. M. Predicting ligand-binding function in families of bacterial receptors. *Proc. Natl. Acad. Sci. USA* **97**, 3965–3970 (2000). [PMC18125](https://pmc.ncbi.nlm.nih.gov/articles/PMC18125/)
 - Isberg, V. et al. Generic GPCR residue numbers — aligning topology maps while minding the gaps. *Trends Pharmacol. Sci.* **36**, 22–31 (2015). [PubMed 25541108](https://pubmed.ncbi.nlm.nih.gov/25541108/)
-- 图 2 对应的公开配体大小接触统计见 [ligand_size_contacts.tsv](data/ligand_size_contacts.tsv)（[2DRI](https://www.rcsb.org/structure/2DRI) A 链全部 271 位）和 [ligand_size_observations.tsv](data/ligand_size_observations.tsv)，可通过 `complex_id` 与 124 个公开复合物索引 [complexes.tsv](data/complexes.tsv) 关联。对齐口径、阈值说明与早期归档分析见[公开统计](data/README.md)。
+- 图 2 对应的公开配体大小接触统计见 [ligand_size_contacts.tsv](data/ligand_size_contacts.tsv)（[2DRI](https://www.rcsb.org/structure/2DRI) A 链全部 271 位）和 [ligand_size_observations.tsv](data/ligand_size_observations.tsv)，可通过 `complex_id` 与 124 个公开复合物索引 [complexes.tsv](data/complexes.tsv) 关联。对齐口径、阈值说明与早期归档分析见[公开统计](data/README.zh-CN.md)。
+
+[Multi-state Design](README.zh-CN.md) · [公开统计](data/README.zh-CN.md) · [数学定义](../../docs/developer-guide/math.zh-CN.md) · [English](method.md)
