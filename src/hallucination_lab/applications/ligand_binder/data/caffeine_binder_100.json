@@ -1,0 +1,24 @@
+{
+  "preset_id": "caffeine_binder_100",
+  "description": "De novo single-chain ligand binder (100 aa) with fixed caffeine (CCD CFF) and dynamic candidate pocket.",
+  "protein": {
+    "chain_id": "A",
+    "business_entity_id": "denovo_ligand_binder_100",
+    "length": 100
+  },
+  "ligands": [
+    {
+      "chain_id": "L",
+      "business_entity_id": "caffeine_cff",
+      "copy_index": 1,
+      "ligand_kind": "ccd",
+      "ccd_ids": ["CFF"]
+    }
+  ],
+  "states": {
+    "state_id": "ligand_binder_caffeine_100",
+    "token_buckets": [128],
+    "feature_seed": 101,
+    "num_msa": 2
+  }
+}

@@ -24,6 +24,8 @@ SINGLE_TASK_EXAMPLES = (
     ("pocket/ntf2_cortisol.toml", "hallucination_lab.applications.pocket.design_loss", "hallucination_lab.adam"),
     ("multichain/a2b2_denovo.toml", "hallucination_lab.applications.multichain.design_loss", "hallucination_lab.adam"),
     ("multichain/c3_homotrimer_symmetry.toml", "hallucination_lab.applications.multichain.design_loss", "hallucination_lab.adam"),
+    ("denovo/monomer_100.toml", "hallucination_lab.applications.denovo.design_loss", "hallucination_lab.adam"),
+    ("ligand_binder/caffeine_binder_100.toml", "hallucination_lab.applications.ligand_binder.design_loss", "hallucination_lab.adam"),
 )
 
 

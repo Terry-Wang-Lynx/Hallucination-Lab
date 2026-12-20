@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__all__ = ["binder", "multichain", "pocket", "sbp", "vhh"]
+__all__ = ["binder", "denovo", "ligand_binder", "multichain", "pocket", "sbp", "vhh"]
 
 _APPS = frozenset(__all__)
 
