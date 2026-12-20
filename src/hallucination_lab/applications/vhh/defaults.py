@@ -1,4 +1,4 @@
-"""Built-in HEL + D3-L11 VHH CDR Redesign preset and engine v1 config builders."""
+"""Built-in HEL + D3-L11 VHH Design preset and engine v1 config builders."""
 
 from __future__ import annotations
 
@@ -202,7 +202,7 @@ def build_vhh_config(
     precision: Mapping[str, Any] | None = None,
     overrides: Mapping[str, Any] | Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Assemble a standard Hallucination Lab v1 engine config for VHH CDR Redesign."""
+    """Assemble a standard Hallucination Lab v1 engine config for VHH Design."""
     from hallucination_lab.applications.vhh.loss import normalize_vhh_loss_params  # noqa: PLC0415
 
     preset_data: dict[str, Any] | None = None

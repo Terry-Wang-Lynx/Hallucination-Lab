@@ -1,4 +1,4 @@
-"""CLI entrypoint for VHH CDR Redesign (``hallucination-lab-vhh``)."""
+"""CLI entrypoint for VHH Design (``hallucination-lab-vhh``)."""
 
 from __future__ import annotations
 

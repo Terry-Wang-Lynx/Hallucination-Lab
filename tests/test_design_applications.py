@@ -137,6 +137,11 @@ for mod in (
     "hallucination_lab.applications.pocket.loss",
     "hallucination_lab.applications.pocket.api",
     "hallucination_lab.applications.pocket.cli",
+    "hallucination_lab.applications.multichain",
+    "hallucination_lab.applications.multichain.defaults",
+    "hallucination_lab.applications.multichain.loss",
+    "hallucination_lab.applications.multichain.api",
+    "hallucination_lab.applications.multichain.cli",
 ):
     importlib.import_module(mod)
 leaked = [m for m in {FORBIDDEN_EAGER!r} if m in sys.modules]

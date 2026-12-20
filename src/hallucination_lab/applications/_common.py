@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import importlib
 from dataclasses import dataclass
 import json
 import math
@@ -543,6 +544,8 @@ class AppSpec:
     default_loss_ref: str
     build_config: Callable[..., dict[str, Any]]
     build_batch_config: Callable[..., dict[str, Any]]
+    validate_merged_config: Callable[..., None] | None = None
+    build_runtime_config: Callable[..., dict[str, Any]] | None = None
 
 
 def _try_load_config_dict(config_path: str | Path | None, config: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
@@ -578,12 +581,238 @@ def _detect_loss_usage(
     return (opt_id == loss_id, eval_id == loss_id)
 
 
-def _cli_binding_keys(raw: Any) -> set[str]:
+def _cli_binding_map(raw: Any) -> dict[str, str]:
     if isinstance(raw, Mapping):
-        return {str(k).strip() for k in raw.keys()}
+        return {str(k).strip(): str(v).strip() for k, v in raw.items() if v is not None}
     if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
-        return {item.split("=", 1)[0].strip() for item in raw if isinstance(item, str) and "=" in item}
-    return set()
+        out: dict[str, str] = {}
+        for item in raw:
+            if isinstance(item, str) and "=" in item:
+                k, v = item.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+    return {}
+
+
+def _cli_binding_keys(raw: Any) -> set[str]:
+    return set(_cli_binding_map(raw).keys())
+
+
+@dataclass(frozen=True)
+class _ResolvedLossBinding:
+    explicit: bool
+    is_builtin: bool
+    instance: Any | None = None
+
+
+def _resolve_locator_symbol(spec_str: str) -> tuple[bool, Any]:
+    """Resolve a ``pkg.mod:attr`` locator without instantiating callables (reusing ExtensionRef syntax)."""
+    try:
+        ref = ExtensionRef(spec_str.strip())
+    except ValueError:
+        return False, None
+    try:
+        mod = importlib.import_module(ref.module_name)
+        target: Any = mod
+        for part in ref.attr_path.split("."):
+            target = getattr(target, part)
+        return True, target
+    except Exception:
+        return False, None
+
+
+def _builtin_loss_targets(loss_locator: str, *, allow_import: bool) -> tuple[Any | None, type | None]:
+    """Return ``(builtin_factory, builtin_class)`` for ``loss_locator`` without matching custom subclasses."""
+    try:
+        ref = ExtensionRef(loss_locator)
+    except ValueError:
+        return None, None
+    mod = sys.modules.get(ref.module_name)
+    if mod is None:
+        if not allow_import:
+            return None, None
+        try:
+            mod = importlib.import_module(ref.module_name)
+        except Exception:
+            return None, None
+    factory: Any = mod
+    for part in ref.attr_path.split("."):
+        factory = getattr(factory, part, None)
+        if factory is None:
+            return None, None
+    builtin_cls: type | None = None
+    if isinstance(factory, type):
+        builtin_cls = factory
+    else:
+        ret_ann = getattr(factory, "__annotations__", {}).get("return")
+        if isinstance(ret_ann, type):
+            builtin_cls = ret_ann
+        elif isinstance(ret_ann, str):
+            cand = getattr(mod, ret_ann, None)
+            if isinstance(cand, type):
+                builtin_cls = cand
+    return factory, builtin_cls
+
+
+def _inspect_builtin_loss_binding(binding: Any, loss_locator: str) -> tuple[bool, Any | None]:
+    """Return ``(is_builtin, live_instance_or_None)`` for unset, canonical/alias refs, or exact built-in instances.
+
+    Custom classes or subclasses—even when declaring the same ``metadata.loss_id``—return ``(False, None)``.
+    """
+    if binding is None:
+        return True, None
+    if isinstance(binding, (str, ExtensionRef)):
+        spec_str = binding.spec.strip() if isinstance(binding, ExtensionRef) else binding.strip()
+        if spec_str == loss_locator:
+            return True, None
+        ok, target = _resolve_locator_symbol(spec_str)
+        if not ok:
+            return False, None
+        factory, builtin_cls = _builtin_loss_targets(loss_locator, allow_import=True)
+        if factory is not None and target is factory:
+            return True, None
+        if builtin_cls is not None and target is builtin_cls:
+            return True, None
+        if builtin_cls is not None and type(target) is builtin_cls:
+            return True, target
+        return False, None
+
+    # Live Python object: can only be an exact built-in instance/symbol if its defining module is already loaded.
+    factory, builtin_cls = _builtin_loss_targets(loss_locator, allow_import=False)
+    if builtin_cls is not None and type(binding) is builtin_cls:
+        return True, binding
+    if factory is not None and binding is factory:
+        return True, None
+    if builtin_cls is not None and binding is builtin_cls:
+        return True, None
+    return False, None
+
+
+def _resolve_role_binding(
+    py_val: Any,
+    cli_val: Any,
+    loss_locator: str,
+    *,
+    allow_equal_spec: bool,
+) -> _ResolvedLossBinding:
+    if py_val is None and cli_val is None:
+        return _ResolvedLossBinding(explicit=False, is_builtin=True, instance=None)
+    if py_val is not None and cli_val is not None:
+        if allow_equal_spec and isinstance(py_val, (str, ExtensionRef)) and isinstance(cli_val, (str, ExtensionRef)):
+            py_s = py_val.spec.strip() if isinstance(py_val, ExtensionRef) else py_val.strip()
+            cli_s = cli_val.spec.strip() if isinstance(cli_val, ExtensionRef) else cli_val.strip()
+            if py_s == cli_s:
+                is_bi, inst = _inspect_builtin_loss_binding(py_val, loss_locator)
+                return _ResolvedLossBinding(explicit=True, is_builtin=is_bi, instance=inst)
+        # Conflicting Python and CLI bindings: defer to engine USAGE conflict error.
+        return _ResolvedLossBinding(explicit=True, is_builtin=False, instance=None)
+    val = py_val if py_val is not None else cli_val
+    is_bi, inst = _inspect_builtin_loss_binding(val, loss_locator)
+    return _ResolvedLossBinding(explicit=True, is_builtin=is_bi, instance=inst)
+
+
+def _resolve_task_role_binding(
+    spec: AppSpec,
+    *,
+    tid: str,
+    t_refs: Mapping[str, Any],
+    role: str,
+    ref_key: str,
+    impl_key: str,
+    cli_map: Mapping[str, str],
+    raw_task_ext: Mapping[str, ExtensionBindings] | None,
+    merged_named: Mapping[str, ExtensionBindings],
+    raw_global_ext: ExtensionBindings | None,
+    req_inputs: Mapping[str, Any],
+) -> _ResolvedLossBinding:
+    t_ext = raw_task_ext.get(tid) if raw_task_ext is not None else None
+    py_task_val = getattr(t_ext, role, None) if t_ext is not None else None
+    cli_task_val = cli_map.get(tid)
+    if py_task_val is not None or cli_task_val is not None:
+        return _resolve_role_binding(py_task_val, cli_task_val, spec.loss_locator, allow_equal_spec=False)
+    ref_name = t_refs.get(ref_key)
+    if isinstance(ref_name, str) and ref_name:
+        py_named_obj = merged_named.get(ref_name)
+        py_named_val = getattr(py_named_obj, role, None) if py_named_obj is not None else None
+        cli_named_val = cli_map.get(ref_name)
+        if py_named_val is not None or cli_named_val is not None:
+            return _resolve_role_binding(py_named_val, cli_named_val, spec.loss_locator, allow_equal_spec=False)
+        return _ResolvedLossBinding(explicit=True, is_builtin=False, instance=None)
+    py_global_val = getattr(raw_global_ext, role, None) if raw_global_ext is not None else None
+    cli_global_val = req_inputs.get(impl_key)
+    return _resolve_role_binding(py_global_val, cli_global_val, spec.loss_locator, allow_equal_spec=True)
+
+
+def _thaw_instance_loss_params(inst: Any | None) -> Mapping[str, Any] | None:
+    if inst is None:
+        return None
+    meta = getattr(inst, "metadata", None)
+    params = getattr(meta, "params", None) if meta is not None else None
+    if not isinstance(params, Mapping):
+        return None
+    from hallucination_lab.api.inputs import _thaw_api  # noqa: PLC0415
+
+    thawed = _thaw_api(params)
+    return thawed if isinstance(thawed, Mapping) else None
+
+
+def _validate_effective_losses(
+    spec: AppSpec,
+    merged_cfg: Mapping[str, Any],
+    *,
+    phase: str,
+    need_opt_loss: bool,
+    opt_binding: _ResolvedLossBinding,
+    eval_binding: _ResolvedLossBinding,
+) -> None:
+    """Invoke ``spec.validate_merged_config`` strictly for effective built-in opt/eval loss bindings and params."""
+    if spec.validate_merged_config is None:
+        return
+    loss_tbl = merged_cfg.get("loss") if isinstance(merged_cfg.get("loss"), Mapping) else None
+    eval_tbl = merged_cfg.get("eval") if isinstance(merged_cfg.get("eval"), Mapping) else None
+    eval_loss_tbl = eval_tbl.get("loss") if isinstance(eval_tbl, Mapping) and isinstance(eval_tbl.get("loss"), Mapping) else None
+
+    opt_uses_id = loss_tbl is not None and loss_tbl.get("id") == spec.loss_id
+    eval_uses_id = eval_loss_tbl is not None and eval_loss_tbl.get("id") == spec.loss_id
+
+    check_opt = False
+    opt_params_ov: Mapping[str, Any] | None = None
+    check_eval = False
+    eval_params_ov: Mapping[str, Any] | None = None
+
+    if need_opt_loss:
+        if opt_uses_id and opt_binding.is_builtin:
+            check_opt = True
+            opt_params_ov = _thaw_instance_loss_params(opt_binding.instance)
+        if eval_loss_tbl is not None:
+            if eval_uses_id and eval_binding.is_builtin:
+                check_eval = True
+                eval_params_ov = _thaw_instance_loss_params(eval_binding.instance)
+        elif eval_binding.explicit and opt_uses_id and eval_binding.is_builtin:
+            # [eval.loss] omitted -> explicit eval_loss evaluates [loss]
+            if not check_opt or eval_binding.instance is not None:
+                check_eval = True
+                eval_params_ov = _thaw_instance_loss_params(eval_binding.instance)
+    else:
+        # Score operation: only eval_loss executes (falling back to opt_loss when [eval.loss] is omitted).
+        if eval_loss_tbl is not None:
+            if eval_uses_id and eval_binding.is_builtin:
+                check_eval = True
+                eval_params_ov = _thaw_instance_loss_params(eval_binding.instance)
+        elif opt_uses_id:
+            eff_eval = eval_binding if eval_binding.explicit else opt_binding
+            if eff_eval.is_builtin:
+                check_eval = True
+                eval_params_ov = _thaw_instance_loss_params(eff_eval.instance)
+
+    spec.validate_merged_config(
+        merged_cfg,
+        phase=phase,
+        check_opt=check_opt,
+        check_eval=check_eval,
+        opt_params_override=opt_params_ov,
+        eval_params_override=eval_params_ov,
+    )
 
 
 def _merge_single_ext(
@@ -661,6 +890,7 @@ def build_default_batch_config(
     seeds: Sequence[int],
     *,
     batch_options: Mapping[str, Any] | None = None,
+    _config_builder: Callable[..., dict[str, Any]] | None = None,
     **config_kwargs: Any,
 ) -> dict[str, Any]:
     phase = f"{spec.app_name}.batch"
@@ -679,7 +909,8 @@ def build_default_batch_config(
             run_ov = dict(task_ov["run"])
             run_ov["root_seed"] = sd
             task_ov["run"] = run_ov
-        task_cfg = spec.build_config(root_seed=sd, overrides=task_ov or None, **base_kwargs)
+        cfg_builder = spec.build_config if _config_builder is None else _config_builder
+        task_cfg = cfg_builder(root_seed=sd, overrides=task_ov or None, **base_kwargs)
         entry: dict[str, Any] = {"task_id": f"seed_{sd}", "config": task_cfg}
         if task_cfg.get("loss", {}).get("id") == spec.loss_id:
             entry["loss_ref"] = spec.default_loss_ref
@@ -714,7 +945,8 @@ def _prepare_single(
 
     has_conflict = config_path is not None and config is not None
     if config_path is None and config is None:
-        engine_cfg = spec.build_config(overrides=ov)
+        cfg_builder = spec.build_runtime_config or spec.build_config
+        engine_cfg = cfg_builder(overrides=ov)
         req_cfg: dict[str, Any] = engine_cfg
         req_ov: dict[str, Any] = {}
         cfg_for_inspect: Mapping[str, Any] | None = engine_cfg
@@ -726,6 +958,29 @@ def _prepare_single(
         cfg_for_inspect = None if has_conflict else _try_load_config_dict(config_path, config)
 
     use_opt, use_eval = _detect_loss_usage(cfg_for_inspect, req_ov, spec.loss_id)
+    if spec.validate_merged_config is not None and cfg_for_inspect is not None:
+        eff_op = req_inputs.get("target_operation") if operation == "check" else operation
+        opt_b = _resolve_role_binding(
+            None if extensions is None else extensions.opt_loss,
+            req_inputs.get("loss_impl"),
+            spec.loss_locator,
+            allow_equal_spec=True,
+        )
+        eval_b = _resolve_role_binding(
+            None if extensions is None else extensions.eval_loss,
+            req_inputs.get("eval_loss_impl"),
+            spec.loss_locator,
+            allow_equal_spec=True,
+        )
+        merged_for_val = deep_merge(cfg_for_inspect, req_ov) if req_ov else cfg_for_inspect
+        _validate_effective_losses(
+            spec,
+            merged_for_val,
+            phase=phase,
+            need_opt_loss=(eff_op != "score"),
+            opt_binding=opt_b,
+            eval_binding=eval_b,
+        )
     merged_ext = _merge_single_ext(spec, extensions, req_inputs, bind_opt=use_opt, bind_eval=use_eval)
     req = Request(operation=operation, version=SCHEMA_VERSION, inputs=req_inputs, config=req_cfg, overrides=req_ov)
     return req, merged_ext
@@ -844,7 +1099,11 @@ def _prepare_batch(
 
     merged_named = _merge_named_ext(spec, named_extensions, req_inputs)
     if not sources and seeds is not None:
-        queue = spec.build_batch_config(_parse_seeds(seeds), overrides=ov)
+        seed_list = _parse_seeds(seeds)
+        if spec.build_runtime_config is not None:
+            queue = build_default_batch_config(spec, seed_list, overrides=ov, _config_builder=spec.build_runtime_config)
+        else:
+            queue = spec.build_batch_config(seed_list, overrides=ov)
         named_alias = named_extensions.get(spec.default_loss_ref) if named_extensions is not None else None
         for attr, impl_key, bind_key, ref_key in (
             ("opt_loss", "loss_impl", "loss_bindings", "loss_ref"),
@@ -856,6 +1115,49 @@ def _prepare_batch(
                 for task in queue.get("tasks", ()):
                     if task.get(ref_key) == spec.default_loss_ref:
                         task.pop(ref_key, None)
+        if spec.validate_merged_config is not None:
+            cli_opt_map = _cli_binding_map(req_inputs.get("loss_bindings"))
+            cli_eval_map = _cli_binding_map(req_inputs.get("eval_loss_bindings"))
+            for t in queue.get("tasks", ()):
+                t_cfg = t.get("config")
+                if not isinstance(t_cfg, Mapping):
+                    continue
+                tid = str(t.get("task_id") or "")
+                t_refs = {k: t[k] for k in ("loss_ref", "eval_loss_ref") if k in t}
+                t_opt_b = _resolve_task_role_binding(
+                    spec,
+                    tid=tid,
+                    t_refs=t_refs,
+                    role="opt_loss",
+                    ref_key="loss_ref",
+                    impl_key="loss_impl",
+                    cli_map=cli_opt_map,
+                    raw_task_ext=task_extensions,
+                    merged_named=merged_named,
+                    raw_global_ext=extensions,
+                    req_inputs=req_inputs,
+                )
+                t_eval_b = _resolve_task_role_binding(
+                    spec,
+                    tid=tid,
+                    t_refs=t_refs,
+                    role="eval_loss",
+                    ref_key="eval_loss_ref",
+                    impl_key="eval_loss_impl",
+                    cli_map=cli_eval_map,
+                    raw_task_ext=task_extensions,
+                    merged_named=merged_named,
+                    raw_global_ext=extensions,
+                    req_inputs=req_inputs,
+                )
+                _validate_effective_losses(
+                    spec,
+                    t_cfg,
+                    phase=phase,
+                    need_opt_loss=True,
+                    opt_binding=t_opt_b,
+                    eval_binding=t_eval_b,
+                )
         return Request(operation=operation, version=SCHEMA_VERSION, inputs=req_inputs, config=queue), extensions, (dict(task_extensions) if task_extensions else None), merged_named
 
     if batch_config_path is not None:
@@ -866,11 +1168,11 @@ def _prepare_batch(
         req_inputs["seeds"] = seeds if isinstance(seeds, str) else list(seeds)
     req_cfg = copy.deepcopy(dict(batch_config)) if batch_config is not None else (copy.deepcopy(dict(config)) if config is not None else {})
 
-    cfg_for_inspect = _try_load_config_dict(config_path, config) if (config_path or config) else None
+    cfg_for_inspect = None if has_queue else (_try_load_config_dict(config_path, config) if (config_path or config) else None)
     use_opt, use_eval = _detect_loss_usage(cfg_for_inspect, ov, spec.loss_id) if cfg_for_inspect is not None else (False, False)
     merged_ext = _merge_single_ext(spec, extensions, req_inputs, bind_opt=use_opt, bind_eval=use_eval)
     probed = _probe_batch_tasks(
-        has_batch_spec=(batch_config_path is not None or batch_config is not None),
+        has_batch_spec=has_queue,
         has_any_spec=(bool(sources) or seeds is not None),
         req_inputs=req_inputs,
         req_cfg=req_cfg,
@@ -879,6 +1181,117 @@ def _prepare_batch(
     merged_task_ext = _merge_batch_task_ext(
         spec, probed, request_overrides=ov, inputs=req_inputs, extensions=merged_ext, task_extensions=task_extensions
     )
+    if spec.validate_merged_config is not None:
+        cli_opt_map = _cli_binding_map(req_inputs.get("loss_bindings"))
+        cli_eval_map = _cli_binding_map(req_inputs.get("eval_loss_bindings"))
+        if cfg_for_inspect is not None:
+            merged_for_val = deep_merge(cfg_for_inspect, ov) if ov else cfg_for_inspect
+            seed_tids: list[str] | None = None
+            if seeds is not None and (task_extensions or cli_opt_map or cli_eval_map):
+                try:
+                    seed_tids = [f"seed_{sd}" for sd in _parse_seeds(seeds)]
+                except Exception:
+                    seed_tids = None
+            if seed_tids:
+                for tid in seed_tids:
+                    c_opt_b = _resolve_task_role_binding(
+                        spec,
+                        tid=tid,
+                        t_refs={},
+                        role="opt_loss",
+                        ref_key="loss_ref",
+                        impl_key="loss_impl",
+                        cli_map=cli_opt_map,
+                        raw_task_ext=task_extensions,
+                        merged_named=merged_named,
+                        raw_global_ext=extensions,
+                        req_inputs=req_inputs,
+                    )
+                    c_eval_b = _resolve_task_role_binding(
+                        spec,
+                        tid=tid,
+                        t_refs={},
+                        role="eval_loss",
+                        ref_key="eval_loss_ref",
+                        impl_key="eval_loss_impl",
+                        cli_map=cli_eval_map,
+                        raw_task_ext=task_extensions,
+                        merged_named=merged_named,
+                        raw_global_ext=extensions,
+                        req_inputs=req_inputs,
+                    )
+                    _validate_effective_losses(
+                        spec,
+                        merged_for_val,
+                        phase=phase,
+                        need_opt_loss=True,
+                        opt_binding=c_opt_b,
+                        eval_binding=c_eval_b,
+                    )
+            else:
+                c_opt_b = _resolve_role_binding(
+                    None if extensions is None else extensions.opt_loss,
+                    req_inputs.get("loss_impl"),
+                    spec.loss_locator,
+                    allow_equal_spec=True,
+                )
+                c_eval_b = _resolve_role_binding(
+                    None if extensions is None else extensions.eval_loss,
+                    req_inputs.get("eval_loss_impl"),
+                    spec.loss_locator,
+                    allow_equal_spec=True,
+                )
+                _validate_effective_losses(
+                    spec,
+                    merged_for_val,
+                    phase=phase,
+                    need_opt_loss=True,
+                    opt_binding=c_opt_b,
+                    eval_binding=c_eval_b,
+                )
+        for t in probed:
+            t_cfg = _try_load_config_dict(t.get("config_path"), t.get("config"))
+            if t_cfg is None:
+                continue
+            t_ov_raw = t.get("overrides") if isinstance(t.get("overrides"), Mapping) else {}
+            t_ov = deep_merge(dict(t_ov_raw), ov) if ov else dict(t_ov_raw)
+            tid = str(t.get("task_id") or "")
+            t_refs = t.get("extension_refs") if isinstance(t.get("extension_refs"), Mapping) else {}
+            t_opt_b = _resolve_task_role_binding(
+                spec,
+                tid=tid,
+                t_refs=t_refs,
+                role="opt_loss",
+                ref_key="loss_ref",
+                impl_key="loss_impl",
+                cli_map=cli_opt_map,
+                raw_task_ext=task_extensions,
+                merged_named=merged_named,
+                raw_global_ext=extensions,
+                req_inputs=req_inputs,
+            )
+            t_eval_b = _resolve_task_role_binding(
+                spec,
+                tid=tid,
+                t_refs=t_refs,
+                role="eval_loss",
+                ref_key="eval_loss_ref",
+                impl_key="eval_loss_impl",
+                cli_map=cli_eval_map,
+                raw_task_ext=task_extensions,
+                merged_named=merged_named,
+                raw_global_ext=extensions,
+                req_inputs=req_inputs,
+            )
+            merged_t = deep_merge(t_cfg, t_ov) if t_ov else t_cfg
+            _validate_effective_losses(
+                spec,
+                merged_t,
+                phase=phase,
+                need_opt_loss=True,
+                opt_binding=t_opt_b,
+                eval_binding=t_eval_b,
+            )
     return Request(operation=operation, version=SCHEMA_VERSION, inputs=req_inputs, config=req_cfg, overrides=ov), merged_ext, merged_task_ext, merged_named
 
 

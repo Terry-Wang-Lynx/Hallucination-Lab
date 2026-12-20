@@ -1,4 +1,4 @@
-"""VHH CDR Redesign application (lazy exports; never eagerly imports JAX/NumPy/AF3)."""
+"""VHH Design application (lazy exports; never eagerly imports JAX/NumPy/AF3)."""
 
 from __future__ import annotations
 

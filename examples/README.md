@@ -5,8 +5,9 @@
 | Design task | Description |
 | --- | --- |
 | [SBP Design](sbp/README.md) | Design dual-state allosteric proteins that respond to small-molecule binding (`hallucination-lab-sbp`) |
-| [VHH CDR Redesign](vhh/README.md) | Redesign selected CDRs on an existing nanobody (VHH) while keeping the framework fixed (`hallucination-lab-vhh`) |
+| [VHH Design](vhh/README.md) | Redesign selected CDRs on a nanobody (VHH) while keeping the framework fixed (`hallucination-lab-vhh`) |
 | [Protein Binder Design](binder/README.md) | Design de novo binders or redesign existing binders against single- or multi-chain targets (`hallucination-lab-binder`) |
 | [Pocket Design](pocket/README.md) | Redesign an existing pocket or design a new small-molecule pocket on an existing scaffold (`hallucination-lab-pocket`) |
+| [Multi-chain Design](multichain/README.md) | Jointly design multiple protein chains by specifying which chains interact; identical subunits can share one sequence (`hallucination-lab-multichain`) |
 
 For custom extensions, batch runs, and the in-memory Python API, see [Engine examples](engine/README.md).

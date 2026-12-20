@@ -6,7 +6,7 @@
 
 <p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab optimizes protein sequences using AlphaFold 3 distograms."></p>
 
-<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="Reference structures illustrate binder design, antibodies, Pocket Design, and multi-chain and multi-state design."><br><sub>Available (solid) · Planned (dashed)</sub></p>
+<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="PyMOL renders of PDB reference structures and a project-designed C4 multi-chain complex illustrating Binder, VHH Design, Pocket design, Multi-chain, Multi-state, and planned capabilities."><br><sub>Available (solid) · Planned (dashed)</sub></p>
 
 ## Installation
 
@@ -16,35 +16,32 @@ See the [installation guide](docs/getting-started.md#prerequisites) for prerequi
 
 ## Usage
 
-General tasks use the `hallucination-lab` CLI and the `hallucination_lab` Python API with the same configuration options ([API and CLI guide](docs/api-and-cli.md)). Built-in design tasks provide dedicated CLIs and Python modules under `hallucination_lab.applications`: [SBP Design](examples/sbp/README.md), [VHH CDR Redesign](examples/vhh/README.md), [Protein Binder Design](examples/binder/README.md), and [Pocket Design](examples/pocket/README.md).
+General tasks use the `hallucination-lab` CLI and the `hallucination_lab` Python API with the same configuration options ([API and CLI guide](docs/api-and-cli.md)). Each built-in design task in [Examples](#examples) also provides its own `hallucination-lab-<task>` CLI and matching module under `hallucination_lab.applications` (see [Examples index](examples/README.md)).
 
-Check the installed version and list the available commands.
+Check the installed version and available commands:
 
 ```bash
 hallucination-lab --version
 hallucination-lab --help
-hallucination-lab-sbp --help
-hallucination-lab-vhh --help
-hallucination-lab-binder --help
-hallucination-lab-pocket --help
 ```
 
-Follow the [getting started guide](docs/getting-started.md#run-your-first-job) for a full run, or start with either CPU example below. Both run without a GPU or model weights. The [minimal CPU example](docs/getting-started.md#minimal-cpu-example) does not need AlphaFold 3. The [offline Python example](examples/engine/README.md#in-memory-python-api) uses a mock backend and still requires AlphaFold 3.
+Follow the [getting started guide](docs/getting-started.md#run-your-first-job) for a full run, or start with either CPU example below. Both run without a GPU or model weights. The [minimal CPU example](docs/getting-started.md#minimal-cpu-example) does not need AlphaFold 3. The [Python API example](examples/engine/README.md#in-memory-python-api) uses a mock backend and still requires AlphaFold 3.
 
 ## Examples
 
 | Design task | Description |
 | --- | --- |
 | [SBP Design](examples/sbp/README.md) | Design dual-state allosteric proteins that respond to small-molecule binding |
-| [VHH CDR Redesign](examples/vhh/README.md) | Redesign selected CDRs on an existing nanobody (VHH) while keeping the framework fixed |
+| [VHH Design](examples/vhh/README.md) | Redesign selected CDRs on a nanobody (VHH) while keeping the framework fixed |
 | [Protein Binder Design](examples/binder/README.md) | Design de novo binders or redesign existing binders against single- or multi-chain targets |
 | [Pocket Design](examples/pocket/README.md) | Redesign an existing pocket or design a new small-molecule pocket on an existing scaffold |
+| [Multi-chain Design](examples/multichain/README.md) | Jointly design multiple protein chains by specifying which chains interact; identical subunits can share one sequence |
 
 For custom extensions, batch runs, and the in-memory Python API, see [Engine examples](examples/engine/README.md).
 
 ## Outputs
 
-A completed run saves two sequences. `final` is the sequence from the last step. `best` is the best-scoring sequence across the run.
+A completed run saves two results: `final` from the last step and `best` with the best score across the run, each containing all designed sequences for that step.
 
 The [exported results](docs/getting-started.md#export-results) include `summary.json` for the run summary and `history.json` for the step-by-step history.
 

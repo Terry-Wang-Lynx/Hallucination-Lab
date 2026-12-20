@@ -1,4 +1,4 @@
-"""Three-term HDC coordinate-free distogram objective for VHH CDR Redesign.
+"""Three-term HDC coordinate-free distogram objective for VHH Design.
 
 Implements the three-term HDC distogram product loss:
     total = 0.50 * patch_contact + 0.30 * cdr_localization + 0.20 * intra_consistency
@@ -139,7 +139,7 @@ def normalize_vhh_loss_params(
 
 
 class VhhDesignLoss:
-    """Three-term HDC distogram loss for VHH CDR Redesign implementing LossProtocol."""
+    """Three-term HDC distogram loss for VHH Design implementing LossProtocol."""
 
     def __init__(self, **kwargs: Any) -> None:
         _, spec = normalize_vhh_loss_params(**kwargs)

@@ -1,4 +1,4 @@
-# VHH CDR Redesign example: Hen Egg-White Lysozyme (6JB8 chain B) + D3-L11 VHH (6JB8 chain A)
+# VHH Design example: Hen Egg-White Lysozyme (6JB8 chain B) + D3-L11 VHH (6JB8 chain A)
 # Framework (91 residues) stays fixed; IMGT CDR1 (26-33), CDR2 (51-58), and CDR3 (97-116) (36 residues) are redesigned.
 # Dedicated CLI (hallucination-lab-vhh): pass --weights /path/to/af3.bin and optional --implementation native|balanced_jax|balanced_cuda|fast (default: balanced_cuda).
 # Core CLI (hallucination-lab): pass --set 'model.weights_path="/path/to/af3.bin"' and optional --set 'model.implementation="native"' (with --loss-impl).

@@ -1,8 +1,8 @@
-# VHH CDR Redesign
+# VHH Design
 
 [Examples](../README.md) · [README](../../README.md) · [简体中文](README.zh-CN.md)
 
-VHH CDR Redesign edits selected CDR positions on an existing nanobody (VHH) while keeping the framework, unselected CDRs, and single- or multi-chain target fixed. The built-in example pairs hen egg-white lysozyme (HEL) with the D3-L11 VHH and runs without writing a config file.
+VHH Design edits selected CDR positions on an existing nanobody (VHH) while keeping the framework, unselected CDRs, and single- or multi-chain target fixed. The built-in example pairs hen egg-white lysozyme (HEL) with the D3-L11 VHH and runs without writing a config file.
 
 **Recommended tools** [BindCraft2](https://www.pacesalab.com/bindcraft) supports VHH design. [Germinal](https://github.com/SantiagoMille/germinal) focuses on epitope-specific antibody design.
 
