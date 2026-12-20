@@ -1,7 +1,7 @@
 """Unit, config/validation, CLI, and CPU engine integration tests for De novo and Ligand Binder Design.
 
 Pure config/validation/CLI tests run without JAX or AF3.
-End-to-end CPU engine tests (fixed residues, local helix bias, multi-ligand copies,
+AF3 preflight and end-to-end CPU engine tests (fixed residues, local helix bias, multi-ligand copies,
 shared pockets, C2 symmetry, Final/Best integrity, score, batch, and resume) use a
 differentiable toy adapter and skip cleanly when JAX or AF3 is absent.
 Isolated FP64 math/gradient verification lives in ``tests/test_design_applications_fp64.py``.
@@ -427,6 +427,15 @@ def test_ligand_binder_config_variants_and_errors(tmp_path: Path) -> None:
         assert ei.value.diagnostic.code == ErrorCode.CONFIG
         assert ei.value.diagnostic.field == expected_field, f"For {kw}, got field={ei.value.diagnostic.field!r}, msg={ei.value.diagnostic.message}"
 
+
+
+def test_ligand_binder_custom_loss_single_check_with_af3(tmp_path: Path) -> None:
+    pytest.importorskip("jax")
+    pytest.importorskip("alphafold3")
+
+    fake_w = tmp_path / "af3.bin"
+    fake_w.write_bytes(b"placeholder")
+
     # Custom loss override must NOT be rejected by built-in ligand_binder param validator
     class _DummyCustomLoss:
         metadata = LossMetadata(
@@ -438,6 +447,7 @@ def test_ligand_binder_config_variants_and_errors(tmp_path: Path) -> None:
             comparability_scope="custom.v1",
             diff_declaration=DiffDeclaration(diff_kind="analytic"),
         )
+
         def compute(self, loss_input: Any) -> LossOutput:  # pragma: no cover
             raise NotImplementedError
 
