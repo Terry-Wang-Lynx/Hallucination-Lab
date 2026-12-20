@@ -26,6 +26,8 @@ hallucination-lab-vhh = "hallucination_lab.applications.vhh.cli:cli_entrypoint"
 hallucination-lab-binder = "hallucination_lab.applications.binder.cli:cli_entrypoint"
 hallucination-lab-pocket = "hallucination_lab.applications.pocket.cli:cli_entrypoint"
 hallucination-lab-multichain = "hallucination_lab.applications.multichain.cli:cli_entrypoint"
+hallucination-lab-denovo = "hallucination_lab.applications.denovo.cli:cli_entrypoint"
+hallucination-lab-ligand-binder = "hallucination_lab.applications.ligand_binder.cli:cli_entrypoint"
 
 [dependency-groups]
 dev = [

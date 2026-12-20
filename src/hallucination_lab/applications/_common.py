@@ -115,6 +115,12 @@ def nonneg_float(value: Any, field: str, phase: str) -> float:
     return float(value)
 
 
+def finite_float(value: Any, field: str, phase: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise cfg_err(phase, field, f"{field} must be a finite number, got {value!r}.")
+    return float(value)
+
+
 def unique_pos_ints(seq: Any, field: str, phase: str, *, allow_empty: bool = False) -> list[int]:
     if not isinstance(seq, Sequence) or isinstance(seq, (str, bytes)):
         raise cfg_err(phase, field, f"{field} must be a list of 1-based positive integers.")
@@ -337,6 +343,14 @@ def apply_problem_init(
         problem["init_std"] = float(init_std)
     else:
         problem["init_mode"] = init_mode
+
+
+def prefix_loss_param_field(section_prefix: str, field: str | None) -> str:
+    if not field or field == "loss":
+        return section_prefix
+    if field.startswith(f"{section_prefix}."):
+        return field
+    return f"{section_prefix}.params.{field}"
 
 
 def normalize_protein_chain_specs(

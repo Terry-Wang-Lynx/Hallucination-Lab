@@ -6,7 +6,7 @@
 
 <p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab optimizes protein sequences using AlphaFold 3 distograms."></p>
 
-<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="PyMOL renders of PDB reference structures and a project-designed C4 multi-chain complex illustrating Binder, VHH Design, Pocket design, Multi-chain, Multi-state, and planned capabilities."><br><sub>Available (solid) · Planned (dashed)</sub></p>
+<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="PyMOL renders of PDB reference structures and project-designed AlphaFold 3 predicted models (Ligand binders, Multi-chain, De novo design) illustrating Binder, VHH Design, Pocket design, Ligand binders, Multi-chain, Multi-state, De novo design, and planned Small molecules."><br><sub>Available (solid) · Planned (dashed)</sub></p>
 
 ## Installation
 
@@ -36,6 +36,8 @@ Follow the [getting started guide](docs/getting-started.md#run-your-first-job) f
 | [Protein Binder Design](examples/binder/README.md) | Design de novo binders or redesign existing binders against single- or multi-chain targets |
 | [Pocket Design](examples/pocket/README.md) | Redesign an existing pocket or design a new small-molecule pocket on an existing scaffold |
 | [Multi-chain Design](examples/multichain/README.md) | Jointly design multiple protein chains by specifying which chains interact; identical subunits can share one sequence |
+| [De novo Design](examples/denovo/README.md) | Design a single-chain protein from scratch by length, or redesign an existing chain in full or in part |
+| [Ligand Binder Design](examples/ligand_binder/README.md) | Design single- or multi-chain proteins from scratch (or redesign them) to bind one or more ligands without a pre-specified pocket |
 
 For custom extensions, batch runs, and the in-memory Python API, see [Engine examples](examples/engine/README.md).
 

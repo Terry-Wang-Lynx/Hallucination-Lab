@@ -1,0 +1,15 @@
+{
+  "preset_id": "monomer_100",
+  "description": "De novo single-chain monomer design (100 aa, random initialization, no templates or extra MSA).",
+  "chain": {
+    "chain_id": "A",
+    "business_entity_id": "denovo_monomer_100",
+    "length": 100
+  },
+  "states": {
+    "state_id": "denovo_monomer_100",
+    "token_buckets": [128],
+    "feature_seed": 101,
+    "num_msa": 2
+  }
+}

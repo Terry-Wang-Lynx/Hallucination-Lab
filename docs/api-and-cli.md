@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Getting Started](getting-started.md) · [Batch Runtime](batch-runtime.md) · [Parameter Reference](parameter-reference.md) · [Troubleshooting](known-limitations.md)
 
-The Python package (`hallucination_lab`) and CLI (`hallucination-lab` or `python -m hallucination_lab`) expose the same 9 operations, `Request` and `Receipt` schemas, validation order, and exit codes. Built-in design applications provide dedicated CLIs (`hallucination-lab-sbp`, `hallucination-lab-vhh`, `hallucination-lab-binder`, `hallucination-lab-pocket`, `hallucination-lab-multichain`) and matching Python modules under `hallucination_lab.applications`; see the [Examples index](../examples/README.md).
+The Python package (`hallucination_lab`) and CLI (`hallucination-lab` or `python -m hallucination_lab`) expose the same 9 operations, `Request` and `Receipt` schemas, validation order, and exit codes. Built-in design applications provide dedicated CLIs (`hallucination-lab-sbp`, `hallucination-lab-vhh`, `hallucination-lab-binder`, `hallucination-lab-pocket`, `hallucination-lab-multichain`, `hallucination-lab-denovo`, `hallucination-lab-ligand-binder`) and matching Python modules under `hallucination_lab.applications`; see the [Examples index](../examples/README.md).
 
 ## Operations
 

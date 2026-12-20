@@ -22,6 +22,7 @@ from hallucination_lab.applications._common import (
     nonneg_int,
     pos_float,
     pos_int,
+    prefix_loss_param_field,
 )
 from hallucination_lab.applications._distogram import (
     LN_64,
@@ -521,12 +522,6 @@ _MULTICHAIN_LOSS_PARAM_KEYS: frozenset[str] = frozenset({
 })
 
 
-def _prefix_loss_param_field(section_prefix: str, field: str | None) -> str:
-    if not field or field == "loss":
-        return section_prefix
-    if field.startswith(f"{section_prefix}."):
-        return field
-    return f"{section_prefix}.params.{field}"
 
 
 def _validate_single_multichain_loss_section(
@@ -560,7 +555,7 @@ def _validate_single_multichain_loss_section(
         if exc.diagnostic.code == ErrorCode.CONFIG:
             raise cfg_err(
                 phase,
-                _prefix_loss_param_field(section_prefix, exc.diagnostic.field),
+                prefix_loss_param_field(section_prefix, exc.diagnostic.field),
                 exc.diagnostic.message,
             ) from exc
         raise

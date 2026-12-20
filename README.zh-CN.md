@@ -6,7 +6,7 @@
 
 <p align="center"><img src="docs/assets/overview.svg" width="100%" alt="Hallucination Lab 基于 AlphaFold 3 预测的距离分布优化蛋白质序列。"></p>
 
-<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="PyMOL 渲染的 PDB 参考结构与项目设计的 C4 多链复合物预测模型，展示 Binder、VHH Design、Pocket design、Multi-chain、Multi-state 及规划中的功能。"><br><sub>已提供（实线框） · 规划中（虚线框）</sub></p>
+<p align="center"><img src="docs/assets/capabilities.png" width="100%" alt="PyMOL 渲染的 PDB 参考结构，以及项目设计的配体结合蛋白、多链复合物和从头设计蛋白的 AlphaFold 3 预测结构，依次展示 Binder、VHH Design、Pocket design、Ligand binders、Multi-chain、Multi-state、De novo design，以及规划中的 Small molecules。"><br><sub>已提供（实线框） · 规划中（虚线框）</sub></p>
 
 ## 安装
 
@@ -36,6 +36,8 @@ hallucination-lab --help
 | [Protein Binder Design](examples/binder/README.zh-CN.md) | 固定单链或多链靶蛋白，从头设计或重设计蛋白结合剂 |
 | [Pocket Design](examples/pocket/README.zh-CN.md) | 在已有蛋白骨架上改造原口袋或设计新的小分子结合口袋 |
 | [Multi-chain Design](examples/multichain/README.zh-CN.md) | 指定哪些链相互作用，联合设计多条蛋白链；相同亚基可共用一条序列 |
+| [De novo Design](examples/denovo/README.zh-CN.md) | 按指定长度从头设计单链蛋白，或对已有单链进行整体或局部重设计 |
+| [Ligand Binder Design](examples/ligand_binder/README.zh-CN.md) | 给定一个或多个固定配体，从头设计或重设计单链或多链结合蛋白，无需预先指定口袋 |
 
 自定义扩展、批量运行和 Python 内存接口见[通用示例](examples/engine/README.zh-CN.md)。
 

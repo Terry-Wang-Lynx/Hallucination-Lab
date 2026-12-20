@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from hallucination_lab.applications import binder, multichain, pocket, vhh
+from hallucination_lab.applications import binder, denovo, ligand_binder, multichain, pocket, vhh
 from hallucination_lab.applications._common import AF3_DISTOGRAM_EDGES_A
 from hallucination_lab.contracts import (
     ChainSpec,
@@ -518,7 +518,7 @@ def _independent_np_multichain_ref(
     intra_top_k: int = 2,
     intra_seqsep: int = 9,
 ) -> tuple[float, dict[str, float]]:
-    """Independent pure-NumPy FP64 reference directly from the PR5 specification."""
+    """Independent pure-NumPy FP64 reference directly from the Multi-chain Design specification."""
     n_tok, _, n_bins = logits.shape
     assert n_bins == 64
     ln64 = math.log(64.0)
@@ -1418,3 +1418,596 @@ def test_multichain_symmetry_fp64_reference_gradients_and_invariances() -> None:
             fd = (float(_c3_from_three(jnp.asarray(vp), jnp.asarray(vp), jnp.asarray(vp)))
                   - float(_c3_from_three(jnp.asarray(vm), jnp.asarray(vm), jnp.asarray(vm)))) / (2 * eps)
             assert abs(g_sh_np[pos_idx] - fd) < 1e-6, f"Shared-var FD mismatch at {pos_idx}: {g_sh_np[pos_idx]} vs {fd}"
+
+
+# =============================================================================
+# De novo Design & Ligand Binder Design isolated FP64 parity & gradients
+# =============================================================================
+
+
+def _np_segment_helix_prob(
+    logits: np.ndarray,
+    valid_pair: np.ndarray,
+    helix_bin_mask: np.ndarray,
+    seg0: int,
+    seg1: int,
+) -> tuple[float, bool]:
+    if seg1 - seg0 < 4:
+        return 0.0, False
+    i_idx = np.arange(seg0, seg1 - 3, dtype=np.int32)
+    j_idx = i_idx + 3
+    rows = np.concatenate([i_idx, j_idx])
+    cols = np.concatenate([j_idx, i_idx])
+    probs = _np_softmax(logits[rows, cols, :])
+    p_c = np.sum(probs * helix_bin_mask, axis=-1)
+    m = valid_pair[rows, cols]
+    return _np_masked_mean(p_c, m), bool(np.any(m))
+
+
+def _np_chain_folding(
+    logits: np.ndarray,
+    valid_pair: np.ndarray,
+    spans: dict[str, tuple[int, int]],
+    prot_cids: list[str],
+    *,
+    intra_cutoff_A: float = 14.0,
+    intra_top_k: int = 2,
+    intra_seqsep: int = 9,
+    w_ic: float = 0.80,
+    w_ie: float = 0.20,
+) -> dict[str, float]:
+    lower = np.concatenate([[0.0], np.asarray(AF3_DISTOGRAM_EDGES_A, dtype=np.float64)])
+    c_intra = _np_binary_nll(logits, (lower < intra_cutoff_A).astype(np.float64))
+    ent = _np_norm_entropy(logits)
+    ln64 = math.log(64.0)
+
+    nlls, ents, has_l = [], [], []
+    out: dict[str, float] = {}
+    for cid in prot_cids:
+        c0, c1 = spans[cid]
+        pos = np.arange(c1 - c0)
+        sep = np.abs(pos[:, None] - pos[None, :]) >= intra_seqsep
+        m_cc = valid_pair[c0:c1, c0:c1] & sep
+        per_r = _np_smallest_mean(c_intra[c0:c1, c0:c1], m_cc, intra_top_k, axis=-1)
+        act_r = np.any(m_cc, axis=-1)
+        cnll = _np_masked_mean(per_r, act_r)
+        cent = _np_masked_mean(ent[c0:c1, c0:c1], m_cc)
+        out[f"intra_contact:{cid}"] = cnll / ln64
+        out[f"intra_entropy:{cid}"] = cent
+        out[f"folding:{cid}"] = w_ic * (cnll / ln64) + w_ie * cent
+        nlls.append(cnll)
+        ents.append(cent)
+        has_l.append(bool(np.any(act_r)))
+
+    active_idx = [i for i, h in enumerate(has_l) if h]
+    if active_idx:
+        merged_nll = float(np.mean([nlls[i] for i in active_idx]))
+        merged_ent = float(np.mean([ents[i] for i in active_idx]))
+    else:
+        merged_nll = 0.0
+        merged_ent = 0.0
+    out["intra_contact_nll"] = merged_nll
+    out["intra_contact"] = merged_nll / ln64
+    out["intra_entropy"] = merged_ent
+    out["folding"] = w_ic * (merged_nll / ln64) + w_ie * merged_ent
+    return out
+
+
+def test_denovo_loss_fp64_parity_gradients_and_helix_bias() -> None:
+    jax = pytest.importorskip("jax")
+    prev_x64 = bool(jax.config.x64_enabled)
+    with jax.enable_x64():
+        _run_denovo_fp64(jax)
+    assert bool(jax.config.x64_enabled) == prev_x64
+
+
+def _run_denovo_fp64(jax: Any) -> None:
+    import jax.numpy as jnp
+
+    rng = np.random.default_rng(601)
+    n_tok = 18
+    logits = rng.normal(0.0, 0.7, size=(n_tok, n_tok, 64)).astype(np.float64)
+    pvm = np.ones((n_tok, n_tok), dtype=bool)
+    pvm[16:, :] = False
+    pvm[:, 16:] = False  # Simulate 2 padded/invalid tail tokens
+    valid_pair = pvm & (~np.eye(n_tok, dtype=bool))
+    lower = np.concatenate([[0.0], np.asarray(AF3_DISTOGRAM_EDGES_A, dtype=np.float64)])
+    h_mask = (lower < 6.0).astype(np.float64)
+    li = _make_synthetic_loss_input("dn_st", [("A", "protein", n_tok)], logits, pair_valid_mask_np=pvm)
+
+    def _scalar(loss_obj, z_j):
+        st = li.states["dn_st"]
+        dg = st.distogram
+        ndg = DistogramOutput(
+            logits=z_j, probs=jax.nn.softmax(z_j, axis=-1), bin_edges=dg.bin_edges,
+            contact_probs=dg.contact_probs, pair_valid_mask=dg.pair_valid_mask,
+            topology_digest=dg.topology_digest, atom_map_digest=dg.atom_map_digest,
+            identity_digest=dg.identity_digest,
+        )
+        return loss_obj.compute(LossInput(
+            states={"dn_st": StateLossView(
+                state_id="dn_st", forward_out=None, distogram=ndg, topology_map=st.topology_map,
+                atom_map=None, identity_features=None, masks=None, seq_binding=None,
+                static_context={}, reference_structures={},
+            )},
+            seq_rep=None, design_vars={}, sched_params={}, loss_cfg={},
+        )).total_loss
+
+    # 1. Base folding F = 0.80 intra_contact + 0.20 intra_entropy + zero-bias equivalence
+    ref_fold = _np_chain_folding(logits, valid_pair, {"A": (0, n_tok)}, ["A"])
+    loss_base = denovo.build_denovo_loss(state_id="dn_st", chain_id="A", loss_dtype="float64")
+    loss_zero_reg = denovo.build_denovo_loss(
+        state_id="dn_st",
+        chain_id="A",
+        helix_bias=0.0,
+        helix_bias_regions=[{"chain_id": "A", "start_1based": 2, "end_1based": 10, "bias": 0.0}],
+        loss_dtype="float64",
+    )
+    out_base = loss_base.compute(li)
+    out_zreg = loss_zero_reg.compute(li)
+    assert abs(float(out_base.total_loss) - ref_fold["folding"]) < 1e-12
+    assert abs(float(out_base.terms["base_loss"]) - ref_fold["folding"]) < 1e-12
+    assert abs(float(out_base.terms["intra_contact"]) - ref_fold["intra_contact"]) < 1e-12
+    assert abs(float(out_base.terms["intra_entropy"]) - ref_fold["intra_entropy"]) < 1e-12
+    assert float(out_base.terms["helix_bias_loss"]) == 0.0
+    assert float(out_zreg.total_loss) == float(out_base.total_loss)
+    g_base = np.asarray(jax.grad(lambda z: _scalar(loss_base, z))(jnp.asarray(logits)))
+    g_zreg = np.asarray(jax.grad(lambda z: _scalar(loss_zero_reg, z))(jnp.asarray(logits)))
+    assert np.array_equal(g_base, g_zreg)
+    # Padded tail tokens must receive strictly zero gradient
+    assert np.all(g_base[16:, :, :] == 0.0) and np.all(g_base[:, 16:, :] == 0.0)
+
+    # 2. Global positive vs negative helix bias (bounded linear -bias * mean(P))
+    p_glob, _ = _np_segment_helix_prob(logits, valid_pair, h_mask, 0, n_tok)
+    loss_pos = denovo.build_denovo_loss(state_id="dn_st", chain_id="A", helix_bias=0.5, loss_dtype="float64")
+    loss_neg = denovo.build_denovo_loss(state_id="dn_st", chain_id="A", helix_bias=-0.5, loss_dtype="float64")
+    out_pos = loss_pos.compute(li)
+    out_neg = loss_neg.compute(li)
+    assert abs(float(out_pos.terms["base_loss"]) - ref_fold["folding"]) < 1e-12
+    assert abs(float(out_neg.terms["base_loss"]) - ref_fold["folding"]) < 1e-12
+    assert abs(float(out_pos.terms["helix_contact_prob"]) - p_glob) < 1e-12
+    assert abs(float(out_pos.total_loss) - (ref_fold["folding"] - 0.5 * p_glob)) < 1e-12
+    assert abs(float(out_neg.total_loss) - (ref_fold["folding"] + 0.5 * p_glob)) < 1e-12
+    assert float(out_pos.total_loss) < float(out_base.total_loss) < float(out_neg.total_loss)
+
+    # 3. Local helix bias regions: strictly intra-segment, zero cross-boundary gradient
+    regs = [
+        {"chain_id": "A", "start_1based": 2, "end_1based": 7, "bias": 0.4},
+        {"chain_id": "A", "start_1based": 10, "end_1based": 15, "bias": -0.3},
+    ]
+    p_r0, _ = _np_segment_helix_prob(logits, valid_pair, h_mask, 1, 7)
+    p_r1, _ = _np_segment_helix_prob(logits, valid_pair, h_mask, 9, 15)
+    loss_loc = denovo.build_denovo_loss(
+        state_id="dn_st", chain_id="A", helix_bias=0.0, helix_bias_regions=regs, loss_dtype="float64"
+    )
+    out_loc = loss_loc.compute(li)
+    exp_loc_h = -0.4 * p_r0 + 0.3 * p_r1
+    assert abs(float(out_loc.terms["helix_bias_loss"]) - exp_loc_h) < 1e-12
+    assert abs(float(out_loc.total_loss) - (ref_fold["folding"] + exp_loc_h)) < 1e-12
+    # Pure helix local loss must have ZERO gradient on cross-boundary pair (6, 9) and (7, 10)
+    loss_loc_only = denovo.build_denovo_loss(
+        state_id="dn_st", chain_id="A", intra_contact_weight=0.0, intra_entropy_weight=0.0,
+        helix_bias_regions=regs, loss_dtype="float64",
+    )
+    g_loc_only = np.asarray(jax.grad(lambda z: _scalar(loss_loc_only, z))(jnp.asarray(logits)))
+    assert np.all(g_loc_only[6, 9, :] == 0.0) and np.all(g_loc_only[9, 6, :] == 0.0)
+    assert np.all(g_loc_only[7, 10, :] == 0.0) and np.all(g_loc_only[0, 3, :] == 0.0)
+    assert np.max(np.abs(g_loc_only[1, 4, :])) > 1e-6
+    assert np.max(np.abs(g_loc_only[9, 12, :])) > 1e-6
+
+    # 4. Central finite-difference gradients on combined folding + global + local helix bias
+    loss_full = denovo.build_denovo_loss(
+        state_id="dn_st", chain_id="A", helix_bias=0.25, helix_bias_regions=regs, loss_dtype="float64"
+    )
+    g_full = np.asarray(jax.grad(lambda z: _scalar(loss_full, z))(jnp.asarray(logits)))
+    assert np.all(np.isfinite(g_full))
+    eps = 1e-6
+    for idx_t in ((1, 13, 10), (1, 4, 5), (10, 13, 8), (6, 9, 4), (16, 2, 3)):
+        zp = logits.copy(); zp[idx_t] += eps
+        zm = logits.copy(); zm[idx_t] -= eps
+        fd = (float(_scalar(loss_full, jnp.asarray(zp))) - float(_scalar(loss_full, jnp.asarray(zm)))) / (2 * eps)
+        assert abs(g_full[idx_t] - fd) < 1e-5, f"Denovo FD mismatch at {idx_t}: {g_full[idx_t]} vs {fd}"
+
+    # 5. Short chain (< 4 aa) and all-masked safe 0 with finite 0 gradients + jit traceability
+    li_short = _make_synthetic_loss_input("dn_s", [("A", "protein", 3)], rng.normal(0.0, 0.5, (3, 3, 64)))
+    loss_short = denovo.build_denovo_loss(state_id="dn_s", chain_id="A", helix_bias=0.5, loss_dtype="float64")
+
+    def _short_fn(z_j, e_j):
+        st = li_short.states["dn_s"]; dg = st.distogram
+        ndg = DistogramOutput(
+            logits=z_j, probs=jax.nn.softmax(z_j, axis=-1), bin_edges=e_j,
+            contact_probs=dg.contact_probs, pair_valid_mask=dg.pair_valid_mask,
+            topology_digest=dg.topology_digest, atom_map_digest=dg.atom_map_digest,
+            identity_digest=dg.identity_digest,
+        )
+        return loss_short.compute(LossInput(
+            states={"dn_s": StateLossView(
+                state_id="dn_s", forward_out=None, distogram=ndg, topology_map=st.topology_map,
+                atom_map=None, identity_features=None, masks=None, seq_binding=None,
+                static_context={}, reference_structures={},
+            )},
+            seq_rep=None, design_vars={}, sched_params={}, loss_cfg={},
+        )).total_loss
+
+    sv, sg = jax.jit(jax.value_and_grad(_short_fn))(
+        li_short.states["dn_s"].distogram.logits, li_short.states["dn_s"].distogram.bin_edges
+    )
+    assert float(sv) == 0.0 and np.all(np.isfinite(np.asarray(sg))) and np.all(np.asarray(sg) == 0.0)
+
+
+def _np_select_top_k_mask(scores: np.ndarray, valid_mask: np.ndarray, k: int) -> np.ndarray:
+    n = scores.shape[0]
+    ranked = np.where(valid_mask, scores, np.inf)
+    order = np.argsort(ranked, kind="stable")
+    k_eff = min(max(k, 1), n)
+    n_valid = int(np.sum(valid_mask))
+    sel = np.zeros(n, dtype=bool)
+    for slot in range(min(k_eff, n_valid)):
+        sel[order[slot]] = True
+    return sel
+
+
+def _independent_np_ligand_binder_ref(
+    logits: np.ndarray,
+    valid_pair: np.ndarray,
+    prot_spans: dict[str, tuple[int, int]],
+    lig_spans: dict[str, tuple[int, int]],
+    *,
+    prot_cids: list[str],
+    lig_cids: list[str],
+    interactions: list[list[str]] | None = None,
+    interaction_weights: list[float] | None = None,
+    ligand_weights: list[float] | None = None,
+    ligand_pockets: dict[str, dict[str, Any]] | None = None,
+    folding_weight: float | None = None,
+    assembly_weight: float | None = None,
+    binding_weight: float | None = None,
+    pocket_size: int = 12,
+    pocket_top_k: int = 3,
+    ligand_top_k: int = 2,
+    helix_bias: float = 0.0,
+    helix_bias_regions: list[dict[str, Any]] | None = None,
+    symmetry: dict[str, Any] | None = None,
+) -> dict[str, float]:
+    n_tok = logits.shape[0]
+    lower = np.concatenate([[0.0], np.asarray(AF3_DISTOGRAM_EDGES_A, dtype=np.float64)])
+    ln64 = math.log(64.0)
+    is_mc = len(prot_cids) >= 2
+    w_fold = (0.30 if is_mc else 0.40) if folding_weight is None else folding_weight
+    w_asm = (0.20 if is_mc else 0.0) if assembly_weight is None else assembly_weight
+    w_bind = (0.50 if is_mc else 0.60) if binding_weight is None else binding_weight
+
+    fold = _np_chain_folding(logits, valid_pair, prot_spans, prot_cids)
+    out = dict(fold)
+
+    ent = _np_norm_entropy(logits)
+    asm = 0.0
+    if is_mc:
+        assert interactions is not None
+        c14 = _np_binary_nll(logits, (lower < 14.0).astype(np.float64))
+        e_nlls, e_ents, e_has = [], [], []
+        for u, v in interactions:
+            u0, u1 = prot_spans[u]; v0, v1 = prot_spans[v]
+            m_uv = valid_pair[u0:u1, v0:v1]; m_vu = valid_pair[v0:v1, u0:u1]
+            per_u = _np_smallest_mean(c14[u0:u1, v0:v1], m_uv, 2, axis=-1)
+            u_h = np.any(m_uv, axis=-1); has_uv = bool(np.any(u_h))
+            nll_uv = float(_np_smallest_mean(per_u, u_h, 12, axis=0))
+            per_v = _np_smallest_mean(c14[v0:v1, u0:u1], m_vu, 2, axis=-1)
+            v_h = np.any(m_vu, axis=-1); has_vu = bool(np.any(v_h))
+            nll_vu = float(_np_smallest_mean(per_v, v_h, 12, axis=0))
+            dcnt = int(has_uv) + int(has_vu)
+            enll = ((nll_uv if has_uv else 0.0) + (nll_vu if has_vu else 0.0)) / dcnt if dcnt > 0 else 0.0
+            eent = _np_masked_mean(
+                np.concatenate([ent[u0:u1, v0:v1].reshape(-1), ent[v0:v1, u0:u1].reshape(-1)]),
+                np.concatenate([m_uv.reshape(-1), m_vu.reshape(-1)]),
+            )
+            e_nlls.append(enll); e_ents.append(eent); e_has.append(has_uv or has_vu)
+        ew = [1.0 / len(e_nlls)] * len(e_nlls) if interaction_weights is None else [w / sum(interaction_weights) for w in interaction_weights]
+        act = [i for i, h in enumerate(e_has) if h]
+        if act:
+            denom = sum(ew[i] for i in act)
+            ic_nll = sum(ew[i] * e_nlls[i] for i in act) / denom
+            ie_val = sum(ew[i] * e_ents[i] for i in act) / denom
+        else:
+            ic_nll = ie_val = 0.0
+        asm = (5.0 / 7.0) * (ic_nll / ln64) + (2.0 / 7.0) * ie_val
+        out["inter_contact"] = ic_nll / ln64
+        out["interface_entropy"] = ie_val
+        out["assembly"] = asm
+
+    lig_mask_bins = ((lower >= 2.3125) & (lower < 8.0)).astype(np.float64)
+    c_lig = _np_binary_nll(logits, lig_mask_bins)
+    pc_nlls, lc_nlls, pe_vals, l_has = [], [], [], []
+    for lcid in lig_cids:
+        l0, l1 = lig_spans[lcid]
+        lm = np.zeros(n_tok, dtype=bool); lm[l0:l1] = True
+        pspec = (ligand_pockets or {}).get(lcid, {})
+        c_chains = pspec.get("chain_ids")
+        res_m = pspec.get("residues_1based") or {}
+        rng_m = pspec.get("residue_ranges_1based") or {}
+        if c_chains is None:
+            rkeys = set(res_m) | set(rng_m)
+            c_chains = [c for c in prot_cids if c in rkeys] if rkeys else list(prot_cids)
+        cmasks = {}
+        ucand = np.zeros(n_tok, dtype=bool)
+        for cid in c_chains:
+            c0, c1 = prot_spans[cid]
+            cm = np.zeros(n_tok, dtype=bool)
+            if cid in res_m:
+                for r1 in res_m[cid]:
+                    cm[c0 + r1 - 1] = True
+            elif cid in rng_m:
+                for s1, e1 in rng_m[cid]:
+                    cm[c0 + s1 - 1 : c0 + e1] = True
+            else:
+                cm[c0:c1] = True
+            cmasks[cid] = cm
+            ucand |= cm
+        pl_c = ucand[:, None] & lm[None, :] & valid_pair
+        per_r = _np_smallest_mean(c_lig, pl_c, pocket_top_k, axis=-1)
+        r_has = np.any(pl_c, axis=-1)
+        if pspec.get("shared_chains", False):
+            k_pc = math.ceil(pocket_size / len(c_chains))
+            sel_u = np.zeros(n_tok, dtype=bool)
+            c_pcs = []
+            for cid in c_chains:
+                sc = _np_select_top_k_mask(per_r, cmasks[cid] & r_has, k_pc)
+                if np.any(sc):
+                    c_pcs.append(_np_masked_mean(per_r, sc))
+                sel_u |= sc
+            pc_nll = float(np.mean(c_pcs)) if c_pcs else 0.0
+        else:
+            sel_u = _np_select_top_k_mask(per_r, ucand & r_has, pocket_size)
+            pc_nll = _np_masked_mean(per_r, sel_u)
+        lp_s = lm[:, None] & sel_u[None, :] & valid_pair
+        per_a = _np_smallest_mean(c_lig, lp_s, ligand_top_k, axis=-1)
+        lc_nll = _np_masked_mean(per_a, lm & np.any(lp_s, axis=-1))
+        pe_v = _np_masked_mean(ent, sel_u[:, None] & lm[None, :] & valid_pair)
+        out[f"pocket_contact:{lcid}"] = pc_nll / ln64
+        out[f"ligand_coverage:{lcid}"] = lc_nll / ln64
+        out[f"pocket_entropy:{lcid}"] = pe_v
+        out[f"ligand_binding:{lcid}"] = 0.45 * (pc_nll / ln64) + 0.35 * (lc_nll / ln64) + 0.20 * pe_v
+        out[f"selected_pocket_size:{lcid}"] = float(np.sum(sel_u))
+        pc_nlls.append(pc_nll); lc_nlls.append(lc_nll); pe_vals.append(pe_v); l_has.append(bool(np.any(sel_u)))
+
+    lw = [1.0 / len(lig_cids)] * len(lig_cids) if ligand_weights is None else [w / sum(ligand_weights) for w in ligand_weights]
+    act_l = [i for i, h in enumerate(l_has) if h]
+    if act_l:
+        ld = sum(lw[i] for i in act_l)
+        m_pc = sum(lw[i] * pc_nlls[i] for i in act_l) / ld
+        m_lc = sum(lw[i] * lc_nlls[i] for i in act_l) / ld
+        m_pe = sum(lw[i] * pe_vals[i] for i in act_l) / ld
+    else:
+        m_pc = m_lc = m_pe = 0.0
+    bind = 0.45 * (m_pc / ln64) + 0.35 * (m_lc / ln64) + 0.20 * m_pe
+    out["ligand_binding"] = bind
+    base = w_fold * fold["folding"] + (w_asm * asm if is_mc else 0.0) + w_bind * bind
+    out["base_loss"] = base
+
+    h_loss = 0.0
+    h_mask = (lower < 6.0).astype(np.float64)
+    if helix_bias != 0.0:
+        hp = []
+        for cid in prot_cids:
+            c0, c1 = prot_spans[cid]
+            pv, ha = _np_segment_helix_prob(logits, valid_pair, h_mask, c0, c1)
+            if ha:
+                hp.append(pv)
+        h_loss += -helix_bias * (float(np.mean(hp)) if hp else 0.0)
+    for reg in (helix_bias_regions or ()):
+        cid = reg["chain_id"]
+        c0, c1 = prot_spans[cid]
+        seg0 = c0 + reg["start_1based"] - 1 if "start_1based" in reg else c0
+        seg1 = c0 + reg["end_1based"] if "end_1based" in reg else c1
+        pv, _ = _np_segment_helix_prob(logits, valid_pair, h_mask, seg0, seg1)
+        h_loss += -float(reg["bias"]) * pv
+    out["helix_bias_loss"] = h_loss
+
+    sym_w = 0.0
+    if symmetry is not None and float(symmetry["weight"]) > 0.0:
+        sval, _, _ = _independent_np_symmetry_ref(logits, prot_spans, symmetry["units"], valid_pair)
+        out["symmetry"] = sval
+        sym_w = float(symmetry["weight"]) * sval
+    out["total_loss"] = base + h_loss + sym_w
+    return out
+
+
+def test_ligand_binder_loss_fp64_parity_gradients_dynamic_pocket_and_symmetry() -> None:
+    jax = pytest.importorskip("jax")
+    prev_x64 = bool(jax.config.x64_enabled)
+    with jax.enable_x64():
+        _run_ligand_binder_fp64(jax)
+    assert bool(jax.config.x64_enabled) == prev_x64
+
+
+def _run_ligand_binder_fp64(jax: Any) -> None:
+    import jax.numpy as jnp
+
+    rng = np.random.default_rng(602)
+    eps = 1e-6
+
+    def _eval_scalar(loss_obj, li_obj, sid, z_j, e_j=None):
+        st = li_obj.states[sid]; dg = st.distogram
+        ndg = DistogramOutput(
+            logits=z_j, probs=jax.nn.softmax(z_j, axis=-1),
+            bin_edges=dg.bin_edges if e_j is None else e_j,
+            contact_probs=dg.contact_probs, pair_valid_mask=dg.pair_valid_mask,
+            topology_digest=dg.topology_digest, atom_map_digest=dg.atom_map_digest,
+            identity_digest=dg.identity_digest,
+        )
+        return loss_obj.compute(LossInput(
+            states={sid: StateLossView(
+                state_id=sid, forward_out=None, distogram=ndg, topology_map=st.topology_map,
+                atom_map=None, identity_features=None, masks=None, seq_binding=None,
+                static_context={}, reference_structures={},
+            )},
+            seq_rep=None, design_vars={}, sched_params={}, loss_cfg={},
+        )).total_loss
+
+    # --- A. Single-chain + single ligand: 0.40 F + 0.60 B, chain-order invariance, dynamic pocket switch ---
+    n_p, n_l = 16, 5
+    z_sc = rng.normal(0.0, 0.7, size=(n_p + n_l, n_p + n_l, 64)).astype(np.float64)
+    li_sc = _make_synthetic_loss_input("lb_sc", [("A", "protein", n_p), ("L", "ligand", n_l)], z_sc)
+    loss_sc = ligand_binder.build_ligand_binder_loss(
+        state_id="lb_sc", protein_chain_ids=["A"], ligand_chain_ids=["L"], loss_dtype="float64"
+    )
+    out_sc = loss_sc.compute(li_sc)
+    valid_sc = ~np.eye(n_p + n_l, dtype=bool)
+    ref_sc = _independent_np_ligand_binder_ref(
+        z_sc, valid_sc, {"A": (0, n_p)}, {"L": (n_p, n_p + n_l)}, prot_cids=["A"], lig_cids=["L"]
+    )
+    assert abs(float(out_sc.total_loss) - ref_sc["total_loss"]) < 1e-12
+    assert abs(float(out_sc.terms["base_loss"]) - ref_sc["base_loss"]) < 1e-12
+    assert abs(float(out_sc.terms["folding"]) - ref_sc["folding"]) < 1e-12
+    assert abs(float(out_sc.terms["ligand_binding"]) - ref_sc["ligand_binding"]) < 1e-12
+    assert float(out_sc.terms["selected_pocket_size:L"]) == 12.0
+
+    # Chain-order invariance: [L, A] must match [A, L]
+    perm = list(range(n_p, n_p + n_l)) + list(range(0, n_p))
+    li_sc_sw = _make_synthetic_loss_input(
+        "lb_sc", [("L", "ligand", n_l), ("A", "protein", n_p)], z_sc[np.ix_(perm, perm, np.arange(64))]
+    )
+    assert abs(float(loss_sc.compute(li_sc_sw).total_loss) - float(out_sc.total_loss)) < 1e-12
+
+    # Dynamic pocket re-selection (动态换位) + stop-grad on indices (pure B, pocket_size=4)
+    loss_dyn = ligand_binder.build_ligand_binder_loss(
+        state_id="lb_sc", protein_chain_ids=["A"], ligand_chain_ids=["L"],
+        folding_weight=0.0, binding_weight=1.0, pocket_size=4, loss_dtype="float64",
+    )
+    z_d1 = rng.normal(0.0, 0.2, size=(n_p + n_l, n_p + n_l, 64)).astype(np.float64)
+    # Strongly pull residues 0..3 into [2.3125, 8) A (bins 1..19)
+    z_d1[0:4, n_p:, 5] += 5.0
+    z_d1[n_p:, 0:4, 5] += 5.0
+    g_d1 = np.asarray(jax.grad(lambda z: _eval_scalar(loss_dyn, li_sc, "lb_sc", z))(jnp.asarray(z_d1)))
+    assert np.max(np.abs(g_d1[0:4, n_p:, :])) > 1e-4
+    assert np.all(g_d1[4:n_p, n_p:, :] == 0.0) and np.all(g_d1[n_p:, 4:n_p, :] == 0.0)
+    # Verify FD on a selected residue & an unselected residue
+    for idx_t in ((1, n_p + 2, 5), (2, n_p + 1, 0), (10, n_p + 1, 5)):
+        zp = z_d1.copy(); zp[idx_t] += eps
+        zm = z_d1.copy(); zm[idx_t] -= eps
+        fd = (float(_eval_scalar(loss_dyn, li_sc, "lb_sc", jnp.asarray(zp))) - float(_eval_scalar(loss_dyn, li_sc, "lb_sc", jnp.asarray(zm)))) / (2 * eps)
+        assert abs(g_d1[idx_t] - fd) < 1e-5
+
+    # Shift logits so residues 8..11 become closest -> pocket switches dynamically!
+    z_d2 = rng.normal(0.0, 0.2, size=(n_p + n_l, n_p + n_l, 64)).astype(np.float64)
+    z_d2[8:12, n_p:, 5] += 5.0
+    z_d2[n_p:, 8:12, 5] += 5.0
+    g_d2 = np.asarray(jax.grad(lambda z: _eval_scalar(loss_dyn, li_sc, "lb_sc", z))(jnp.asarray(z_d2)))
+    assert np.max(np.abs(g_d2[8:12, n_p:, :])) > 1e-4
+    assert np.all(g_d2[0:8, n_p:, :] == 0.0) and np.all(g_d2[12:n_p, n_p:, :] == 0.0)
+
+    # --- B. Short sets, padding mask, multi-ligand copies, residue range, cross-ligand weights, shared residues ---
+    # Protein length 6 (< pocket_size=12), L1 has 2 heavy atoms (< pocket_top_k=3), L2 has 4 atoms (restricted to 3..6)
+    z_sh = rng.normal(0.0, 0.6, size=(12, 12, 64)).astype(np.float64)
+    pvm_sh = np.ones((12, 12), dtype=bool)
+    pvm_sh[5, :] = False; pvm_sh[:, 5] = False  # Pad residue 6 of chain A
+    li_sh = _make_synthetic_loss_input(
+        "lb_sh", [("A", "protein", 6), ("L1", "ligand", 2), ("L2", "ligand", 4)], z_sh, pair_valid_mask_np=pvm_sh
+    )
+    loss_sh = ligand_binder.build_ligand_binder_loss(
+        state_id="lb_sh",
+        protein_chain_ids=["A"],
+        ligand_chain_ids=["L1", "L2"],
+        ligand_weights=[1.0, 3.0],
+        ligand_pockets={"L2": {"residue_ranges_1based": {"A": [[3, 6]]}}},
+        loss_dtype="float64",
+    )
+    out_sh = loss_sh.compute(li_sh)
+    ref_sh = _independent_np_ligand_binder_ref(
+        z_sh, pvm_sh & (~np.eye(12, dtype=bool)), {"A": (0, 6)}, {"L1": (6, 8), "L2": (8, 12)},
+        prot_cids=["A"], lig_cids=["L1", "L2"], ligand_weights=[1.0, 3.0],
+        ligand_pockets={"L2": {"residue_ranges_1based": {"A": [[3, 6]]}}},
+    )
+    assert abs(float(out_sh.total_loss) - ref_sh["total_loss"]) < 1e-12
+    assert float(out_sh.terms["selected_pocket_size:L1"]) == 5.0  # 6 - 1 padded
+    assert float(out_sh.terms["selected_pocket_size:L2"]) == 3.0  # {3,4,5}; pos 6 padded
+    assert abs(
+        float(out_sh.terms["ligand_binding"])
+        - (0.25 * float(out_sh.terms["ligand_binding:L1"]) + 0.75 * float(out_sh.terms["ligand_binding:L2"]))
+    ) < 1e-12
+
+    # --- C. Multi-chain (C3 trimer) + assembly I (5:2) + joint shared_chains pocket (ceil(12/3)=4)
+    #        + unequal candidate counts + multi-ligand + local helix bias + C3 symmetry switch ---
+    mc_chains = [("A", "protein", 10), ("B", "protein", 10), ("C", "protein", 10), ("L1", "ligand", 4), ("L2", "ligand", 3)]
+    n_mc = 37
+    z_mc = rng.normal(0.0, 0.7, size=(n_mc, n_mc, 64)).astype(np.float64)
+    # Mask 8 residues of chain C so chain C only has 2 valid residues (< ceil(12/3)=4),
+    # verifying per-chain average then equal-weight average across chains A, B, C!
+    pvm_mc = np.ones((n_mc, n_mc), dtype=bool)
+    pvm_mc[22:30, 30:34] = False  # Chain C residues 3..10 invalid vs L1
+    pvm_mc[30:34, 22:30] = False
+    li_mc = _make_synthetic_loss_input("lb_mc", mc_chains, z_mc, pair_valid_mask_np=pvm_mc)
+
+    mc_edges = [["A", "B"], ["B", "C"], ["C", "A"]]
+    mc_pockets = {
+        "L1": {"chain_ids": ["A", "B", "C"], "shared_chains": True},
+        "L2": {"chain_ids": ["B"], "residues_1based": {"B": [2, 3, 4, 5, 6]}},
+    }
+    mc_hregs = [{"chain_id": "A", "start_1based": 2, "end_1based": 8, "bias": 0.35}]
+    sym_zero = {"type": "C3", "units": [["A"], ["B"], ["C"]], "weight": 0.0}
+    sym_on = {"type": "C3", "units": [["A"], ["B"], ["C"]], "weight": 0.25}
+
+    loss_mc_nosym = ligand_binder.build_ligand_binder_loss(
+        state_id="lb_mc", protein_chain_ids=["A", "B", "C"], ligand_chain_ids=["L1", "L2"],
+        interactions=mc_edges, interaction_weights=[1.0, 2.0, 1.0], ligand_weights=[2.0, 1.0],
+        ligand_pockets=mc_pockets, helix_bias=0.0, symmetry=None, loss_dtype="float64",
+    )
+    loss_mc_zsym = ligand_binder.build_ligand_binder_loss(
+        state_id="lb_mc", protein_chain_ids=["A", "B", "C"], ligand_chain_ids=["L1", "L2"],
+        interactions=mc_edges, interaction_weights=[1.0, 2.0, 1.0], ligand_weights=[2.0, 1.0],
+        ligand_pockets=mc_pockets, helix_bias=0.0, symmetry=sym_zero, loss_dtype="float64",
+    )
+    loss_mc_full = ligand_binder.build_ligand_binder_loss(
+        state_id="lb_mc", protein_chain_ids=["A", "B", "C"], ligand_chain_ids=["L1", "L2"],
+        interactions=mc_edges, interaction_weights=[1.0, 2.0, 1.0], ligand_weights=[2.0, 1.0],
+        ligand_pockets=mc_pockets, helix_bias=-0.15, helix_bias_regions=mc_hregs,
+        symmetry=sym_on, loss_dtype="float64",
+    )
+
+    out_nosym = loss_mc_nosym.compute(li_mc)
+    out_zsym = loss_mc_zsym.compute(li_mc)
+    out_full = loss_mc_full.compute(li_mc)
+    assert float(out_zsym.total_loss) == float(out_nosym.total_loss)
+    assert abs(float(out_full.terms["base_loss"]) - float(out_nosym.terms["base_loss"])) < 1e-12
+    assert float(out_full.terms["selected_pocket_size:L1"]) == 10.0  # 4 (A) + 4 (B) + 2 (C)
+    assert float(out_full.terms["selected_pocket_size:L2"]) == 5.0
+
+    ref_full = _independent_np_ligand_binder_ref(
+        z_mc, pvm_mc & (~np.eye(n_mc, dtype=bool)),
+        {"A": (0, 10), "B": (10, 20), "C": (20, 30)}, {"L1": (30, 34), "L2": (34, 37)},
+        prot_cids=["A", "B", "C"], lig_cids=["L1", "L2"],
+        interactions=mc_edges, interaction_weights=[1.0, 2.0, 1.0], ligand_weights=[2.0, 1.0],
+        ligand_pockets=mc_pockets, helix_bias=-0.15, helix_bias_regions=mc_hregs, symmetry=sym_on,
+    )
+    assert abs(float(out_full.total_loss) - ref_full["total_loss"]) < 1e-12
+    assert abs(float(out_full.terms["base_loss"]) - ref_full["base_loss"]) < 1e-12
+    assert abs(float(out_full.terms["assembly"]) - ref_full["assembly"]) < 1e-12
+    assert abs(float(out_full.terms["ligand_binding"]) - ref_full["ligand_binding"]) < 1e-12
+    assert abs(float(out_full.terms["helix_bias_loss"]) - ref_full["helix_bias_loss"]) < 1e-12
+    assert abs(float(out_full.terms["symmetry"]) - ref_full["symmetry"]) < 1e-12
+
+    # Symmetry affects proteins ONLY: perturbing ligand-ligand or protein-ligand logits cannot change symmetry term
+    z_mc_lig_pert = z_mc.copy()
+    z_mc_lig_pert[30:, :, :] += 2.5
+    z_mc_lig_pert[:, 30:, :] += 2.5
+    li_mc_lp = _make_synthetic_loss_input("lb_mc", mc_chains, z_mc_lig_pert, pair_valid_mask_np=pvm_mc)
+    assert abs(float(loss_mc_full.compute(li_mc_lp).terms["symmetry"]) - float(out_full.terms["symmetry"])) < 1e-12
+
+    # FD gradient verification + jit with dynamic bin_edges on full multi-chain multi-ligand objective
+    g_mc = np.asarray(jax.grad(lambda z: _eval_scalar(loss_mc_full, li_mc, "lb_mc", z))(jnp.asarray(z_mc)))
+    assert np.all(np.isfinite(g_mc))
+    for idx_t in ((0, 9, 10), (2, 13, 12), (20, 31, 6), (12, 35, 8), (1, 4, 3)):
+        zp = z_mc.copy(); zp[idx_t] += eps
+        zm = z_mc.copy(); zm[idx_t] -= eps
+        fd = (float(_eval_scalar(loss_mc_full, li_mc, "lb_mc", jnp.asarray(zp))) - float(_eval_scalar(loss_mc_full, li_mc, "lb_mc", jnp.asarray(zm)))) / (2 * eps)
+        assert abs(g_mc[idx_t] - fd) < 1e-5, f"LigandBinder MC FD mismatch at {idx_t}: {g_mc[idx_t]} vs {fd}"
+
+    jit_val = float(jax.jit(lambda z, e: _eval_scalar(loss_mc_full, li_mc, "lb_mc", z, e))(
+        li_mc.states["lb_mc"].distogram.logits, li_mc.states["lb_mc"].distogram.bin_edges
+    ))
+    assert abs(jit_val - float(out_full.total_loss)) < 1e-12
+
+    # All-masked ligand safe 0 with finite 0 gradients
+    li_zero = _make_synthetic_loss_input("lb_sc", [("A", "protein", n_p), ("L", "ligand", n_l)], z_sc, pair_valid_mask_np=np.zeros((n_p + n_l, n_p + n_l), dtype=bool))
+    zv, zg = jax.value_and_grad(lambda z: _eval_scalar(loss_sc, li_zero, "lb_sc", z))(jnp.asarray(z_sc))
+    assert float(zv) == 0.0 and np.all(np.isfinite(np.asarray(zg))) and np.all(np.asarray(zg) == 0.0)

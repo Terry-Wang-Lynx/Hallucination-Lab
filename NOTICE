@@ -36,23 +36,25 @@ Documentation Figure Credits
   illustrate the sequence backpropagation loop with Diffusion and Confidence
   modules disabled.
 - docs/assets/capabilities.png combines PyMOL renders of public RCSB PDB
-  reference structures (independent of the runnable examples), one
-  project-designed AlphaFold 3 predicted model rendered in PyMOL, and a 2D
+  reference structures (independent of the runnable examples), three
+  project-designed AlphaFold 3 predicted models rendered in PyMOL, and a 2D
   caffeine skeletal formula drawn with RDKit:
-  - Row 1 (PDB reference structures): Binder 9O8L
+  - Row 1: PDB reference structures Binder 9O8L
     (https://www.rcsb.org/structure/9O8L; MRGPRX1 with the three-helix binder
     mM1_060), VHH Design 3OGO (https://www.rcsb.org/structure/3OGO; single VHH
-    nanobody only), Pocket design 8UQF (https://www.rcsb.org/structure/8UQF;
-    NTF2 scaffold with cortisol), Ligand binders 1STP
-    (https://www.rcsb.org/structure/1STP; streptavidin with biotin).
+    nanobody only), and Pocket design 8UQF
+    (https://www.rcsb.org/structure/8UQF; NTF2 scaffold with cortisol); Ligand
+    binders shows a project-designed 100-residue single-chain caffeine binder
+    (with fixed caffeine CCD CFF, https://www.rcsb.org/ligand/CFF) predicted
+    with AlphaFold 3 and rendered in PyMOL.
   - Row 2: Multi-chain shows a project-designed C4 cyclic homotetramer (four
     64-residue identical chains) predicted with AlphaFold 3 and rendered in
     PyMOL; PDB reference structures Multi-state 1URP
     (https://www.rcsb.org/structure/1URP) and 2DRI
-    (https://www.rcsb.org/structure/2DRI; open and closed states of RbsB) and
-    De novo design 1QYS (https://www.rcsb.org/structure/1QYS; Top7); Small
-    molecules caffeine CFF (https://www.rcsb.org/ligand/CFF; 2D RDKit
-    depiction).
+    (https://www.rcsb.org/structure/2DRI; open and closed states of RbsB);
+    De novo design shows a project-designed 100-residue single-chain de novo
+    protein predicted with AlphaFold 3 and rendered in PyMOL; Small molecules
+    shows caffeine CFF (https://www.rcsb.org/ligand/CFF; 2D RDKit depiction).
 - examples/sbp/figures/sbp-pipeline.svg is an original workflow diagram illustrating
   built-in SBP Hallucination alongside external full AlphaFold 3, LASErMPNN,
   and filtering stages.
