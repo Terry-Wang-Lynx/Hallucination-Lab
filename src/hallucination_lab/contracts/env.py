@@ -93,7 +93,7 @@ def resolve_adapter_cuda_grad_precision(
 ) -> CudaGradPrecision | None:
     """Resolve an adapter's canonical CUDA grad precision uniformly across all entrypoints.
 
-    Single source of truth shared by ``core/loss.py``, ``core/engine.py``, ``runtime/``,
+    Single source of truth shared by ``engine/loss.py``, ``engine/loop.py``, ``runtime/``,
     and ``api/`` so live runtimes, injected adapters, init-fallback adapters, and
     no-weights resume probes agree on precision identity.
     """

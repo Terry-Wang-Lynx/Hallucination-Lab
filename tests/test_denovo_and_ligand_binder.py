@@ -10,7 +10,6 @@ Isolated FP64 math/gradient verification lives in ``tests/test_design_applicatio
 from __future__ import annotations
 
 import copy
-import io
 import json
 import os
 from pathlib import Path
@@ -175,7 +174,7 @@ def _make_toy_adapter(*, num_msa: int = 2, seed: int = 61, on_forward: Any = Non
 def test_denovo_and_ligand_binder_lazy_import_boundary_and_default_toml_parity(tmp_path: Path) -> None:
     pkg_parent = str(Path(hallucination_lab.__file__).resolve().parents[1])
     probe = f"""
-import io, json, sys
+import sys
 from hallucination_lab.applications import denovo, ligand_binder
 
 cfg_d = denovo.build_denovo_config()
@@ -183,11 +182,8 @@ cfg_l = ligand_binder.build_ligand_binder_config()
 assert cfg_d["loss"]["id"] == denovo.DENOVO_LOSS_ID
 assert cfg_l["loss"]["id"] == ligand_binder.LIGAND_BINDER_LOSS_ID
 
-for app_mod in (denovo, ligand_binder):
-    buf = io.StringIO()
-    rc = app_mod.main(["show-config"], stdout=buf, stderr=io.StringIO())
-    assert rc == 0
-    assert json.loads(buf.getvalue())["version"] == 1
+assert cfg_d["version"] == cfg_l["version"] == 1
+assert denovo.default_extensions().opt_loss and ligand_binder.default_extensions().opt_loss
 
 leaked = [m for m in {FORBIDDEN_EAGER!r} if m in sys.modules]
 assert not leaked, f"Eager heavy imports detected: {{leaked}}"
@@ -204,8 +200,8 @@ assert not leaked, f"Eager heavy imports detected: {{leaked}}"
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
     for toml_rel, cfg, expected_loss in (
-        ("examples/denovo/monomer_100.toml", denovo.build_denovo_config(), denovo.DENOVO_LOSS_ID),
-        ("examples/ligand_binder/caffeine_binder_100.toml", ligand_binder.build_ligand_binder_config(), ligand_binder.LIGAND_BINDER_LOSS_ID),
+        ("tests/fixtures/applications/denovo/monomer_100.toml", denovo.build_denovo_config(), denovo.DENOVO_LOSS_ID),
+        ("tests/fixtures/applications/ligand_binder/caffeine_binder_100.toml", ligand_binder.build_ligand_binder_config(), ligand_binder.LIGAND_BINDER_LOSS_ID),
     ):
         toml_p = REPO_ROOT / toml_rel
         parsed = tomllib.loads(toml_p.read_text(encoding="utf-8"))
@@ -286,7 +282,7 @@ def test_denovo_config_variants_and_errors(tmp_path: Path) -> None:
         assert ei.value.diagnostic.field == expected_field, f"For {kw}, got field={ei.value.diagnostic.field!r}, msg={ei.value.diagnostic.message}"
 
 
-    # Usable-pair boundaries (default 9/10, large seqsep, diagonal, short inputs, empty helix, CLI/eval/custom)
+    # Usable-pair boundaries (default 9/10, large seqsep, diagonal, short inputs, empty helix, overrides/eval/custom)
     bad_eval = {"id": denovo.DENOVO_LOSS_ID, "params": {"chain_id": "A", "intra_seqsep": 20}}
     for kw, expected_field in (
         ({"length": 9}, "loss.params.intra_seqsep"),
@@ -313,15 +309,11 @@ def test_denovo_config_variants_and_errors(tmp_path: Path) -> None:
     ):
         assert resolve_config(config=denovo.build_denovo_config(weights_path=fake_w, **ok_kw), operation="run").effective["version"] == 1
 
-    for argv in (
-        ["show-config", "--set", "loss.params.intra_seqsep=100"],
-        ["check", "--weights", str(fake_w), "--set", "loss.params.intra_seqsep=100"],
-        ["check", "--operation", "score", "--weights", str(fake_w), "--set", "loss.params.intra_seqsep=100"],
-    ):
-        out_b, err_b = io.StringIO(), io.StringIO()
-        assert denovo.main(argv, stdout=out_b, stderr=err_b) != 0 and not out_b.getvalue()
-        err_doc = json.loads(err_b.getvalue())
-        assert err_doc["error"]["code"] == "CONFIG" and err_doc["error"]["field"] == "loss.params.intra_seqsep"
+    for build in (denovo.build_denovo_config, denovo.check, lambda **kw: denovo.check(target_operation="score", **kw)):
+        with pytest.raises(HallucinationLabError) as exc:
+            build(weights_path=fake_w, overrides=["loss.params.intra_seqsep=100"])
+        assert exc.value.diagnostic.code == ErrorCode.CONFIG
+        assert exc.value.diagnostic.field == "loss.params.intra_seqsep"
 
     with pytest.raises(HallucinationLabError) as ei_eval:
         denovo.check(target_operation="score", config=cfg_dn, overrides={"eval.loss": bad_eval}, inputs={"candidate": {"var_seqs": {"denovo": "A" * 18}}})
@@ -467,7 +459,7 @@ def test_ligand_binder_custom_loss_single_check_with_af3(tmp_path: Path) -> None
 # =============================================================================
 
 
-def test_denovo_and_ligand_binder_cpu_engine_end_to_end(tmp_path: Path) -> None:
+def test_denovo_and_ligand_binder_cpu_engine_end_to_end(tmp_path: Path, run_cli) -> None:
     pytest.importorskip("jax")
     pytest.importorskip("alphafold3")
 
@@ -728,16 +720,14 @@ def test_denovo_and_ligand_binder_cpu_engine_end_to_end(tmp_path: Path) -> None:
         cseq = int(s_lb_mc[role]["commit_seq"])
         assert s_lb_mc[role]["candidate_eval"]["candidate"]["state_chain_seqs"] == by_seq[cseq]["candidate"]["state_chain_seqs"]
 
-    # CLI check smoke for both default TOMLs
-    for app_mod, toml_rel in (
-        (denovo, "examples/denovo/monomer_100.toml"),
-        (ligand_binder, "examples/ligand_binder/caffeine_binder_100.toml"),
+    # The engine CLI still accepts native TOML with explicit extension bindings.
+    for loss, toml_rel in (
+        (denovo.DENOVO_LOSS_LOCATOR, "tests/fixtures/applications/denovo/monomer_100.toml"),
+        (ligand_binder.LIGAND_BINDER_LOSS_LOCATOR, "tests/fixtures/applications/ligand_binder/caffeine_binder_100.toml"),
     ):
-        out_buf, err_buf = io.StringIO(), io.StringIO()
-        rc = app_mod.main(
-            ["check", "--operation", "run", "--config", str(REPO_ROOT / toml_rel), "--weights", str(fake_w)],
-            stdout=out_buf,
-            stderr=err_buf,
-        )
-        assert rc == 0, err_buf.getvalue()
-        assert json.loads(out_buf.getvalue())["request_status"] == "DONE"
+        rc, out, err = run_cli([
+            "check", "--operation", "run", "--config", str(REPO_ROOT / toml_rel),
+            "--loss-impl", loss, "--set", f'model.weights_path="{fake_w}"',
+        ])
+        assert rc == 0, err
+        assert json.loads(out)["request_status"] == "DONE"

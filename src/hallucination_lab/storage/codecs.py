@@ -405,7 +405,7 @@ def _encode_optimizer_state_host(
                 raise execution_error(path, f"Non-finite float in {path}.", phase="storage.snapshot")
             return val
         if isinstance(val, Enum):
-            return val.value
+            return _walk(val.value, path)
         if _is_array_like_leaf(val):
             arr_key = f"arr_{len(extracted_arrays):06d}"
             orig_dtype = str(getattr(val, "dtype", ""))

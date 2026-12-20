@@ -13,7 +13,7 @@ import math
 import os
 import re
 from types import MappingProxyType
-from typing import Any, Final, Literal, Mapping, Protocol, Sequence, TypeAlias, runtime_checkable
+from typing import Any, Final, Literal, Mapping, Protocol, Sequence, TypeAlias, get_args, runtime_checkable
 
 
 # ---------------------------------------------------------------------------
@@ -218,8 +218,8 @@ def validate_canonical_json_mapping(
 ) -> dict[str, Any]:
     """Validate a deep finite canonical JSON mapping and return a fresh plain ``dict``.
 
-    Shared authoritative validator for ``contracts/models.py`` metadata records and ``core/loss.py`` /
-    ``core/optimizer.py`` host validators. Accepts nested ``MappingProxyType`` and ``tuple``
+    Shared authoritative validator for ``contracts/models.py`` metadata records and ``engine/loss.py`` /
+    ``engine/optimizer.py`` host validators. Accepts nested ``MappingProxyType`` and ``tuple``
     values without mutating the input. Raises ``TypeError`` or ``ValueError`` with static
     type-level messages (no raw user keys or secret values echoed).
     """
@@ -1070,6 +1070,21 @@ class SeqRepresentationParams:
     allowed_aa_mask: Mapping[VarId, BoolArray] | None = None
 
     def __post_init__(self) -> None:
+        for name, choices in (
+            ("mode", SeqRepMode),
+            ("bias_placement", BiasPlacement),
+            ("discrete_projection_mode", DiscreteProjectionMode),
+            ("ste_backend", SteBackend),
+            ("token_seq_source", SeqChannelSource),
+            ("msa_query_source", SeqChannelSource),
+            ("profile_source", SeqChannelSource),
+        ):
+            value = getattr(self, name)
+            if not _is_plain_str(value) or value not in get_args(choices):
+                raise ValueError(f"Unsupported {name}: {value!r}.")
+        for name in ("logits_mask_zero", "msa_query_grad", "profile_grad"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a boolean.")
         _require_finite_positive("alpha", self.alpha)
         _require_finite_positive("temperature", self.temperature)
         _require_unit_interval("soft_weight", self.soft_weight)

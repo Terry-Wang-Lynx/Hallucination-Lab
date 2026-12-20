@@ -13,7 +13,7 @@ colabfold-cpp 0356327bb18325f7c4403c9d7d4f65bb9b63bbb0; Beer-Ware License
 Revision 42 retained in cuda/upstream/LICENSE and below). No model weights are
 bundled or distributed.
 
-The AF3 Trunk + Distogram adapter (src/hallucination_lab/core/af3_adapter.py)
+The AF3 Trunk + Distogram adapter (src/hallucination_lab/backends/af3_adapter.py)
 interfaces with and adapts invocation and parameter-scope compatibility
 conventions from AlphaFold 3 (Google DeepMind, Apache-2.0), source
 b2f3d45fbfcacc5183bd5345d15df93571b8437f:

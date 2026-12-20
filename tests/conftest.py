@@ -24,7 +24,7 @@ from hallucination_lab.contracts import (
     SCHEMA_VERSION,
     sha256_canonical_json,
 )
-from hallucination_lab.core.alphabet import AA_ALPHABET_AF3, AF3_ALPHABET_DIGEST
+from hallucination_lab.engine.alphabet import AA_ALPHABET_AF3, AF3_ALPHABET_DIGEST
 from hallucination_lab.storage import (
     JobStore,
     candidate_eval_to_dict,

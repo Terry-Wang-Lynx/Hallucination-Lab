@@ -1233,7 +1233,7 @@ _SCHEMA_LIST: Final[tuple[ParameterSpec, ...]] = (
         constraints="finite float >= 0",
         description="Minimum optimization loss improvement required to reset plateau counter.",
     ),
-    # [schedule] kind='constant' parameters (aligned with core.schedule.constant_schedule)
+    # [schedule] kind='constant' parameters (aligned with engine.schedule.constant_schedule)
     ParameterSpec(
         path="schedule.constant.total_steps",
         type_name="int",

@@ -24,7 +24,6 @@ __all__ = [
     "extract_reference_scaffold_pairs",
     "get_preset_digest",
     "load_preset_data",
-    "main",
     "normalize_pocket_loss_params",
     "resume",
     "run",
@@ -58,7 +57,6 @@ _LAZY: dict[str, tuple[str, str]] = {
     "score": ("hallucination_lab.applications.pocket.api", "score"),
     "status": ("hallucination_lab.applications.pocket.api", "status"),
     "stop": ("hallucination_lab.applications.pocket.api", "stop"),
-    "main": ("hallucination_lab.applications.pocket.cli", "main"),
 }
 
 

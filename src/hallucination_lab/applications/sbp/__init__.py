@@ -29,7 +29,6 @@ __all__ = [
     "export",
     "get_preset_digest",
     "load_preset_data",
-    "main",
     "normalize_sbp_loss_params",
     "resume",
     "run",
@@ -64,7 +63,6 @@ _LAZY_MAP: dict[str, tuple[str, str]] = {
     "score": ("hallucination_lab.applications.sbp.api", "score"),
     "status": ("hallucination_lab.applications.sbp.api", "status"),
     "stop": ("hallucination_lab.applications.sbp.api", "stop"),
-    "main": ("hallucination_lab.applications.sbp.cli", "main"),
 }
 
 

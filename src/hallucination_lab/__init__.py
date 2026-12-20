@@ -29,6 +29,9 @@ def _resolve_version() -> str:
 __version__: str = _resolve_version()
 
 _EXPORTS: dict[str, tuple[str, str]] = {
+    "Task": ("hallucination_lab.api.task", "Task"),
+    "load": ("hallucination_lab.api.task", "load"),
+    "open_run": ("hallucination_lab.results.run", "open_run"),
     # Operations (api)
     "check": ("hallucination_lab.api", "check"),
     "score": ("hallucination_lab.api", "score"),
@@ -40,7 +43,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "export": ("hallucination_lab.api", "export"),
     "batch": ("hallucination_lab.api", "batch"),
     "execute": ("hallucination_lab.api", "execute"),
-    "ResidentRuntime": ("hallucination_lab.core.resident_runtime", "ResidentRuntime"),
+    "ResidentRuntime": ("hallucination_lab.backends.resident_runtime", "ResidentRuntime"),
     # Records, Enums, Errors, Extension refs (contracts)
     "Request": ("hallucination_lab.contracts", "Request"),
     "Receipt": ("hallucination_lab.contracts", "Receipt"),

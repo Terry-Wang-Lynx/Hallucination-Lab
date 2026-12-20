@@ -676,7 +676,9 @@ struct HlTrunkEngine {
     return HL_TRUNK_OK;
   }
 
-  void teardownAll() {
+  // create() owns the engine in a unique_ptr until it publishes the handle.
+  // Both early returns during setup and normal destruction release it here.
+  ~HlTrunkEngine() {
     cudaDeviceSynchronize();
     unloadCarrier();
     clearAtomCache();
@@ -848,12 +850,10 @@ HL_TRUNK_API int32_t hl_trunk_create(const HlTrunkConfig* config, HlTrunkEngine*
   TRY_CUBLAS(cublasCreate(&H), "cublasCreate");
   TRY_CUBLAS(cublasSetStream(H, STREAM), "cublasSetStream");
   if (cudaMalloc(&eng->cublas_ws, static_cast<size_t>(64) << 20) != cudaSuccess) {
-    eng->teardownAll();
     return fail(HL_TRUNK_ERR_OOM, "failed allocating 64 MiB cuBLAS workspace");
   }
   TRY_CUBLAS(cublasSetWorkspace(H, eng->cublas_ws, static_cast<size_t>(64) << 20), "cublasSetWorkspace");
   if (devMalloc(&eng->d_bad_flag, sizeof(int32_t)) != cudaSuccess) {
-    eng->teardownAll();
     return fail(HL_TRUNK_ERR_OOM, "failed allocating device finiteness flag");
   }
 
@@ -870,13 +870,11 @@ HL_TRUNK_API int32_t hl_trunk_create(const HlTrunkConfig* config, HlTrunkEngine*
       return w.lines;
     });
   } catch (const std::exception& ex) {
-    eng->teardownAll();
     return fail(HL_TRUNK_ERR_BUNDLE, ex.what());
   }
 
   eng->weight_seg_count = static_cast<int>(M.segs.size());
   if (eng->weight_seg_count != 1) {
-    eng->teardownAll();
     return fail(HL_TRUNK_ERR_BUNDLE, "expected single weight segment after loadBundle");
   }
   M.upload(0);
@@ -894,7 +892,6 @@ HL_TRUNK_API int32_t hl_trunk_create(const HlTrunkConfig* config, HlTrunkEngine*
       M.flag("trunk.dialect.chaiTokenEmbedding") || M.flag("trunk.dialect.targetFeatAtomOnly") ||
       M.flag("trunk.dialect.structuralTokens") || M.flag("trunk.dialect.pairMixer") ||
       M.flag("trunk.template.fused")) {
-    eng->teardownAll();
     return fail(HL_TRUNK_ERR_BUNDLE, "loaded weights carry non-stock-AF3 dialect flags");
   }
 
@@ -906,7 +903,6 @@ HL_TRUNK_API int32_t hl_trunk_create(const HlTrunkConfig* config, HlTrunkEngine*
   const int Ct = static_cast<int>(M.meta("trunk.template.channels"));
   const int msa_width = static_cast<int>(M.len("trunk.embedder.msaActivations") / static_cast<size_t>(Cm));
   if (F != HL_TRUNK_TARGET_FEAT_WIDTH || msa_width != 34) {
-    eng->teardownAll();
     return fail(HL_TRUNK_ERR_BUNDLE,
                 "unexpected stock AF3 widths: targetFeatWidth=" + std::to_string(F) +
                     ", msaWidth=" + std::to_string(msa_width));
@@ -952,7 +948,6 @@ HL_TRUNK_API void hl_trunk_destroy(HlTrunkEngine* engine) {
   std::lock_guard<std::mutex> lock(g_api_mu);
   if (!engine) return;
   if (engine == g_active_engine) {
-    engine->teardownAll();
     delete engine;
     g_active_engine = nullptr;
   }

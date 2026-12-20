@@ -1,0 +1,3 @@
+task = "multichain"
+name = "demo-multichain"
+input = "example"

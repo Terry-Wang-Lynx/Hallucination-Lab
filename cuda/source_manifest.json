@@ -6,8 +6,8 @@
       "sha256": "31dfb987c4c03f2da372bdeede8aa49f5e559a7bc09c0fb8c1d105fa49e1db21"
     },
     "export_weights.py": {
-      "bytes": 1200,
-      "sha256": "4a90e63e6cc66cb7867493c38b8b31fab0df3608f23b7e2007c4b05afcfbe49e"
+      "bytes": 1204,
+      "sha256": "c78daae06a4c40ae351d7ab95f8d97bbf6993a11c051c1f6b0554e333b707a14"
     },
     "forward/build.sh": {
       "bytes": 3436,
@@ -18,8 +18,8 @@
       "sha256": "3396d3734e8962843303d0b13fffaca59f22ab530d0ad57c02a9831621e07422"
     },
     "forward/hl_trunk_forward.cu": {
-      "bytes": 77197,
-      "sha256": "0f2f32571154665aa5a84fbd1f1bed7bc13845087156eeb8a7347142efc850dd"
+      "bytes": 77178,
+      "sha256": "e0b98000cb49bfb227604e3091a76b1cc9d87a0517400c77b5b8aa79932e8fb2"
     },
     "forward/hl_trunk_forward.h": {
       "bytes": 14451,
@@ -34,8 +34,8 @@
       "sha256": "2144ffc45e43ce69ca2003939ae6892ca3c002c570a40c984874a343d9e5f164"
     },
     "gradient/hl_trunk_grad.cu": {
-      "bytes": 138737,
-      "sha256": "a85af44746b47e4e3e7e4482b29800ef185551adb8c782008ff09b024c469499"
+      "bytes": 138730,
+      "sha256": "6b2b167294cdf6518ab51093d6360f75ca2dc47943a8db64c1efba103f2a0c1c"
     },
     "gradient/hl_trunk_grad.h": {
       "bytes": 21051,
@@ -238,7 +238,7 @@
       "sha256": "698dbd735bc51b8d9d7465e4c82615e9b4e17d9882381ca6a87167b2dd766df4"
     }
   },
-  "total_bytes": 2767445,
+  "total_bytes": 2767423,
   "upstream_commits": {
     "cpp": "0356327bb18325f7c4403c9d7d4f65bb9b63bbb0",
     "upstream": "11f29c46747a7c20627436b85bf5c46a70245545"

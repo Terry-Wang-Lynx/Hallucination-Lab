@@ -17,7 +17,7 @@ import pytest
 
 import hallucination_lab as hl
 from hallucination_lab.applications import sbp
-from hallucination_lab.applications.sbp import cli as sbp_cli
+from hallucination_lab import cli
 from hallucination_lab.applications.sbp.defaults import (
     AF3_CANONICAL_AA,
     AF3_DISTOGRAM_EDGES_A,
@@ -54,14 +54,13 @@ SBP_MODULES = (
     "hallucination_lab.applications.sbp.defaults",
     "hallucination_lab.applications.sbp.loss",
     "hallucination_lab.applications.sbp.api",
-    "hallucination_lab.applications.sbp.cli",
 )
 
 
-def _run_sbp_cli(argv: list[str], **kwargs: Any) -> tuple[int, str, str]:
+def _engine_cli(argv: list[str], **kwargs: Any) -> tuple[int, str, str]:
     out = io.StringIO()
     err = io.StringIO()
-    rc = sbp_cli.main(argv, stdout=out, stderr=err, **kwargs)
+    rc = cli.main(argv, stdout=out, stderr=err, **kwargs)
     return rc, out.getvalue(), err.getvalue()
 
 
@@ -78,7 +77,7 @@ import importlib, sys
 for name in {SBP_MODULES!r}:
     importlib.import_module(name)
 from hallucination_lab.applications import sbp
-for attr in ("build_sbp_config", "build_sbp_loss", "default_extensions", "run", "batch", "score", "check", "resume", "main"):
+for attr in ("build_sbp_config", "build_sbp_loss", "default_extensions", "run", "batch", "score", "check", "resume", "status"):
     assert getattr(sbp, attr) is not None
 leaked = [m for m in ("jax", "jaxlib", "numpy", "alphafold3") if m in sys.modules]
 assert not leaked, f"Eager heavy imports leaked: {{leaked}}"
@@ -198,7 +197,7 @@ def test_wt_noisy_init_determinism_and_seed_coupling() -> None:
         build_sbp_batch_config([1, 2], root_seed=9)
     assert exc_rs.value.diagnostic.code == ErrorCode.USAGE
 
-    # CLI batch --seeds 1,2 --set run.root_seed=9 also preserves per-seed root_seed and init_vars
+    # String seed lists and parsed overrides also preserve per-seed root_seed and init_vars
     from hallucination_lab.applications.sbp import api as sbp_api
     req_b, _ext_b, _task_ext_b, _named_b = sbp_api._prepare_batch_call(
         operation="batch", seeds="1,2", overrides=["run.root_seed=9"]
@@ -254,12 +253,14 @@ def test_full_customization_and_scaffold_swap_safety(tmp_path: Path) -> None:
     assert "token_buckets" not in rbsb_smiles["problem"]["states"][1]
 
 
-def test_example_toml_and_cli_api_batch_preflight_without_af3(repo_root: Path, tmp_path: Path) -> None:
+def test_example_toml_and_cli_api_batch_preflight_without_af3(repo_root: Path, tmp_path: Path, monkeypatch) -> None:
+    # The queue identity includes the base directory of inline and file-backed tasks.
+    monkeypatch.chdir(tmp_path)
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
-    ex_toml = repo_root / "examples" / "sbp" / "rbsb_cortisol.toml"
+    ex_toml = repo_root / "tests/fixtures/applications/sbp/rbsb_cortisol.toml"
 
-    # Example TOML resolves cleanly through core resolve_config without AF3
+    # Native TOML resolves cleanly through core resolve_config without AF3
     resolved = resolve_config(
         config_path=ex_toml,
         overrides={"model": {"weights_path": str(fake_w)}},
@@ -269,11 +270,9 @@ def test_example_toml_and_cli_api_batch_preflight_without_af3(repo_root: Path, t
     assert resolved.effective["optimizer"]["id"] == "hallucination_lab.sgd"
     assert [st["feature_seed"] for st in resolved.effective["problem"]["states"]] == [101, 101]
 
-    # CLI show-config produces valid standard engine config
-    rc_sc, out_sc, err_sc = _run_sbp_cli(["show-config", "--weights", str(fake_w), "--set", "run.root_seed=5"])
-    assert rc_sc == 0, err_sc
-    shown = json.loads(out_sc)
+    shown = build_sbp_config(weights_path=fake_w, overrides=["run.root_seed=5"])
     assert shown["version"] == 1 and shown["loss"]["id"] == SBP_LOSS_ID
+    assert shown["run"]["root_seed"] == 5
 
     # CLI vs Python API batch check parity (no AF3 required, creates no files)
     out_dir = tmp_path / "batch_not_created"
@@ -285,9 +284,12 @@ def test_example_toml_and_cli_api_batch_preflight_without_af3(repo_root: Path, t
             inputs={"output_dir": str(out_dir)},
         )
     )
-    rc_b, out_b, err_b = _run_sbp_cli(
-        ["check", "--operation", "batch", "--weights", str(fake_w), "--seeds", "1,2", "--output", str(out_dir)]
-    )
+    queue = tmp_path / "queue.json"
+    queue.write_text(json.dumps(build_sbp_batch_config([1, 2], weights_path=fake_w)))
+    rc_b, out_b, err_b = _engine_cli([
+        "check", "--operation", "batch", "--batch-config", str(queue),
+        "--bind-loss", f"sbp={sbp.SBP_LOSS_LOCATOR}", "--output", str(out_dir),
+    ])
     assert rc_b == 0, err_b
     assert not out_dir.exists()
     cli_b = json.loads(out_b)
@@ -296,7 +298,7 @@ def test_example_toml_and_cli_api_batch_preflight_without_af3(repo_root: Path, t
     assert api_b["payload"]["batch_preview"]["queue_digest"] == cli_b["payload"]["batch_preview"]["queue_digest"]
 
     # Invalid CLI usage returns structured JSON receipt on stderr with exit code 2
-    rc_bad, out_bad, err_bad = _run_sbp_cli(["run", "--nonexistent-flag"])
+    rc_bad, out_bad, err_bad = _engine_cli(["run", "--nonexistent-flag"])
     assert rc_bad == 2
     assert out_bad == ""
     err_doc = json.loads(err_bad)
@@ -328,7 +330,7 @@ def test_check_run_cli_api_parity_with_af3(repo_root: Path, tmp_path: Path) -> N
     pytest.importorskip("alphafold3")
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
-    ex_toml = repo_root / "examples" / "sbp" / "rbsb_cortisol.toml"
+    ex_toml = repo_root / "tests/fixtures/applications/sbp/rbsb_cortisol.toml"
 
     eng_rec = receipt_to_dict(
         hl.check(
@@ -343,11 +345,12 @@ def test_check_run_cli_api_parity_with_af3(repo_root: Path, tmp_path: Path) -> N
     assert eng_rec["request_status"] == "DONE"
 
     api_rec = receipt_to_dict(
-        sbp.check(target_operation="run", weights_path=fake_w, overrides={"run.root_seed": 5})
+        sbp.check(target_operation="run", config_path=ex_toml, weights_path=fake_w, overrides={"run.root_seed": 5})
     )
-    rc, stdout, stderr = _run_sbp_cli(
-        ["check", "--operation", "run", "--weights", str(fake_w), "--set", "run.root_seed=5"]
-    )
+    rc, stdout, stderr = _engine_cli([
+        "check", "--operation", "run", "--config", str(ex_toml), "--loss-impl", sbp.SBP_LOSS_LOCATOR,
+        "--set", f'model.weights_path="{fake_w}"', "--set", "run.root_seed=5",
+    ])
     assert rc == 0, stderr
     cli_rec = json.loads(stdout)
     assert api_rec["request_status"] == "DONE"
@@ -1146,9 +1149,12 @@ norm_seq_grad_scope = "per_var"
         encoding="utf-8",
     )
 
-    # 1. score --wt: Python API vs CLI parity
+    # 1. Compare Python WT extraction with explicit residues in the engine CLI.
     sc_api = receipt_to_dict(sbp.score(config=cfg, wt=True, adapter=adapter))
-    rc_sc, out_sc, err_sc = _run_sbp_cli(["score", "--config", str(cfg_toml), "--wt"], adapter=adapter)
+    rc_sc, out_sc, err_sc = _engine_cli(
+        ["score", "--config", str(cfg_toml), "--var-seq", "sbp_site=CEGIL", "--loss-impl", sbp.SBP_LOSS_LOCATOR],
+        adapter=adapter,
+    )
     assert rc_sc == 0, err_sc
     sc_cli = json.loads(out_sc)
     assert sc_api["payload"]["eval_score"] == pytest.approx(
@@ -1159,7 +1165,10 @@ norm_seq_grad_scope = "per_var"
     run_api_dir = tmp_path / "run_api"
     run_cli_dir = tmp_path / "run_cli"
     r_api = receipt_to_dict(sbp.run(output_dir=run_api_dir, config=cfg, adapter=adapter))
-    rc_r, out_r, err_r = _run_sbp_cli(["run", "--config", str(cfg_toml), "--output", str(run_cli_dir)], adapter=adapter)
+    rc_r, out_r, err_r = _engine_cli(
+        ["run", "--config", str(cfg_toml), "--output", str(run_cli_dir), "--loss-impl", sbp.SBP_LOSS_LOCATOR],
+        adapter=adapter,
+    )
     assert rc_r == 0, err_r
     r_cli = json.loads(out_r)
     assert r_api["run_status"] == "COMPLETED"
@@ -1426,8 +1435,8 @@ def test_default_and_example_model_flags_and_loss_id_override_reset(tmp_path: Pa
         assert eff["model"].get("cuda_grad_precision") == exp_cgp
         assert eff["model"]["compute_backend"] == exp_cb
 
-    # Example TOML also omits redundant fields and accepts --precision / --implementation cleanly
-    example_toml = Path(__file__).resolve().parents[1] / "examples" / "sbp" / "rbsb_cortisol.toml"
+    # Native TOML also omits redundant fields and accepts --precision / --implementation cleanly
+    example_toml = Path(__file__).resolve().parents[1] / "tests/fixtures/applications/sbp/rbsb_cortisol.toml"
     for req_in, exp_impl, exp_cgp in (
         ({}, "balanced_cuda", "tf32"),
         ({"precision_tier": "fast"}, "fast", "bf16"),
@@ -1526,20 +1535,13 @@ def test_derive_wt_segmented_out_of_order_conflict_and_incomplete() -> None:
 def test_cli_score_omits_optimizer_impl_and_relative_snapshot_detect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hallucination_lab.applications.sbp import api as sbp_api, cli as sbp_cli
+    from hallucination_lab.applications.sbp import api as sbp_api
 
-    # score --help omits --optimizer-impl, and passing it fails with USAGE
-    parser = sbp_cli._build_parser()
-    subparsers_action = next(a for a in parser._actions if hasattr(a, "choices") and isinstance(a.choices, dict))
-    score_help = subparsers_action.choices["score"].format_help()
-    assert "--optimizer-impl" not in score_help
-    assert "--optimizer-impl" in subparsers_action.choices["run"].format_help()
-
-    err_buf = io.StringIO()
-    rc = sbp_cli.main(["score", "--wt", "--optimizer-impl", "foo:bar"], stderr=err_buf)
-    assert rc != 0
-    out_doc = json.loads(err_buf.getvalue().strip())
-    assert out_doc["error"]["code"] == ErrorCode.USAGE.value
+    assert "--optimizer-impl" not in _engine_cli(["score", "--help"])[2]
+    assert "--optimizer-impl" in _engine_cli(["run", "--help"])[2]
+    rc, _, err = _engine_cli(["score", "--config", "sbp.toml", "--optimizer-impl", "foo:bar"])
+    assert rc == 2
+    assert json.loads(err)["error"]["code"] == ErrorCode.USAGE.value
 
     # Relative snapshot_ref="snapshot.json" inside snapshots/snap_000001/ locates resolved_config.json
     run_dir = tmp_path / "run_rel"
@@ -1840,11 +1842,9 @@ temp_lr_scaling = false
 def test_check_batch_flag_guard_and_batch_source_conflict_usage(tmp_path: Path) -> None:
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
-    rc, _, err = _run_sbp_cli(
-        ["check", "--batch-config", str(tmp_path / "missing.toml"), "--weights", str(fake_w)]
-    )
-    assert rc != 0
-    assert json.loads(err)["error"]["code"] == ErrorCode.USAGE.value
+    with pytest.raises(HallucinationLabError) as exc:
+        sbp.check(batch_config_path=tmp_path / "missing.toml", weights_path=fake_w)
+    assert exc.value.diagnostic.code == ErrorCode.USAGE
 
     cfg = build_sbp_config(weights_path=fake_w)
     with pytest.raises(HallucinationLabError) as exc_inline:
@@ -1947,12 +1947,9 @@ def test_illegal_seeds_and_root_seed_rejected(tmp_path: Path) -> None:
         assert exc_ov.value.diagnostic.code == ErrorCode.CONFIG
 
     for raw_val in ("-1", "3.75", "true"):
-        rc, _, err = _run_sbp_cli(
-            ["check", "--weights", str(fake_w), "--set", f"run.root_seed={raw_val}"]
-        )
-        assert rc != 0
-        assert json.loads(err)["error"]["code"] == ErrorCode.CONFIG.value
-
+        with pytest.raises(HallucinationLabError) as exc:
+            sbp.check(weights_path=fake_w, overrides=[f"run.root_seed={raw_val}"])
+        assert exc.value.diagnostic.code == ErrorCode.CONFIG
 
 
 def test_sbp_init_overrides_inference_conflicts_none_and_batch(tmp_path: Path) -> None:
@@ -2099,15 +2096,13 @@ def test_sbp_init_overrides_inference_conflicts_none_and_batch(tmp_path: Path) -
     assert exc_clear.value.diagnostic.code == ErrorCode.CONFIG
     assert "requires" in exc_clear.value.diagnostic.message
 
-    # 6. CLI show-config & batch configs with manual sources
-    rc, out, err = _run_sbp_cli(
-        ["show-config", "--weights", str(fake_w), "--set", f"problem.init_vars_path={json.dumps(str(iv_file))}"]
+    # 6. Parsed manual-source overrides and batch configs
+    manual = build_sbp_config(
+        weights_path=fake_w, overrides=[f"problem.init_vars_path={json.dumps(str(iv_file))}"],
     )
-    assert rc == 0, err
-    cli_cfg = json.loads(out)
-    assert cli_cfg["problem"]["init_mode"] == "explicit"
-    assert cli_cfg["problem"]["init_vars_path"] == str(iv_file)
-    assert "init_vars" not in cli_cfg["problem"]
+    assert manual["problem"]["init_mode"] == "explicit"
+    assert manual["problem"]["init_vars_path"] == str(iv_file)
+    assert "init_vars" not in manual["problem"]
 
     for ov_dict, exp_mode in (
         ({"problem.init_vars": zero_vars}, "explicit"),
@@ -2185,25 +2180,24 @@ def test_sbp_out_of_range_mutable_residues_gives_config_error_not_index_error(tm
 
     # 5. CLI check with invalid TOML binding index returns exit 2 CONFIG JSON (pure-Python, no JAX/AF3 required)
     bad_toml = tmp_path / "bad_sbp_neg.toml"
-    src_toml = (Path(__file__).resolve().parents[1] / "examples/sbp/rbsb_cortisol.toml").read_text(encoding="utf-8")
+    src_toml = (Path(__file__).resolve().parents[1] / "tests/fixtures/applications/sbp/rbsb_cortisol.toml").read_text(encoding="utf-8")
     assert "residue_indices = [5," in src_toml
     bad_toml.write_text(src_toml.replace("residue_indices = [5,", "residue_indices = [-1,", 1), encoding="utf-8")
-    rc_toml, _, err_toml = _run_sbp_cli(["check", "--config", str(bad_toml), "--weights", str(fake_w)])
+    rc_toml, _, err_toml = _engine_cli([
+        "check", "--operation", "run", "--config", str(bad_toml),
+        "--set", f'model.weights_path="{fake_w}"', "--loss-impl", sbp.SBP_LOSS_LOCATOR,
+    ])
     assert rc_toml == 2, err_toml
     assert json.loads(err_toml)["error"]["code"] == ErrorCode.CONFIG.value
 
-    # 6. CLI show-config with --set problem.init_mode="sequence" still derives WT mutable sequence cleanly
-    rc_seq, out_seq, err_seq = _run_sbp_cli(
-        ["show-config", "--weights", str(fake_w), "--set", 'problem.init_mode="sequence"']
-    )
-    assert rc_seq == 0, err_seq
-    seq_doc = json.loads(out_seq)
+    # 6. A parsed init_mode override still derives WT mutable sequence.
+    seq_doc = build_sbp_config(weights_path=fake_w, overrides=['problem.init_mode="sequence"'])
     assert seq_doc["problem"]["init_mode"] == "sequence"
     wt_mut_seq = "".join(seq[r - 1] for r in data["scaffold"]["mutable_residues_1based"])
     assert seq_doc["problem"]["init_sequences"] == {"sbp_site": wt_mut_seq}
 
 
-def test_sbp_cli_check_out_of_range_loss_mutable_residues_with_af3(tmp_path: Path) -> None:
+def test_sbp_cli_check_out_of_range_loss_mutable_residues_with_af3(repo_root: Path, tmp_path: Path) -> None:
     """CLI check with out-of-range loss.params.mutable_residues_1based returns exit 2 CONFIG when JAX/AF3 is installed."""
     pytest.importorskip("jax")
     pytest.importorskip("alphafold3")
@@ -2212,9 +2206,11 @@ def test_sbp_cli_check_out_of_range_loss_mutable_residues_with_af3(tmp_path: Pat
     fake_w.write_bytes(b"placeholder")
     data, _ = load_preset_data()
     oob = len(data["scaffold"]["sequence"]) + 1
-    rc_ov, _, err_ov = _run_sbp_cli(
-        ["check", "--weights", str(fake_w), "--set", f"loss.params.mutable_residues_1based=[{oob}]"]
-    )
+    config = repo_root / "tests/fixtures/applications/sbp/rbsb_cortisol.toml"
+    rc_ov, _, err_ov = _engine_cli([
+        "check", "--operation", "run", "--config", str(config), "--loss-impl", sbp.SBP_LOSS_LOCATOR,
+        "--set", f'model.weights_path="{fake_w}"', "--set", f"loss.params.mutable_residues_1based=[{oob}]",
+    ])
     assert rc_ov == 2, err_ov
     assert json.loads(err_ov)["error"]["code"] == ErrorCode.CONFIG.value
 

@@ -1106,7 +1106,10 @@ struct HlGradEngine {
     }
   }
 
-  void teardownAll() {
+  // create() owns the engine in a unique_ptr until it publishes the handle.
+  // Both early returns during setup and normal destruction release it here.
+  ~HlGradEngine() {
+    if (!own_stream) return;  // First allocation in create().
     releaseScratch();
     g::ARENA.destroy();
     clearAtomCache();
@@ -1117,11 +1120,12 @@ struct HlGradEngine {
     weight_device_bytes = 0;
     params.all.clear();
     freeDevPtr(d_bad_flag);
-    if (own_stream) {
-      cudaStreamSynchronize(own_stream);
-      cudaStreamDestroy(own_stream);
-      own_stream = nullptr;
+    if (g::BLAS) {
+      cublasDestroy(g::BLAS);
+      g::BLAS = nullptr;
     }
+    cudaStreamSynchronize(own_stream);
+    cudaStreamDestroy(own_stream);
     g::STREAM = 0;
     ::STREAM = 0;
     cudaMemPool_t pool = nullptr;
@@ -1985,11 +1989,9 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
       return w.lines;
     });
   } catch (const std::exception& ex) {
-    eng->teardownAll();
     return fail(HL_GRAD_ERR_BUNDLE, ex.what());
   }
   if (::M.segs.size() != 1u) {
-    eng->teardownAll();
     return fail(HL_GRAD_ERR_BUNDLE, "expected single weight segment after Model::loadBundle");
   }
 
@@ -1999,7 +2001,6 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
       ::M.flag("trunk.dialect.structuralTokens") || ::M.flag("trunk.dialect.pairMixer") ||
       ::M.flag("trunk.template.fused") || ::M.flag("trunk.dialect.groupedOuterProduct") ||
       ::M.flag("trunk.dialect.parallelPairformer")) {
-    eng->teardownAll();
     return fail(HL_GRAD_ERR_BUNDLE, "loaded bundle carries non-stock-AF3 dialect flags");
   }
 
@@ -2030,7 +2031,6 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
   eng->te.pairedQuery = ::M.flag("trunk.dialect.msaPairedQueryRow");
   if (eng->te.F != HL_GRAD_TARGET_FEAT_WIDTH || eng->te.msaWidth != HL_GRAD_MSA_FEAT_WIDTH ||
       enc.perToken != HL_GRAD_ATOM_ACT_WIDTH) {
-    eng->teardownAll();
     return fail(HL_GRAD_ERR_BUNDLE, "unexpected stock AF3 feature widths (expected F=447, msaWidth=34, perToken=384)");
   }
 
@@ -2052,7 +2052,6 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
   int nb_tm = 0;
   while (has(TP + "blocks." + std::to_string(nb_tm) + ".pairTransition.transition1")) ++nb_tm;
   if (nb_tm <= 0) {
-    eng->teardownAll();
     return fail(HL_GRAD_ERR_BUNDLE, "bundle has no trunk.template blocks");
   }
   const std::string tb0 = TP + "blocks.0";
@@ -2067,7 +2066,6 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
   int n_pf = 0;
   while (has("trunk.pairformerBlocks." + std::to_string(n_pf) + ".singleChannels")) ++n_pf;
   if (eng->keep_pf_saves > n_pf) {
-    eng->teardownAll();
     return fail(HL_GRAD_ERR_INVALID_ARG,
                 "config.keep_pf_saves (" + std::to_string(eng->keep_pf_saves) + ") exceeds pairformer_blocks (" +
                     std::to_string(n_pf) + ")");
@@ -2143,7 +2141,6 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
     slab_elems += align64(len);
   });
   if (!walk_err.empty()) {
-    eng->teardownAll();
     return fail(HL_GRAD_ERR_BUNDLE, walk_err);
   }
 
@@ -2159,7 +2156,6 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
   ::M.upload(0);
   eng->weight_device_bytes = static_cast<uint64_t>(std::max<size_t>(slab_elems, 1u) * sizeof(g::real));
   if (cudaMalloc(&eng->weight_slab, static_cast<size_t>(eng->weight_device_bytes)) != cudaSuccess) {
-    eng->teardownAll();
     return fail(HL_GRAD_ERR_OOM, "failed allocating frozen AF3 weight slab");
   }
   size_t cursor = 0;
@@ -2182,7 +2178,6 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
 #endif
   });
   if (copy_err != cudaSuccess) {
-    eng->teardownAll();
     return cudaFail(copy_err, "copy frozen AF3 weights");
   }
   TRY_CUDA(cudaStreamSynchronize(g::STREAM), "sync frozen weight pack");
@@ -2208,7 +2203,6 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
 HL_GRAD_API void hl_grad_destroy(HlGradEngine* engine) {
   std::lock_guard<std::mutex> lock(g_api_mu);
   if (!engine || engine != g_active_engine) return;
-  engine->teardownAll();
   delete engine;
   g_active_engine = nullptr;
 }

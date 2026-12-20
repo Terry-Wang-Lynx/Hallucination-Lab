@@ -2,7 +2,7 @@
 
 For callers managing their own storage and passing Python objects directly.
 Dependencies: stdlib, ``contracts``, ``config``, ``results``, and ``api.inputs``
-(compute modules under ``core`` and ``runtime`` are imported lazily inside functions).
+(compute modules under ``engine`` and ``runtime`` are imported lazily inside functions).
 """
 
 from __future__ import annotations
@@ -62,6 +62,30 @@ def _new_request_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
 
 
+def _require_matching_eval_precision_policy(
+    eval_protocol: EvalProtocol,
+    run_cfg: RunConfig,
+    *,
+    phase: str,
+) -> None:
+    if (
+        eval_protocol.precision_policy.policy_digest
+        != run_cfg.precision_policy.policy_digest
+    ):
+        raise HallucinationLabError(
+            Diagnostic(
+                code=ErrorCode.CONTRACT,
+                phase=phase,
+                field="eval_protocol.precision_policy",
+                impact="Single-adapter run cannot execute conflicting optimization and evaluation precision policies.",
+                message=(
+                    f"eval_protocol.precision_policy ({eval_protocol.precision_policy.policy_digest[:12]}) "
+                    f"!= run precision_policy ({run_cfg.precision_policy.policy_digest[:12]})."
+                ),
+            )
+        )
+
+
 def _validate_in_memory_adapter(
     *,
     prepared: PreparedProblem,
@@ -73,38 +97,19 @@ def _validate_in_memory_adapter(
     mismatch_code: ErrorCode = ErrorCode.CONTRACT,
     allow_none_adapter: bool = False,
 ) -> None:
-    """Validate adapter precision/backend/execution/implementation/MSA contracts against ``RunConfig``."""
-    from hallucination_lab.core.loss import (  # noqa: PLC0415
-        validate_adapter_compute_backend,
-        validate_adapter_cuda_grad_precision,
-        validate_adapter_execution_mode,
-        validate_adapter_implementation,
+    """Validate adapter precision, execution policy, and MSA contracts against ``RunConfig``."""
+    from hallucination_lab.engine.adapter_checks import (  # noqa: PLC0415
+        validate_adapter_execution_policy,
         validate_adapter_msa_sampling,
         validate_adapter_precision_policy,
     )
 
     if not allow_none_adapter or adapter is not None:
         validate_adapter_precision_policy(adapter, target_policy, phase=precision_phase)
-        validate_adapter_compute_backend(
+        validate_adapter_execution_policy(
             adapter,
             expected_compute_backend=run_cfg.compute_backend,
-            phase=policy_phase,
-            mismatch_code=mismatch_code,
-        )
-        validate_adapter_execution_mode(
-            adapter,
             expected_execution_mode=run_cfg.execution_mode,
-            phase=policy_phase,
-            mismatch_code=mismatch_code,
-        )
-        validate_adapter_implementation(
-            adapter,
-            expected_implementation=run_cfg.implementation,
-            phase=policy_phase,
-            mismatch_code=mismatch_code,
-        )
-        validate_adapter_cuda_grad_precision(
-            adapter,
             expected_implementation=run_cfg.implementation,
             expected_cuda_grad_precision=run_cfg.cuda_grad_precision,
             phase=policy_phase,
@@ -256,10 +261,10 @@ def check_problem(
             )
         )
 
-    from hallucination_lab.core.loss import validate_loss_protocol
+    from hallucination_lab.engine.loss import validate_loss_protocol
 
     if opt_loss_fn is not None:
-        from hallucination_lab.core.engine import validate_opt_loss_for_optimization
+        from hallucination_lab.engine.loop import validate_opt_loss_for_optimization
 
         validate_opt_loss_for_optimization(opt_loss_fn, phase="api.check")
 
@@ -269,7 +274,7 @@ def check_problem(
         if resolved_eval_protocol is None:
             resolved_eval_protocol = run_cfg.build_eval_protocol(eval_meta)
         else:
-            from hallucination_lab.core.engine import validate_eval_loss_matches_protocol
+            from hallucination_lab.engine.loop import validate_eval_loss_matches_protocol
 
             validate_eval_loss_matches_protocol(
                 eval_loss_fn, resolved_eval_protocol, phase="api.check"
@@ -288,23 +293,9 @@ def check_problem(
                 )
             ) from exc
 
-    if (
-        operation == "run"
-        and resolved_eval_protocol is not None
-        and resolved_eval_protocol.precision_policy.policy_digest
-        != run_cfg.precision_policy.policy_digest
-    ):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="api.check",
-                field="eval_protocol.precision_policy",
-                impact="Single-adapter run cannot execute conflicting optimization and evaluation precision policies.",
-                message=(
-                    f"eval_protocol.precision_policy ({resolved_eval_protocol.precision_policy.policy_digest[:12]}) "
-                    f"!= run precision_policy ({run_cfg.precision_policy.policy_digest[:12]})."
-                ),
-            )
+    if operation == "run" and resolved_eval_protocol is not None:
+        _require_matching_eval_precision_policy(
+            resolved_eval_protocol, run_cfg, phase="api.check"
         )
 
     target_policy = (
@@ -323,7 +314,7 @@ def check_problem(
     )
 
     if optimizer is not None:
-        from hallucination_lab.core.optimizer import validate_optimizer_protocol
+        from hallucination_lab.engine.optimizer import validate_optimizer_protocol
 
         validate_optimizer_protocol(optimizer)
 
@@ -424,7 +415,7 @@ def score_candidate(
 ) -> ScoreCandidateResult:
     """Standalone pure-hard candidate scoring (zero optimization state, no final/best).
 
-    Shares the exact same ``core.engine.evaluate_hard_candidate`` primitive as
+    Shares the exact same ``engine.loop.evaluate_hard_candidate`` primitive as
     optimization runs. Supports zero editable variables and accepts both
     ``"minimize"`` and ``"maximize"`` ``eval_loss_fn`` directions.
 
@@ -438,9 +429,9 @@ def score_candidate(
     ``evaluate_hard_candidate(..., forward_outputs_out=None)``).
     """
     configure_deterministic_xla_flags()
-    from hallucination_lab.core.engine import evaluate_hard_candidate
-    from hallucination_lab.core.loss import validate_loss_protocol
-    from hallucination_lab.core.multistate import MultistateBinder
+    from hallucination_lab.engine.loop import evaluate_hard_candidate
+    from hallucination_lab.engine.loss import validate_loss_protocol
+    from hallucination_lab.engine.multistate import MultistateBinder
 
     run_cfg, resolved_cfg = resolve_run_config(config, overrides=overrides)
     prepared = _ensure_prepared_problem(problem)
@@ -477,7 +468,7 @@ def score_candidate(
 
     active_binder = MultistateBinder() if binder is None else binder
     if feature_strategy is None:
-        from hallucination_lab.core.features import FeatureStrategy
+        from hallucination_lab.engine.features import FeatureStrategy
 
         active_features: FeatureStrategyProtocol = FeatureStrategy(
             accelerate_ref_conformers=(getattr(adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS)
@@ -597,7 +588,7 @@ def run_in_memory(
 ) -> InMemoryRunResult:
     """Run closed-interval ``0..N`` hallucination optimization in memory.
 
-    Memory and disk runs share core.engine.run_loop and results.ResultTracker.
+    Memory and disk runs share engine.loop.run_loop and results.ResultTracker.
     Only the hooks and storage differ.
 
     Loss direction semantics: ``opt_loss_fn`` MUST declare
@@ -613,15 +604,15 @@ def run_in_memory(
     unchecked snapshot ``final_eval``/``best_eval`` is never accepted alone).
     """
     configure_deterministic_xla_flags()
-    from hallucination_lab.core.backward import BackwardEngine
-    from hallucination_lab.core.engine import (
+    from hallucination_lab.engine.backward import BackwardEngine
+    from hallucination_lab.engine.loop import (
         InMemoryHooks,
         run_loop,
         validate_opt_loss_for_optimization,
     )
-    from hallucination_lab.core.loss import validate_loss_protocol
-    from hallucination_lab.core.multistate import MultistateBinder
-    from hallucination_lab.core.representation import SequenceRepresentation
+    from hallucination_lab.engine.loss import validate_loss_protocol
+    from hallucination_lab.engine.multistate import MultistateBinder
+    from hallucination_lab.engine.representation import SequenceRepresentation
 
     run_cfg, resolved_cfg = resolve_run_config(config, overrides=overrides)
     prepared = _ensure_prepared_problem(problem)
@@ -632,22 +623,9 @@ def run_in_memory(
     active_protocol = (
         run_cfg.build_eval_protocol(eval_meta) if eval_protocol is None else eval_protocol
     )
-    if (
-        active_protocol.precision_policy.policy_digest
-        != run_cfg.precision_policy.policy_digest
-    ):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="api.run",
-                field="eval_protocol.precision_policy",
-                impact="Single-adapter run cannot execute conflicting optimization and evaluation precision policies.",
-                message=(
-                    f"eval_protocol.precision_policy ({active_protocol.precision_policy.policy_digest[:12]}) "
-                    f"!= run precision_policy ({run_cfg.precision_policy.policy_digest[:12]})."
-                ),
-            )
-        )
+    _require_matching_eval_precision_policy(
+        active_protocol, run_cfg, phase="api.run"
+    )
     is_resume = initial_loop_state is not None
     _validate_in_memory_adapter(
         prepared=prepared,
@@ -666,7 +644,7 @@ def run_in_memory(
     )
     active_binder = MultistateBinder() if binder is None else binder
     if feature_strategy is None:
-        from hallucination_lab.core.features import FeatureStrategy, StepAtomMapCache
+        from hallucination_lab.engine.features import FeatureStrategy, StepAtomMapCache
 
         active_features: FeatureStrategyProtocol = FeatureStrategy(
             accelerate_ref_conformers=(getattr(adapter, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS)

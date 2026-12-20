@@ -1,6 +1,6 @@
 """Unit, config, interaction-graph, core-field, override, and CPU integration tests for Multi-chain Design.
 
-Pure configuration, graph validation, and CLI schema tests run without JAX or AF3.
+Pure configuration, graph validation, and API schema tests run without JAX or AF3.
 End-to-end engine tests (shared variables, fixed chains, partial edits, Final/Best
 same-step integrity, batch, and resume) skip cleanly when JAX or AF3 is absent.
 Isolated FP64 math/gradient verification lives in ``tests/test_design_applications_fp64.py``.
@@ -9,7 +9,6 @@ Isolated FP64 math/gradient verification lives in ``tests/test_design_applicatio
 from __future__ import annotations
 
 import copy
-import io
 import json
 import os
 from pathlib import Path
@@ -126,7 +125,6 @@ for mod in (
     "hallucination_lab.applications.multichain.loss",
     "hallucination_lab.applications.multichain.symmetry",
     "hallucination_lab.applications.multichain.api",
-    "hallucination_lab.applications.multichain.cli",
 ):
     importlib.import_module(mod)
 leaked = [m for m in {FORBIDDEN_EAGER!r} if m in sys.modules]
@@ -140,7 +138,7 @@ assert not leaked, f"Eager heavy imports leaked: {{leaked}}"
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
 
-def test_multichain_default_a2b2_preset_toml_parity_and_backends(tmp_path: Path) -> None:
+def test_multichain_default_a2b2_preset_toml_parity_and_backends(tmp_path: Path, capsys) -> None:
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
 
@@ -179,19 +177,15 @@ def test_multichain_default_a2b2_preset_toml_parity_and_backends(tmp_path: Path)
         r_impl = resolve_config(config=cfg, overrides={"model": {"implementation": impl}}, operation="run")
         assert r_impl.effective["model"]["implementation"] == impl
 
-    toml_p = REPO_ROOT / "examples/multichain/a2b2_denovo.toml"
+    toml_p = REPO_ROOT / "tests/fixtures/applications/multichain/a2b2_denovo.toml"
     res_toml = resolve_config(config_path=toml_p, overrides={"model": {"weights_path": str(fake_w)}}, operation="run")
     assert res_toml.config_digest == res_api.config_digest
 
-    # CLI show-config and --version work without JAX/AF3
-    out, err = io.StringIO(), io.StringIO()
-    assert multichain.main(["--version"], stdout=out, stderr=err) == 0
-    assert hallucination_lab.__version__ in err.getvalue()
+    from hallucination_lab.commands import main
 
-    out2, err2 = io.StringIO(), io.StringIO()
-    assert multichain.main(["show-config", "--weights", str(fake_w)], stdout=out2, stderr=err2) == 0
-    shown = json.loads(out2.getvalue())
-    assert shown["problem"]["design_vars"] == {"group_a": 64, "group_b": 64}
+    assert main(["--version"]) == 0
+    assert hallucination_lab.__version__ in capsys.readouterr().out
+    assert res_toml.effective["problem"]["design_vars"] == {"group_a": 64, "group_b": 64}
 
 
 def test_multichain_interaction_graph_validation_errors(tmp_path: Path) -> None:
@@ -587,74 +581,44 @@ def test_multichain_shared_copy_effective_fixed_residues_validation(tmp_path: Pa
     assert exc_seq_conf.value.diagnostic.field == "chain_groups[0].copies[1].fixed_residues"
 
 
-def test_multichain_post_merge_cli_and_override_field_level_errors(tmp_path: Path) -> None:
-    """Verify CLI check (--set / --config) and Python overrides report field-level CONFIG errors without weakening custom-loss isolation."""
+def test_multichain_post_merge_check_and_override_field_level_errors(tmp_path: Path) -> None:
+    """Verify application checks and builder overrides report field-level CONFIG errors without weakening custom-loss isolation."""
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
-    toml_p = REPO_ROOT / "examples/multichain/a2b2_denovo.toml"
+    toml_p = REPO_ROOT / "tests/fixtures/applications/multichain/a2b2_denovo.toml"
 
-    def _run_cli_check(argv: list[str]) -> tuple[int, dict[str, Any]]:
-        out, err = io.StringIO(), io.StringIO()
-        code = multichain.main(argv, stdout=out, stderr=err)
-        stream = out.getvalue() if code == 0 else err.getvalue()
-        return code, json.loads(stream)
+    def rejected(*overrides, field, **kwargs):
+        with pytest.raises(HallucinationLabError) as err:
+            multichain.check(weights_path=fake_w, overrides=overrides, **kwargs)
+        diagnostic = err.value.diagnostic
+        assert diagnostic.code == ErrorCode.CONFIG
+        assert diagnostic.field == field
+        return diagnostic.message
 
-    # 1. Default preset + disconnected interactions override -> exit 2 with field=loss.params.interactions
-    code1, doc1 = _run_cli_check([
-        "check", "--operation", "run", "--weights", str(fake_w),
-        "--set", 'loss.params.interactions=[["A","B"],["C","D"]]',
-    ])
-    assert code1 == 2
-    assert doc1["error"]["code"] == "CONFIG"
-    assert doc1["error"]["field"] == "loss.params.interactions"
-    assert "connected" in doc1["error"]["message"].lower()
+    # Merged defaults and native files must report the same field-level diagnostics.
+    message = rejected('loss.params.interactions=[["A","B"],["C","D"]]', field="loss.params.interactions")
+    assert "connected" in message.lower()
+    weights = "loss.params.interaction_weights=[1,1,0,1]"
+    rejected(weights, field="loss.params.interaction_weights[2]")
+    message = rejected(
+        'loss.params.chain_ids=["A","B"]', 'loss.params.interactions=[["A","B"]]',
+        config_path=toml_p, field="loss.params.chain_ids",
+    )
+    assert "C" in message and "D" in message
 
-    # 2. Default preset + zero interaction_weight override -> exit 2 with field=loss.params.interaction_weights[2]
-    code2, doc2 = _run_cli_check([
-        "check", "--operation", "run", "--weights", str(fake_w),
-        "--set", "loss.params.interaction_weights=[1,1,0,1]",
-    ])
-    assert code2 == 2
-    assert doc2["error"]["code"] == "CONFIG"
-    assert doc2["error"]["field"] == "loss.params.interaction_weights[2]"
-
-    # 3. TOML --config + subset chain_ids & interactions omitting C, D -> exit 2 with field=loss.params.chain_ids
-    code3, doc3 = _run_cli_check([
-        "check", "--operation", "run", "--config", str(toml_p), "--weights", str(fake_w),
-        "--set", 'loss.params.chain_ids=["A","B"]',
-        "--set", 'loss.params.interactions=[["A","B"]]',
-    ])
-    assert code3 == 2
-    assert doc3["error"]["code"] == "CONFIG"
-    assert doc3["error"]["field"] == "loss.params.chain_ids"
-    assert "C" in doc3["error"]["message"] and "D" in doc3["error"]["message"]
-
-    # 4. TOML --config + self-loop, unknown chain, duplicate undirected edge, unknown state_id
-    for sets, exp_field in (
-        (['loss.params.interactions=[["A","A"],["A","B"],["B","C"],["C","D"]]'], "loss.params.interactions[0]"),
-        (['loss.params.interactions=[["A","Z"],["A","D"],["C","B"],["C","D"]]'], "loss.params.interactions[0]"),
-        (['loss.params.interactions=[["A","B"],["B","A"],["C","B"],["C","D"]]'], "loss.params.interactions[1]"),
-        (['loss.params.state_id="missing_state"'], "loss.params.state_id"),
+    for override, field in (
+        ('loss.params.interactions=[["A","A"],["A","B"],["B","C"],["C","D"]]', "loss.params.interactions[0]"),
+        ('loss.params.interactions=[["A","Z"],["A","D"],["C","B"],["C","D"]]', "loss.params.interactions[0]"),
+        ('loss.params.interactions=[["A","B"],["B","A"],["C","B"],["C","D"]]', "loss.params.interactions[1]"),
+        ('loss.params.state_id="missing_state"', "loss.params.state_id"),
     ):
-        argv = ["check", "--operation", "run", "--config", str(toml_p), "--weights", str(fake_w)]
-        for s in sets:
-            argv.extend(["--set", s])
-        rc, doc = _run_cli_check(argv)
-        assert rc == 2, (sets, doc)
-        assert doc["error"]["code"] == "CONFIG", (sets, doc)
-        assert doc["error"]["field"] == exp_field, (sets, doc)
+        rejected(override, config_path=toml_p, field=field)
+    rejected(
+        weights, field="loss.params.interaction_weights[2]", target_operation="batch",
+        config_path=toml_p, seeds="0,1", inputs={"output_dir": str(tmp_path / "bat_out")},
+    )
 
-    # 5. Batch check with --config + --seeds + bad --set also reports field-level CONFIG
-    code_bat, doc_bat = _run_cli_check([
-        "check", "--operation", "batch", "--config", str(toml_p), "--seeds", "0,1",
-        "--weights", str(fake_w), "--output", str(tmp_path / "bat_out"),
-        "--set", "loss.params.interaction_weights=[1,1,0,1]",
-    ])
-    assert code_bat == 2
-    assert doc_bat["error"]["code"] == "CONFIG"
-    assert doc_bat["error"]["field"] == "loss.params.interaction_weights[2]"
-
-    # 6. Python build_multichain_config(..., overrides=...) validates post-merge built-in loss too
+    # Python build_multichain_config(..., overrides=...) validates post-merge built-in loss too
     with pytest.raises(HallucinationLabError) as exc_ov_g:
         multichain.build_multichain_config(
             weights_path=fake_w,
@@ -671,7 +635,7 @@ def test_multichain_post_merge_cli_and_override_field_level_errors(tmp_path: Pat
     assert exc_ov_sub.value.diagnostic.code == ErrorCode.CONFIG
     assert exc_ov_sub.value.diagnostic.field == "loss.params.chain_ids"
 
-    # 7. Custom user loss via overrides is NOT blocked by built-in multichain validator
+    # Custom user loss via overrides is NOT blocked by built-in multichain validator
     cfg_custom = multichain.build_multichain_config(
         weights_path=fake_w,
         overrides={"loss.id": "custom.user_loss", "loss.params.custom_flag": 123},
@@ -682,10 +646,10 @@ def test_multichain_post_merge_cli_and_override_field_level_errors(tmp_path: Pat
 
 
 def test_multichain_post_merge_shared_entity_parity_and_batch_config_alias(tmp_path: Path) -> None:
-    """Verify post-merge symbolic sequence parity for shared business_entity_id copies across builder overrides, TOML/CLI, and batch config=q alias."""
+    """Verify post-merge symbolic sequence parity for shared business_entity_id copies across builder overrides, TOML, and batch config=q alias."""
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")
-    toml_p = REPO_ROOT / "examples/multichain/a2b2_denovo.toml"
+    toml_p = REPO_ROOT / "tests/fixtures/applications/multichain/a2b2_denovo.toml"
 
     # Trigger 1: valid no-sequence dimer overridden via problem.states so copy B diverges on fixed_residues['0']
     valid_dimer_groups = [
@@ -737,16 +701,10 @@ def test_multichain_post_merge_shared_entity_parity_and_batch_config_alias(tmp_p
     bad_toml = tmp_path / "a2b2_bad_binding.toml"
     bad_toml.write_text(bad_toml_txt, encoding="utf-8")
 
-    out_b, err_b = io.StringIO(), io.StringIO()
-    rc_b = multichain.main(
-        ["check", "--operation", "run", "--config", str(bad_toml), "--weights", str(fake_w)],
-        stdout=out_b,
-        stderr=err_b,
-    )
-    assert rc_b == 2, out_b.getvalue()
-    doc_b = json.loads(err_b.getvalue())
-    assert doc_b["error"]["code"] == "CONFIG"
-    assert doc_b["error"]["field"] == "problem.states[0].design_bindings[1]"
+    with pytest.raises(HallucinationLabError) as exc_toml:
+        multichain.check(config_path=bad_toml, weights_path=fake_w)
+    assert exc_toml.value.diagnostic.code == ErrorCode.CONFIG
+    assert exc_toml.value.diagnostic.field == "problem.states[0].design_bindings[1]"
 
     # Trigger 2b: shifted var_indices on copy C with same business_entity_id='group_a' -> rejected
     bad_shift = copy.deepcopy(multichain.build_multichain_config(weights_path=fake_w))
@@ -1196,7 +1154,7 @@ def test_multichain_fixed_residues_prepare_candidate_and_core_editable_conflict(
     pytest.importorskip("alphafold3")
 
     from hallucination_lab.api.inputs import _build_problem_input_spec, build_candidate_from_var_seqs
-    from hallucination_lab.core.inputs import prepare_problem
+    from hallucination_lab.engine.inputs import prepare_problem
 
     fake_w = tmp_path / "af3.bin"
     fake_w.write_bytes(b"placeholder")

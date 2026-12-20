@@ -10,6 +10,7 @@ validators are imported lazily on use; zero eager JAX/NumPy/AF3 imports).
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import importlib
 import json
@@ -42,8 +43,8 @@ from hallucination_lab.contracts import (
 )
 
 _BUILTIN_OPTIMIZER_LOCATORS: Mapping[str, str] = MappingProxyType({
-    "hallucination_lab.sgd": "hallucination_lab.core.optimizer:SGDOptimizer",
-    "hallucination_lab.adam": "hallucination_lab.core.optimizer:AdamOptimizer",
+    "hallucination_lab.sgd": "hallucination_lab.engine.optimizer:SGDOptimizer",
+    "hallucination_lab.adam": "hallucination_lab.engine.optimizer:AdamOptimizer",
 })
 
 
@@ -130,113 +131,6 @@ def _find_independent_module_spec(
         if spec is not None:
             return spec
     return None
-
-
-def _specs_match_independent_origin(
-    found_spec: Any,
-    loaded_spec: Any,
-    *,
-    allow_namespace: bool,
-) -> bool:
-    """Verify that a loaded ModuleSpec matches an independently discovered spec on local paths."""
-    import importlib.machinery  # noqa: PLC0415
-
-    if found_spec is None or loaded_spec is None:
-        return False
-    if getattr(found_spec, "name", None) != getattr(loaded_spec, "name", None):
-        return False
-    found_origin = getattr(found_spec, "origin", None)
-    loaded_origin = getattr(loaded_spec, "origin", None)
-
-    if found_origin is None or found_origin == "namespace":
-        if not allow_namespace:
-            return False
-        if loaded_origin not in (None, "namespace"):
-            return False
-        found_locs = getattr(found_spec, "submodule_search_locations", None)
-        if found_locs is None:
-            return False
-        found_loc_list = [str(p) for p in found_locs]
-        if not found_loc_list:
-            return False
-        loaded_locs = getattr(loaded_spec, "submodule_search_locations", None)
-        if loaded_locs is not None:
-            try:
-                f_set = {Path(p).resolve() for p in found_loc_list}
-                l_set = {Path(str(p)).resolve() for p in loaded_locs}
-            except OSError:
-                return False
-            if not l_set or not (f_set & l_set):
-                return False
-        return True
-
-    if found_origin in ("built-in", "frozen"):
-        return (
-            loaded_origin == found_origin
-            and getattr(found_spec, "loader", None) is not None
-            and getattr(loaded_spec, "loader", None) is not None
-        )
-
-    if not isinstance(found_origin, str) or not found_origin:
-        return False
-    if not isinstance(loaded_origin, str) or loaded_origin in ("", "built-in", "frozen", "namespace"):
-        return False
-    found_loader = getattr(found_spec, "loader", None)
-    loaded_loader = getattr(loaded_spec, "loader", None)
-    if found_loader is None or loaded_loader is None:
-        return False
-    try:
-        p_found = Path(found_origin).resolve()
-        p_loaded = Path(loaded_origin).resolve()
-    except OSError:
-        return False
-    if p_found != p_loaded:
-        return False
-    file_loaders = (
-        importlib.machinery.SourceFileLoader,
-        importlib.machinery.SourcelessFileLoader,
-        importlib.machinery.ExtensionFileLoader,
-    )
-    if isinstance(found_loader, file_loaders) and not p_found.is_file():
-        return False
-    return True
-
-
-def _is_module_cross_process_locatable(module_name: str, mod: Any) -> bool:
-    """Return True iff ``module_name`` resolves independently along local lookup paths."""
-    if not isinstance(module_name, str) or not module_name:
-        return False
-    if module_name == "__main__" or module_name.startswith("__main__."):
-        return False
-    mod_spec = getattr(mod, "__spec__", None)
-    if mod_spec is None or getattr(mod_spec, "name", None) != module_name:
-        return False
-    parts = module_name.split(".")
-    if any(not p for p in parts):
-        return False
-    search_path: list[str] | None = None
-    for i in range(len(parts)):
-        prefix = ".".join(parts[: i + 1])
-        is_leaf = i == len(parts) - 1
-        found_spec = _find_independent_module_spec(prefix, search_path)
-        if found_spec is None:
-            return False
-        if not is_leaf:
-            locs = getattr(found_spec, "submodule_search_locations", None)
-            if locs is None:
-                return False
-            loc_list = [str(p) for p in locs]
-            if not loc_list:
-                return False
-            parent_mod = sys.modules.get(prefix)
-            if parent_mod is not None:
-                parent_spec = getattr(parent_mod, "__spec__", None)
-                if not _specs_match_independent_origin(found_spec, parent_spec, allow_namespace=True):
-                    return False
-            search_path = loc_list
-        else:
-            return _specs_match_independent_origin(found_spec, mod_spec, allow_namespace=False)
-    return False
 
 
 _CLEAN_LOCATOR_PROBE_TIMEOUT_S: float = 15.0
@@ -531,8 +425,8 @@ def _verify_and_build_loss_identity(
     cross_process_locatable: bool,
     mismatch_code: ErrorCode = ErrorCode.CONTRACT,
 ) -> tuple[LossProtocol, ExtensionIdentity]:
-    from hallucination_lab.core.engine import validate_opt_loss_for_optimization  # noqa: PLC0415
-    from hallucination_lab.core.loss import validate_loss_protocol  # noqa: PLC0415
+    from hallucination_lab.engine.loop import validate_opt_loss_for_optimization  # noqa: PLC0415
+    from hallucination_lab.engine.loss import validate_loss_protocol  # noqa: PLC0415
 
     meta: LossMetadata = validate_loss_protocol(instance)
     if role == "opt_loss":
@@ -544,33 +438,34 @@ def _verify_and_build_loss_identity(
     meta_params = _thaw_api(meta.params)
 
     err_fn = _integrity_err if mismatch_code == ErrorCode.INTEGRITY else _contract_err
+    field_prefix = "loss" if role == "opt_loss" else "eval.loss"
     if meta.loss_id != cfg_id:
         raise err_fn(
-            f"{'loss' if role == 'opt_loss' else 'eval.loss'}.id",
+            f"{field_prefix}.id",
             f"Resolved {role} metadata.loss_id disagrees with configured id.",
             phase="extensions.verify",
         )
     if meta.loss_version != cfg_ver:
         raise err_fn(
-            f"{'loss' if role == 'opt_loss' else 'eval.loss'}.version",
+            f"{field_prefix}.version",
             f"Resolved {role} metadata.loss_version disagrees with configured version.",
             phase="extensions.verify",
         )
     if not canonical_typed_json_equal(meta_params, cfg_params):
         raise err_fn(
-            f"{'loss' if role == 'opt_loss' else 'eval.loss'}.params",
+            f"{field_prefix}.params",
             f"Resolved {role} metadata.params disagrees with configured params.",
             phase="extensions.verify",
         )
     if cfg.get("direction") is not None and meta.direction != cfg["direction"]:
         raise err_fn(
-            f"{'loss' if role == 'opt_loss' else 'eval.loss'}.direction",
+            f"{field_prefix}.direction",
             f"Resolved {role} metadata.direction disagrees with configured direction.",
             phase="extensions.verify",
         )
     if cfg.get("comparability_scope") is not None and meta.comparability_scope != cfg["comparability_scope"]:
         raise err_fn(
-            f"{'loss' if role == 'opt_loss' else 'eval.loss'}.comparability_scope",
+            f"{field_prefix}.comparability_scope",
             f"Resolved {role} metadata.comparability_scope disagrees with configured comparability_scope.",
             phase="extensions.verify",
         )
@@ -598,16 +493,13 @@ def _verify_and_build_loss_identity(
 
 def _is_loaded_builtin_optimizer_instance(inst: Any, opt_id: Any) -> bool:
     """Return True iff ``inst`` is an exact already-loaded built-in optimizer instance (zero new imports)."""
-    opt_mod = sys.modules.get("hallucination_lab.core.optimizer")
-    if opt_mod is None:
+    locator = _BUILTIN_OPTIMIZER_LOCATORS.get(opt_id) if isinstance(opt_id, str) else None
+    if locator is None:
         return False
-    if opt_id == "hallucination_lab.sgd":
-        cls = getattr(opt_mod, "SGDOptimizer", None)
-        return cls is not None and type(inst) is cls
-    if opt_id == "hallucination_lab.adam":
-        cls = getattr(opt_mod, "AdamOptimizer", None)
-        return cls is not None and type(inst) is cls
-    return False
+    mod_name, cls_name = locator.split(":", 1)
+    opt_mod = sys.modules.get(mod_name)
+    cls = getattr(opt_mod, cls_name, None) if opt_mod is not None else None
+    return cls is not None and type(inst) is cls
 
 
 def _verify_and_build_optimizer_identity(
@@ -622,7 +514,7 @@ def _verify_and_build_optimizer_identity(
     mismatch_code: ErrorCode = ErrorCode.CONTRACT,
 ) -> tuple[OptimizerProtocol, ExtensionIdentity]:
     """Validate an optimizer instance against protocol and declared config metadata."""
-    from hallucination_lab.core.optimizer import validate_optimizer_protocol  # noqa: PLC0415
+    from hallucination_lab.engine.optimizer import validate_optimizer_protocol  # noqa: PLC0415
 
     opt_meta: OptimizerMetadata = validate_optimizer_protocol(instance)
     opt_err_fn = _integrity_err if mismatch_code == ErrorCode.INTEGRITY else _contract_err
@@ -753,155 +645,79 @@ def _resolve_extensions(
     eval_section = effective_cfg.get("eval")
     eval_loss_cfg_explicit = eval_section.get("loss") if isinstance(eval_section, Mapping) else None
     eval_loss_cfg = eval_loss_cfg_explicit if eval_loss_cfg_explicit is not None else loss_cfg
+    eval_reuses_opt_loss = need_opt_loss and eval_loss_cfg_explicit is None and eval_loss_prov is None
+    eff_eval_prov = (
+        eval_loss_prov
+        if (eval_loss_cfg_explicit is not None or eval_loss_prov is not None)
+        else opt_loss_prov
+    )
     opt_cfg = effective_cfg.get("optimizer")
 
     # 1. Host-side declaration, missing-implementation, and in-process-instance precheck (no imports or probes).
-    resolve_errs: list[tuple[str, Diagnostic]] = []
+    resolve_errs: list[Diagnostic] = []
+
+    def _add_resolve_err(field: str, message: str) -> None:
+        resolve_errs.append(_contract_err(field, message, phase="extensions.resolve").diagnostic)
+
     if need_opt_loss:
         if not isinstance(loss_cfg, Mapping):
-            resolve_errs.append((
-                "loss",
-                _contract_err(
-                    "loss",
-                    "Optimization requires a [loss] configuration section.",
-                    phase="extensions.resolve",
-                ).diagnostic,
-            ))
+            _add_resolve_err("loss", "Optimization requires a [loss] configuration section.")
         elif opt_loss_prov is None:
-            resolve_errs.append((
+            _add_resolve_err(
                 "loss",
-                _contract_err(
-                    "loss",
-                    "Optimization requires an explicit local Loss implementation (--loss-impl or ExtensionBindings.opt_loss).",
-                    phase="extensions.resolve",
-                ).diagnostic,
-            ))
+                "Optimization requires an explicit local Loss implementation (--loss-impl or ExtensionBindings.opt_loss).",
+            )
         elif require_cross_process_locatable and not isinstance(opt_loss_prov, ExtensionRef):
-            resolve_errs.append((
+            _add_resolve_err(
                 "extensions.opt_loss",
-                _contract_err(
-                    "extensions.opt_loss",
-                    "In-process-only opt_loss instance cannot be used for cross-process resume; supply ExtensionRef / --loss-impl.",
-                    phase="extensions.resolve",
-                ).diagnostic,
-            ))
+                "In-process-only opt_loss instance cannot be used for cross-process resume; supply ExtensionRef / --loss-impl.",
+            )
 
-    if eval_loss_cfg_explicit is not None:
-        # Explicit [eval.loss] is independent of opt_loss.
-        if not isinstance(eval_loss_cfg_explicit, Mapping):
-            resolve_errs.append((
+    if not eval_reuses_opt_loss:
+        if not isinstance(eval_loss_cfg, Mapping):
+            if eval_loss_cfg_explicit is not None or not need_opt_loss:
+                _add_resolve_err("eval.loss", "Evaluation requires a [loss] or [eval.loss] configuration section.")
+        elif eff_eval_prov is None:
+            _add_resolve_err(
                 "eval.loss",
-                _contract_err(
-                    "eval.loss",
-                    "Evaluation requires a [loss] or [eval.loss] configuration section.",
-                    phase="extensions.resolve",
-                ).diagnostic,
-            ))
-        elif eval_loss_prov is None:
-            resolve_errs.append((
-                "eval.loss",
-                _contract_err(
-                    "eval.loss",
-                    "Evaluation requires an explicit local Loss implementation (--eval-loss-impl / --loss-impl or ExtensionBindings).",
-                    phase="extensions.resolve",
-                ).diagnostic,
-            ))
-        elif require_cross_process_locatable and not isinstance(eval_loss_prov, ExtensionRef):
-            resolve_errs.append((
-                "extensions.eval_loss",
-                _contract_err(
-                    "extensions.eval_loss",
-                    "In-process-only eval_loss instance cannot be used for cross-process resume; supply ExtensionRef / --eval-loss-impl.",
-                    phase="extensions.resolve",
-                ).diagnostic,
-            ))
-    else:
-        # Default reuse of [loss] / opt_loss when [eval.loss] is omitted.
-        if not isinstance(loss_cfg, Mapping):
-            if not need_opt_loss:
-                resolve_errs.append((
-                    "eval.loss",
-                    _contract_err(
-                        "eval.loss",
-                        "Evaluation requires a [loss] or [eval.loss] configuration section.",
-                        phase="extensions.resolve",
-                    ).diagnostic,
-                ))
-        elif eval_loss_prov is not None:
-            if require_cross_process_locatable and not isinstance(eval_loss_prov, ExtensionRef):
-                resolve_errs.append((
-                    "extensions.eval_loss",
-                    _contract_err(
-                        "extensions.eval_loss",
-                        "In-process-only eval_loss instance cannot be used for cross-process resume; supply ExtensionRef / --eval-loss-impl.",
-                        phase="extensions.resolve",
-                    ).diagnostic,
-                ))
-        elif not need_opt_loss:
-            if opt_loss_prov is None:
-                resolve_errs.append((
-                    "eval.loss",
-                    _contract_err(
-                        "eval.loss",
-                        "Evaluation requires an explicit local Loss implementation (--eval-loss-impl / --loss-impl or ExtensionBindings).",
-                        phase="extensions.resolve",
-                    ).diagnostic,
-                ))
-            elif require_cross_process_locatable and not isinstance(opt_loss_prov, ExtensionRef):
-                resolve_errs.append((
-                    "extensions.eval_loss",
-                    _contract_err(
-                        "extensions.eval_loss",
-                        "In-process-only eval_loss instance cannot be used for cross-process resume.",
-                        phase="extensions.resolve",
-                    ).diagnostic,
-                ))
+                "Evaluation requires an explicit local Loss implementation (--eval-loss-impl / --loss-impl or ExtensionBindings).",
+            )
+        elif require_cross_process_locatable and not isinstance(eff_eval_prov, ExtensionRef):
+            eval_inproc_msg = (
+                "In-process-only eval_loss instance cannot be used for cross-process resume; supply ExtensionRef / --eval-loss-impl."
+                if eval_loss_prov is not None
+                else "In-process-only eval_loss instance cannot be used for cross-process resume."
+            )
+            _add_resolve_err("extensions.eval_loss", eval_inproc_msg)
 
     if need_optimizer:
         if not isinstance(opt_cfg, Mapping):
-            resolve_errs.append((
-                "optimizer",
-                _contract_err(
-                    "optimizer",
-                    "Optimization requires an [optimizer] configuration section.",
-                    phase="extensions.resolve",
-                ).diagnostic,
-            ))
+            _add_resolve_err("optimizer", "Optimization requires an [optimizer] configuration section.")
         else:
             opt_id_raw = opt_cfg.get("id")
             if opt_prov is None:
-                if opt_id_raw not in ("hallucination_lab.sgd", "hallucination_lab.adam"):
-                    resolve_errs.append((
+                if not (isinstance(opt_id_raw, str) and opt_id_raw in _BUILTIN_OPTIMIZER_LOCATORS):
+                    _add_resolve_err(
                         "optimizer",
-                        _contract_err(
-                            "optimizer",
-                            "Custom optimizer requires an explicit local implementation (--optimizer-impl or ExtensionBindings.optimizer).",
-                            phase="extensions.resolve",
-                        ).diagnostic,
-                    ))
+                        "Custom optimizer requires an explicit local implementation (--optimizer-impl or ExtensionBindings.optimizer).",
+                    )
             elif require_cross_process_locatable and not isinstance(opt_prov, ExtensionRef):
                 if not _is_loaded_builtin_optimizer_instance(opt_prov, opt_id_raw):
-                    resolve_errs.append((
+                    _add_resolve_err(
                         "extensions.optimizer",
-                        _contract_err(
-                            "extensions.optimizer",
-                            "In-process-only optimizer instance cannot be used for cross-process resume; supply ExtensionRef / --optimizer-impl.",
-                            phase="extensions.resolve",
-                        ).diagnostic,
-                    ))
+                        "In-process-only optimizer instance cannot be used for cross-process resume; supply ExtensionRef / --optimizer-impl.",
+                    )
 
     if resolve_errs:
-        resolve_errs.sort(key=lambda item: (item[0], item[1].field or "", item[1].message))
-        raise HallucinationLabError(resolve_errs[0][1])
+        resolve_errs.sort(key=lambda diag: (diag.field or "", diag.message))
+        raise HallucinationLabError(resolve_errs[0])
 
     # 2. Batch-probe all explicit ExtensionRefs for this request in a single clean subprocess.
     batch_refs: list[ExtensionRef] = []
     if need_opt_loss and isinstance(opt_loss_prov, ExtensionRef):
         batch_refs.append(opt_loss_prov)
-    if isinstance(eval_loss_prov, ExtensionRef):
-        batch_refs.append(eval_loss_prov)
-    elif eval_loss_prov is None and not need_opt_loss and eval_loss_cfg_explicit is None and isinstance(opt_loss_prov, ExtensionRef):
-        batch_refs.append(opt_loss_prov)
+    if not eval_reuses_opt_loss and isinstance(eff_eval_prov, ExtensionRef):
+        batch_refs.append(eff_eval_prov)
     if need_optimizer and isinstance(opt_prov, ExtensionRef):
         batch_refs.append(opt_prov)
     probe_results = _probe_extension_refs_in_clean_subprocess(batch_refs)
@@ -921,94 +737,73 @@ def _resolve_extensions(
                     f"In-process-only {role} reference cannot be used for cross-process resume; supply an importable module locator.",
                     phase="extensions.resolve",
                 )
-            obj, ident = _verify_and_build_loss_identity(
-                inst,
-                role=role,
-                cfg=cfg_map,
-                locator=prov.spec if is_loc else None,
-                cross_process_locatable=is_loc,
-                mismatch_code=mismatch_code,
+            locator = prov.spec if is_loc else None
+            non_resumable_msg = (
+                None if is_loc else f"{role} uses an in-process-only reference without a cross-process locator."
             )
-            if not is_loc:
-                non_resumable_reasons.append(f"{role} uses an in-process-only reference without a cross-process locator.")
-            return obj, ident
+        else:
+            inst, is_loc, locator = prov, False, None
+            non_resumable_msg = f"{role} is an in-process-only instance without a cross-process locator."
+
         obj, ident = _verify_and_build_loss_identity(
-            prov,
+            inst,
             role=role,
             cfg=cfg_map,
-            locator=None,
-            cross_process_locatable=False,
+            locator=locator,
+            cross_process_locatable=is_loc,
             mismatch_code=mismatch_code,
         )
-        non_resumable_reasons.append(f"{role} is an in-process-only instance without a cross-process locator.")
+        if non_resumable_msg is not None:
+            non_resumable_reasons.append(non_resumable_msg)
         return obj, ident
 
     # 3. Resolve losses in lexical/dependency order (independent eval_loss before opt_loss; default reuse clones opt_loss).
     opt_loss_obj: LossProtocol | None = None
-    opt_loss_ident: ExtensionIdentity | None = None
     eval_loss_obj: LossProtocol
-    eval_loss_ident: ExtensionIdentity
-    eval_reuses_opt_loss = need_opt_loss and eval_loss_cfg_explicit is None and eval_loss_prov is None
-
     if eval_reuses_opt_loss:
         assert isinstance(loss_cfg, Mapping)
         opt_loss_obj, opt_loss_ident = _resolve_single_loss(opt_loss_prov, loss_cfg, "opt_loss")
         identities["opt_loss"] = opt_loss_ident
         eval_loss_obj = opt_loss_obj
-        eval_loss_ident = ExtensionIdentity(
+        identities["eval_loss"] = dataclasses.replace(
+            opt_loss_ident,
             role="eval_loss",
-            extension_id=opt_loss_ident.extension_id,
-            extension_version=opt_loss_ident.extension_version,
-            params=dict(opt_loss_ident.params),
-            cross_process_locatable=opt_loss_ident.cross_process_locatable,
-            locator=opt_loss_ident.locator,
-            direction=opt_loss_ident.direction,
-            comparability_scope=opt_loss_ident.comparability_scope,
-            term_descriptions=(
-                None if opt_loss_ident.term_descriptions is None else dict(opt_loss_ident.term_descriptions)
-            ),
+            identity_digest="",
         )
-        identities["eval_loss"] = eval_loss_ident
     else:
         assert isinstance(eval_loss_cfg, Mapping)
-        eff_eval_prov = eval_loss_prov if eval_loss_prov is not None else opt_loss_prov
-        eval_loss_obj, eval_loss_ident = _resolve_single_loss(eff_eval_prov, eval_loss_cfg, "eval_loss")
-        identities["eval_loss"] = eval_loss_ident
+        eval_loss_obj, identities["eval_loss"] = _resolve_single_loss(eff_eval_prov, eval_loss_cfg, "eval_loss")
         if need_opt_loss:
             assert isinstance(loss_cfg, Mapping)
-            opt_loss_obj, opt_loss_ident = _resolve_single_loss(opt_loss_prov, loss_cfg, "opt_loss")
-            identities["opt_loss"] = opt_loss_ident
+            opt_loss_obj, identities["opt_loss"] = _resolve_single_loss(opt_loss_prov, loss_cfg, "opt_loss")
 
-    # 3. Optimizer (if needed)
+    # 4. Optimizer (if needed)
     optimizer_obj: OptimizerProtocol | None = None
     if need_optimizer:
-        from hallucination_lab.core.optimizer import (  # noqa: PLC0415
+        from hallucination_lab.engine.optimizer import (  # noqa: PLC0415
             AdamOptimizer,
             SGDOptimizer,
         )
 
-        opt_cfg = effective_cfg.get("optimizer")
-        if not isinstance(opt_cfg, Mapping):
-            raise _contract_err("optimizer", "Optimization requires an [optimizer] configuration section.")
+        assert isinstance(opt_cfg, Mapping)
         opt_id = str(opt_cfg["id"])
         opt_ver = str(opt_cfg["version"])
         opt_params = _thaw_api(opt_cfg.get("params", {}))
+        builtin_opt_classes = {
+            "hallucination_lab.sgd": SGDOptimizer,
+            "hallucination_lab.adam": AdamOptimizer,
+        }
+        builtin_cls = builtin_opt_classes.get(opt_id)
 
         if opt_prov is None:
-            if opt_id == "hallucination_lab.sgd":
-                inst = SGDOptimizer(**opt_params)
-                loc = _BUILTIN_OPTIMIZER_LOCATORS[opt_id]
-                locatable = True
-            elif opt_id == "hallucination_lab.adam":
-                inst = AdamOptimizer(**opt_params)
-                loc = _BUILTIN_OPTIMIZER_LOCATORS[opt_id]
-                locatable = True
-            else:
+            if builtin_cls is None:
                 raise _contract_err(
                     "optimizer",
                     "Custom optimizer requires an explicit local implementation (--optimizer-impl or ExtensionBindings.optimizer).",
                     phase="extensions.resolve",
                 )
+            inst = builtin_cls(**opt_params)
+            loc, locatable = _BUILTIN_OPTIMIZER_LOCATORS[opt_id], True
         elif isinstance(opt_prov, ExtensionRef):
             inst, is_loc = _import_and_instantiate_ref(
                 opt_prov, params=opt_params, role="optimizer", probe_results=probe_results
@@ -1019,18 +814,13 @@ def _resolve_extensions(
                     "In-process-only optimizer reference cannot be used for cross-process resume; supply an importable module locator.",
                     phase="extensions.resolve",
                 )
-            loc = opt_prov.spec if is_loc else None
-            locatable = is_loc
+            loc, locatable = (opt_prov.spec if is_loc else None), is_loc
             if not is_loc:
                 non_resumable_reasons.append("optimizer uses an in-process-only reference without a cross-process locator.")
         else:
             inst = opt_prov
-            if type(inst) is SGDOptimizer and opt_id == "hallucination_lab.sgd":
-                loc = _BUILTIN_OPTIMIZER_LOCATORS[opt_id]
-                locatable = True
-            elif type(inst) is AdamOptimizer and opt_id == "hallucination_lab.adam":
-                loc = _BUILTIN_OPTIMIZER_LOCATORS[opt_id]
-                locatable = True
+            if builtin_cls is not None and type(inst) is builtin_cls:
+                loc, locatable = _BUILTIN_OPTIMIZER_LOCATORS[opt_id], True
             else:
                 if require_cross_process_locatable:
                     raise _contract_err(
@@ -1038,8 +828,7 @@ def _resolve_extensions(
                         "In-process-only optimizer instance cannot be used for cross-process resume; supply ExtensionRef / --optimizer-impl.",
                         phase="extensions.resolve",
                     )
-                loc = None
-                locatable = False
+                loc, locatable = None, False
                 non_resumable_reasons.append("optimizer is an in-process-only instance without a cross-process locator.")
 
         optimizer_obj, identities["optimizer"] = _verify_and_build_optimizer_identity(

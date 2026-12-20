@@ -11,21 +11,22 @@ import pytest
 
 import hallucination_lab as hl
 from hallucination_lab import Request, receipt_to_dict
+from hallucination_lab.api.task_config import TASKS
 from hallucination_lab.config import load_toml_config, resolve_config
 from hallucination_lab.contracts import SCHEMA_VERSION
 
-SINGLE_TASK_EXAMPLES = (
-    ("engine/vhh_alfa.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
-    ("engine/gfp.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
-    ("engine/ntf2_caffeine.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
-    ("engine/custom_extensions.toml", "examples.contact_entropy_loss", "examples.clipped_rmsprop"),
-    ("vhh/hel_d3l11.toml", "hallucination_lab.applications.vhh.hdc_loss", "hallucination_lab.adam"),
-    ("binder/hel_binder.toml", "hallucination_lab.applications.binder.design_loss", "hallucination_lab.adam"),
-    ("pocket/ntf2_cortisol.toml", "hallucination_lab.applications.pocket.design_loss", "hallucination_lab.adam"),
-    ("multichain/a2b2_denovo.toml", "hallucination_lab.applications.multichain.design_loss", "hallucination_lab.adam"),
-    ("multichain/c3_homotrimer_symmetry.toml", "hallucination_lab.applications.multichain.design_loss", "hallucination_lab.adam"),
-    ("denovo/monomer_100.toml", "hallucination_lab.applications.denovo.design_loss", "hallucination_lab.adam"),
-    ("ligand_binder/caffeine_binder_100.toml", "hallucination_lab.applications.ligand_binder.design_loss", "hallucination_lab.adam"),
+ENGINE_CONFIGS = (
+    ("examples/engine/vhh_alfa.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("examples/engine/gfp.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("examples/engine/ntf2_caffeine.toml", "examples.distogram_bin_probe", "hallucination_lab.adam"),
+    ("examples/engine/custom_extensions.toml", "examples.contact_entropy_loss", "examples.clipped_rmsprop"),
+    ("tests/fixtures/applications/vhh/hel_d3l11.toml", "hallucination_lab.applications.vhh.hdc_loss", "hallucination_lab.adam"),
+    ("tests/fixtures/applications/binder/hel_binder.toml", "hallucination_lab.applications.binder.design_loss", "hallucination_lab.adam"),
+    ("tests/fixtures/applications/pocket/ntf2_cortisol.toml", "hallucination_lab.applications.pocket.design_loss", "hallucination_lab.adam"),
+    ("tests/fixtures/applications/multichain/a2b2_denovo.toml", "hallucination_lab.applications.multichain.design_loss", "hallucination_lab.adam"),
+    ("tests/fixtures/applications/multichain/c3_homotrimer_symmetry.toml", "hallucination_lab.applications.multichain.design_loss", "hallucination_lab.adam"),
+    ("tests/fixtures/applications/denovo/monomer_100.toml", "hallucination_lab.applications.denovo.design_loss", "hallucination_lab.adam"),
+    ("tests/fixtures/applications/ligand_binder/caffeine_binder_100.toml", "hallucination_lab.applications.ligand_binder.design_loss", "hallucination_lab.adam"),
 )
 
 
@@ -33,8 +34,8 @@ def _loaded_af3_modules() -> set[str]:
     return {name for name in sys.modules if name == "alphafold3" or name.startswith("alphafold3.")}
 
 
-@pytest.mark.parametrize(("filename", "expected_loss", "expected_opt"), SINGLE_TASK_EXAMPLES)
-def test_static_single_task_example_tomls_resolve(
+@pytest.mark.parametrize(("filename", "expected_loss", "expected_opt"), ENGINE_CONFIGS)
+def test_static_engine_tomls_resolve(
     repo_root: Path,
     tmp_path: Path,
     filename: str,
@@ -42,7 +43,7 @@ def test_static_single_task_example_tomls_resolve(
     expected_opt: str,
 ) -> None:
     af3_before = _loaded_af3_modules()
-    toml_path = repo_root / "examples" / filename
+    toml_path = repo_root / filename
     raw, _base_dir = load_toml_config(toml_path)
     assert raw["version"] == SCHEMA_VERSION
 
@@ -57,6 +58,21 @@ def test_static_single_task_example_tomls_resolve(
     assert resolved.effective["optimizer"]["id"] == expected_opt
     assert len(resolved.effective["problem"]["states"]) >= 1
     assert _loaded_af3_modules() - af3_before == set()
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_compact_task_example_and_both_guides(repo_root: Path, task: str) -> None:
+    folder = repo_root / "examples" / task
+    path = folder / "example.toml"
+    assert list(folder.glob("*.toml")) == [path]
+    demo = hl.load(path)
+    assert demo.task == task
+    assert demo.name == f"demo-{task}"
+    assert demo.options == {"input": "example"}
+    for name in ("README.md", "README.zh-CN.md"):
+        guide = (folder / name).read_text(encoding="utf-8")
+        assert "example.toml" in guide
+        assert f"{task}/{name}" in (folder.parent / name).read_text(encoding="utf-8")
 
 
 def test_batch_example_preflight_api_and_cli_read_only(

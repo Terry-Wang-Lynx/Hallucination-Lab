@@ -1,0 +1,3 @@
+task = "ligand_binder"
+name = "demo-ligand_binder"
+input = "example"

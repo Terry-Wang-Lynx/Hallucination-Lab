@@ -35,7 +35,7 @@ import subprocess  # noqa: F401 - preserved for stdlib singleton patching (api.s
 import time
 import tomllib  # noqa: F401 - preserved for stdlib singleton patching (api.tomllib.loads)
 from types import MappingProxyType
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence
 
 from hallucination_lab.api.extensions import (
     _coerce_extension_ref,
@@ -505,28 +505,18 @@ def _collect_operation_input_usage_errors(
         _check_path_arg_usage(inputs.get("output_dir"), "inputs.output_dir", errs, allow_none=is_check)
         _check_path_arg_usage(inputs.get("run_dir"), "inputs.run_dir", errs)
         # Note: invalid format value is deliberately rejected in CONFIG stage (after READ).
-    elif target_op == "run":
+    elif target_op in ("run", "score"):
         if "base_dir" in inputs and inputs["base_dir"] is not None:
             _check_path_arg_usage(inputs["base_dir"], "inputs.base_dir", errs)
-        if "config_path" in inputs and inputs["config_path"] is not None:
-            _check_path_arg_usage(inputs["config_path"], "inputs.config_path", errs)
-        _check_path_arg_usage(inputs.get("output_dir"), "inputs.output_dir", errs, allow_none=is_check)
-        has_path = inputs.get("config_path") is not None
-        if config_is_mapping:
-            has_map = len(config) > 0
-            if has_path and has_map:
-                errs.append(("config", "Provide at most one base configuration source (config_path or config, not both)."))
-            if not has_path and not has_map:
-                errs.append(("config", "Operation 'run' requires either inputs.config_path or Request.config."))
-    elif target_op == "score":
-        if "base_dir" in inputs and inputs["base_dir"] is not None:
-            _check_path_arg_usage(inputs["base_dir"], "inputs.base_dir", errs)
-        has_cand = inputs.get("candidate") is not None
-        has_cand_path = inputs.get("candidate_path") is not None
-        if has_cand and has_cand_path:
-            errs.append(("inputs.candidate", "Provide at most one of inputs.candidate or inputs.candidate_path."))
-        if has_cand_path:
-            _check_path_arg_usage(inputs["candidate_path"], "inputs.candidate_path", errs)
+        if target_op == "run":
+            _check_path_arg_usage(inputs.get("output_dir"), "inputs.output_dir", errs, allow_none=is_check)
+        else:
+            has_cand = inputs.get("candidate") is not None
+            has_cand_path = inputs.get("candidate_path") is not None
+            if has_cand and has_cand_path:
+                errs.append(("inputs.candidate", "Provide at most one of inputs.candidate or inputs.candidate_path."))
+            if has_cand_path:
+                _check_path_arg_usage(inputs["candidate_path"], "inputs.candidate_path", errs)
         if "config_path" in inputs and inputs["config_path"] is not None:
             _check_path_arg_usage(inputs["config_path"], "inputs.config_path", errs)
         has_path = inputs.get("config_path") is not None
@@ -535,7 +525,7 @@ def _collect_operation_input_usage_errors(
             if has_path and has_map:
                 errs.append(("config", "Provide at most one base configuration source (config_path or config, not both)."))
             if not has_path and not has_map:
-                errs.append(("config", "Operation 'score' requires either inputs.config_path or Request.config."))
+                errs.append(("config", f"Operation {target_op!r} requires either inputs.config_path or Request.config."))
     elif target_op == "resume":
         _check_path_arg_usage(inputs.get("output_dir"), "inputs.output_dir", errs, allow_none=is_check)
         has_snap_ref = inputs.get("snapshot_ref") is not None
@@ -892,11 +882,8 @@ def _load_or_validate_adapter(
         resolved_config, from_saved_snapshot=from_saved_snapshot
     )
     if adapter is not None:
-        from hallucination_lab.core.loss import (  # noqa: PLC0415
-            validate_adapter_compute_backend,
-            validate_adapter_cuda_grad_precision,
-            validate_adapter_execution_mode,
-            validate_adapter_implementation,
+        from hallucination_lab.engine.adapter_checks import (  # noqa: PLC0415
+            validate_adapter_execution_policy,
             validate_adapter_msa_config,
             validate_adapter_precision_policy,
         )
@@ -913,26 +900,10 @@ def _load_or_validate_adapter(
             phase=phase,
             check_match=check_msa_sampling_match,
         )
-        validate_adapter_compute_backend(
+        validate_adapter_execution_policy(
             adapter,
             expected_compute_backend=cfg_compute_backend,  # type: ignore[arg-type]
-            phase=phase,
-            check_match=check_msa_sampling_match,
-        )
-        validate_adapter_execution_mode(
-            adapter,
             expected_execution_mode=cfg_execution_mode,  # type: ignore[arg-type]
-            phase=phase,
-            check_match=check_msa_sampling_match,
-        )
-        validate_adapter_implementation(
-            adapter,
-            expected_implementation=cfg_implementation,  # type: ignore[arg-type]
-            phase=phase,
-            check_match=check_msa_sampling_match,
-        )
-        validate_adapter_cuda_grad_precision(
-            adapter,
             expected_implementation=cfg_implementation,  # type: ignore[arg-type]
             expected_cuda_grad_precision=cfg_cuda_grad_precision,
             phase=phase,
@@ -958,7 +929,7 @@ def _load_or_validate_adapter(
     if not load_weights:
         return None
     configure_deterministic_xla_flags()
-    from hallucination_lab.core.af3_adapter import AF3Adapter  # noqa: PLC0415
+    from hallucination_lab.backends.af3_adapter import AF3Adapter  # noqa: PLC0415
 
     fast_cuda_disable_reason: str | None = None
     if cfg_implementation in CUDA_IMPLEMENTATIONS and cfg_compute_backend == "pr2_m2":
@@ -1387,6 +1358,23 @@ def _build_check_run_summary_payload(
     }
 
 
+class _RunComponents(NamedTuple):
+    """Inputs shared by the file and in-memory execution paths."""
+
+    prepared: PreparedProblem
+    problem_spec_doc: dict[str, Any]
+    input_blobs: dict[str, bytes]
+    opt_loss_fn: LossProtocol
+    eval_loss_fn: LossProtocol
+    optimizer: OptimizerProtocol
+    extensions_identities: dict[str, ExtensionIdentity]
+    resumable: bool
+    non_resumable_reasons: tuple[str, ...]
+    eval_protocol: EvalProtocol
+    schedule: ScheduleProtocol
+    schedule_spec_doc: dict[str, Any]
+
+
 def _prepare_run_components(
     *,
     resolved: ResolvedConfig,
@@ -1394,26 +1382,13 @@ def _prepare_run_components(
     extensions: ExtensionBindings | None,
     adapter: AF3AdapterProtocol | None,
     phase: str,
-) -> tuple[
-    PreparedProblem,
-    dict[str, Any],
-    dict[str, bytes],
-    LossProtocol,
-    LossProtocol,
-    OptimizerProtocol,
-    dict[str, ExtensionIdentity],
-    bool,
-    tuple[str, ...],
-    EvalProtocol,
-    ScheduleProtocol,
-    dict[str, Any],
-]:
+) -> _RunComponents:
     """Shared read-only preparation pipeline for ``check(run)`` and ``run()``.
 
     Caller is responsible for entering ``_precision_x64_context(resolved.precision_policy)``
     (and ``configure_deterministic_xla_flags()`` for execution paths).
     """
-    from hallucination_lab.core.inputs import prepare_problem  # noqa: PLC0415
+    from hallucination_lab.engine.inputs import prepare_problem  # noqa: PLC0415
 
     prob_spec, prob_doc, input_blobs = _build_problem_input_spec(
         resolved.effective,
@@ -1443,7 +1418,7 @@ def _prepare_run_components(
         precision_policy=resolved.precision_policy,
     )
     _validate_schedule_rep_constraints(schedule, prepared)
-    return (
+    return _RunComponents(
         prepared,
         prob_doc,
         input_blobs,
@@ -1534,7 +1509,7 @@ def _validate_score_inputs_and_contracts(
         )
 
     with _precision_x64_context(resolved.precision_policy):
-        from hallucination_lab.core.inputs import prepare_problem  # noqa: PLC0415
+        from hallucination_lab.engine.inputs import prepare_problem  # noqa: PLC0415
 
         prob_spec, _prob_doc, _blobs = _build_problem_input_spec(
             resolved.effective,
@@ -1627,7 +1602,7 @@ def _build_saved_model_probe(
     probe_impl, probe_cgp = _resolve_model_impl_and_cgp(resolved, from_saved_snapshot=True)
     probe_fast_cuda_info: dict[str, Any] | None = None
     if probe_impl in CUDA_IMPLEMENTATIONS and probe_cb == "pr2_m2":
-        from hallucination_lab.core.cuda_runtime import (  # noqa: PLC0415
+        from hallucination_lab.backends.cuda_runtime import (  # noqa: PLC0415
             build_fast_cuda_policy_info,
             cuda_profile_for_implementation,
             resolve_fast_cuda_policy_info,
@@ -1676,7 +1651,6 @@ def _prepare_resume_components(
     inputs: Mapping[str, Any],
     extensions: ExtensionBindings | None,
     adapter: AF3AdapterProtocol | None,
-    load_weights: bool,
 ) -> tuple[
     LoadedSnapshotBundle,
     ResolvedConfig,
@@ -1732,14 +1706,13 @@ def _prepare_resume_components(
         )
         assert opt_loss_fn is not None and optimizer is not None
 
-        from hallucination_lab.core.inputs import prepare_problem  # noqa: PLC0415
+        from hallucination_lab.engine.inputs import prepare_problem  # noqa: PLC0415
 
         prob_spec, _prob_doc, _blobs = _build_problem_input_spec(
             resolved.effective,
             precision_policy=resolved.precision_policy,
             allow_zero_design_vars=False,
             from_snapshot_problem_doc=bundle.problem_spec_doc,
-            parent_run_dir=bundle.parent_run_dir,
         )
         prepared = prepare_problem(prob_spec)
         _validate_prepared_init_vars_finite(prepared, phase="resume.integrity", code=ErrorCode.INTEGRITY)
@@ -1765,16 +1738,7 @@ def _prepare_resume_components(
             )
 
         active_adapter: AF3AdapterProtocol | None = adapter
-        if active_adapter is None:
-            if load_weights:
-                active_adapter = _load_or_validate_adapter(
-                    resolved_config=resolved,
-                    adapter=None,
-                    load_weights=True,
-                    phase="api.resume",
-                    from_saved_snapshot=True,
-                )
-        else:
+        if active_adapter is not None:
             active_adapter = _load_or_validate_adapter(
                 resolved_config=resolved,
                 adapter=active_adapter,
@@ -1904,7 +1868,6 @@ def _check_resume_payload(
             inputs=inputs,
             extensions=extensions,
             adapter=adapter,
-            load_weights=False,
         )
     )
     dest_checked = False
@@ -2078,9 +2041,9 @@ def score(
                 precheck_reads=False,
             )
         )
-        from hallucination_lab.core.engine import evaluate_hard_candidate  # noqa: PLC0415
-        from hallucination_lab.core.features import FeatureStrategy  # noqa: PLC0415
-        from hallucination_lab.core.multistate import MultistateBinder  # noqa: PLC0415
+        from hallucination_lab.engine.loop import evaluate_hard_candidate  # noqa: PLC0415
+        from hallucination_lab.engine.features import FeatureStrategy  # noqa: PLC0415
+        from hallucination_lab.engine.multistate import MultistateBinder  # noqa: PLC0415
 
         with _precision_x64_context(resolved.precision_policy):
             active_adapter = _load_or_validate_adapter(
@@ -2376,6 +2339,7 @@ def resume(
     extensions: ExtensionBindings | None = None,
     adapter: AF3AdapterProtocol | None = None,
     on_run_started: Callable[[str, Path], None] | None = None,
+    _checkpoint_on_interrupt: bool = False,
     _on_prepared_shape: Callable[[int, int], None] | None = None,
 ) -> Receipt:
     """Resume from a verified confirmed Snapshot into an exclusive new output directory."""
@@ -2404,7 +2368,6 @@ def resume(
             inputs=inputs,
             extensions=extensions,
             adapter=adapter,
-            load_weights=False,
         )
 
         with _precision_x64_context(resolved.precision_policy):
@@ -2444,6 +2407,7 @@ def resume(
                 final_status, payload = execute_resume(
                     output_dir=output_dir,
                     resume_ctx=resume_ctx,
+                    checkpoint_on_interrupt=_checkpoint_on_interrupt,
                     resolved_config=resolved,
                     problem_spec_doc=bundle.problem_spec_doc,
                     schedule_spec_doc=bundle.schedule_spec_doc,

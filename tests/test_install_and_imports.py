@@ -16,18 +16,19 @@ import hallucination_lab as hl
 NON_COMPUTE_MODULES = (
     "hallucination_lab",
     "hallucination_lab.contracts",
-    "hallucination_lab.core",
-    "hallucination_lab.core.alphabet",
-    "hallucination_lab.core.schedule",
+    "hallucination_lab.engine",
+    "hallucination_lab.backends",
+    "hallucination_lab.engine.alphabet",
+    "hallucination_lab.engine.schedule",
     "hallucination_lab.config",
     "hallucination_lab.results",
+    "hallucination_lab.results.reports",
     "hallucination_lab.storage",
-    "hallucination_lab.reports",
     "hallucination_lab.runtime",
+    "hallucination_lab.runtime.batch",
     "hallucination_lab.api",
     "hallucination_lab.cli",
-    "hallucination_lab.results.reports",
-    "hallucination_lab.runtime.batch",
+    "hallucination_lab.commands",
 )
 FORBIDDEN_EAGER_MODULES = ("jax", "jaxlib", "numpy", "alphafold3")
 
@@ -47,12 +48,36 @@ def test_package_version_matches_pyproject(pyproject_meta: dict) -> None:
     assert hl.__version__ == expected
 
 
+def test_console_scripts_and_application_modules(pyproject_meta):
+    from hallucination_lab.api.task_config import TASKS
+
+    assert pyproject_meta["project"]["scripts"] == {
+        "hl": "hallucination_lab.commands:main",
+        "hallucination-lab": "hallucination_lab.cli:cli_entrypoint",
+    }
+    for task in TASKS:
+        package = f"hallucination_lab.applications.{task}"
+        app = importlib.import_module(package)
+        assert "main" not in app.__all__ and not hasattr(app, "main")
+        assert importlib.util.find_spec(f"{package}.cli") is None
+        assert importlib.util.find_spec(f"{package}.__main__") is None
+        assert callable(app.check) and callable(app.run)
+
+
 def test_public_exports_and_lazy_import_boundary() -> None:
     """Importing non-compute modules and public exports must not load JAX, NumPy, or AF3."""
-    pkg_parent = str(Path(hl.__file__).resolve().parents[1])
+    expected_init = Path(hl.__file__).resolve()
+    pkg_parent = expected_init.parents[1]
     probe = f"""
-import importlib, sys
+import importlib, pathlib, sys
+
+preloaded = [m for m in {FORBIDDEN_EAGER_MODULES!r} if m in sys.modules]
+assert not preloaded, f"Subprocess started with forbidden modules already loaded: {{preloaded}}"
+
 import hallucination_lab as hl
+assert pathlib.Path(hl.__file__).resolve() == pathlib.Path({str(expected_init)!r}), (
+    f"Imported unexpected hallucination_lab: {{hl.__file__!r}}"
+)
 
 for mod_name in {NON_COMPUTE_MODULES!r}:
     importlib.import_module(mod_name)
@@ -78,11 +103,11 @@ assert not leaked, f"Eager heavy imports detected: {{leaked}}"
     }
     env["CUDA_VISIBLE_DEVICES"] = ""
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    # Only add package parent if not already imported from site-packages
-    if "site-packages" not in pkg_parent:
-        env["PYTHONPATH"] = pkg_parent
+    # Only add package parent if not already imported from site-packages/dist-packages
+    if pkg_parent.name not in ("site-packages", "dist-packages"):
+        env["PYTHONPATH"] = str(pkg_parent)
     proc = subprocess.run(
-        [sys.executable, "-B", "-c", probe],
+        [sys.executable, "-B", "-P", "-c", probe],
         env=env,
         capture_output=True,
         text=True,
@@ -130,3 +155,85 @@ def test_verify_install_reads_metadata_dynamically_without_hardcoded_version(
     with zipfile.ZipFile(bad_whl, "r") as zf:
         with pytest.raises(SystemExit):
             mod.read_wheel_metadata(zf)
+
+
+@pytest.mark.parametrize(
+    ("case", "saved_kind", "new_weights", "explicit_cuda"),
+    [
+        ("switch", "managed", "b", False),
+        ("same_alias", "managed", "alias_a", False),
+        ("same_omitted", "managed", None, False),
+        ("external", "external", "b", False),
+        ("explicit_override", "managed", "b", True),
+    ],
+)
+def test_install_reinstall_cuda_weights_link_invalidation(
+    repo_root: Path,
+    tmp_path: Path,
+    case: str,
+    saved_kind: str,
+    new_weights: str | None,
+    explicit_cuda: bool,
+) -> None:
+    root = tmp_path.resolve()
+    work = root / "repo"
+    fake_bin = root / "bin"
+    paths = work / ".venv" / "hl-paths"
+    managed = work / ".venv" / "cuda-weights.Ab12Cd" / "bundle"
+    external = root / "ext" / "cuda-weights.Ab12Cd" / "bundle"
+    override = root / "override"
+    for directory in (paths, fake_bin, managed, external, override):
+        directory.mkdir(parents=True)
+
+    install_dst = work / "install.sh"
+    install_dst.write_text((repo_root / "install.sh").read_text(encoding="utf-8"), encoding="utf-8")
+    fake_uv = fake_bin / "uv"
+    fake_uv.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_uv.chmod(0o755)
+
+    weights_a = root / "a.bin"
+    weights_b = root / "b.bin"
+    marker = managed / "keep"
+    for path in (weights_a, weights_b, marker):
+        path.write_bytes(b"")
+    alias_a = root / "alias_a.bin"
+    alias_a.symlink_to(weights_a)
+
+    saved = managed if saved_kind == "managed" else external
+    weights_record = paths / "HL_WEIGHTS_PATH"
+    cuda_record = paths / "HALLUCINATION_LAB_CUDA_WEIGHTS_DIR"
+    weights_record.write_text(f"{weights_a}\n", encoding="utf-8")
+    cuda_record.write_text(f"{saved}\n", encoding="utf-8")
+
+    env = {
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "HALLUCINATION_LAB_DISABLE_CUDA": "1",
+    }
+    if new_weights == "b":
+        env["HL_WEIGHTS_PATH"] = str(weights_b)
+    elif new_weights == "alias_a":
+        env["HL_WEIGHTS_PATH"] = str(alias_a)
+    if explicit_cuda:
+        env["HALLUCINATION_LAB_CUDA_WEIGHTS_DIR"] = str(override)
+
+    proc = subprocess.run(
+        ["bash", str(install_dst)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    if case == "switch":
+        expected_cuda = ""
+    elif explicit_cuda:
+        expected_cuda = str(override)
+    else:
+        expected_cuda = str(saved)
+    expected_weights = str(weights_b) if new_weights == "b" else str(weights_a)
+
+    assert cuda_record.read_text(encoding="utf-8").strip() == expected_cuda
+    assert weights_record.read_text(encoding="utf-8").strip() == expected_weights
+    assert marker.is_file()

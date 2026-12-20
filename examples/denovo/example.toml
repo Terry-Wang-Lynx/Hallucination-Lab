@@ -1,0 +1,3 @@
+task = "denovo"
+name = "demo-denovo"
+input = "example"

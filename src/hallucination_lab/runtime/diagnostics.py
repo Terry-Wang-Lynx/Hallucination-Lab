@@ -273,6 +273,14 @@ def _build_exact_safe_fields() -> frozenset[str]:
         "inputs.implementation",
         "inputs.execution_mode",
         "inputs.cuda_grad_precision",
+        "inputs.batch_config_path",
+        "inputs.seeds",
+        "inputs.resume_mode",
+        "inputs.continue_on_error",
+        "inputs.retry_failed",
+        "inputs.loss_bindings",
+        "inputs.eval_loss_bindings",
+        "inputs.optimizer_bindings",
         "config_path",
         "candidate_path",
         "base_dir",
@@ -520,11 +528,13 @@ _FIXED_ARTIFACT_OR_INDEXED_RE: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"^tasks\[[0-9]{1,8}\]\.task_id$"),
     re.compile(r"^revisions/manifest_r[0-9]{6}\.json$"),
     re.compile(r"^history/commits/commit_[0-9]{6}\.json$"),
-    re.compile(r"^history/opt_steps/step_[0-9]{6}\.json$"),
+    re.compile(r"^(?:history/)?opt_steps/step_[0-9]{6}\.json$"),
     re.compile(
         r"^snapshots/snap_[0-9]{6}/"
-        r"(snapshot\.json|design_vars\.npz|optimizer_arrays\.npz|"
-        r"schedule_arrays\.npz|optimizer_state\.json|schedule_state\.json|rng_state\.json)$"
+        r"(snapshot\.json|design_vars\.npz|design_vars_meta\.json|"
+        r"optimizer_state_arrays\.npz|optimizer_arrays\.npz|"
+        r"schedule_arrays\.npz|optimizer_state\.json|schedule_state\.json|"
+        r"rng_state\.json|hard_decision\.json|parent_history\.json)$"
     ),
     re.compile(r"^distograms/[0-9a-f]{64}\.npz$"),
     re.compile(r"^commits/commit_[0-9]{6}\.json$"),

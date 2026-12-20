@@ -8,7 +8,7 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from hallucination_lab.core.cuda_weights import export_cuda_weight_bundle, verify_cuda_weight_bundle
+from hallucination_lab.backends.cuda_weights import export_cuda_weight_bundle, verify_cuda_weight_bundle
 
 
 def export(source: Path, target: Path) -> None:

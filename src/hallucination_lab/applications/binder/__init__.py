@@ -23,7 +23,6 @@ __all__ = [
     "export",
     "get_preset_digest",
     "load_preset_data",
-    "main",
     "normalize_binder_loss_params",
     "resume",
     "run",
@@ -56,7 +55,6 @@ _LAZY: dict[str, tuple[str, str]] = {
     "score": ("hallucination_lab.applications.binder.api", "score"),
     "status": ("hallucination_lab.applications.binder.api", "status"),
     "stop": ("hallucination_lab.applications.binder.api", "stop"),
-    "main": ("hallucination_lab.applications.binder.cli", "main"),
 }
 
 

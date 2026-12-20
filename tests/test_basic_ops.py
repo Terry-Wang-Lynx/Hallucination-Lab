@@ -12,7 +12,7 @@ from hallucination_lab.contracts import (
     StepObs,
     sha256_canonical_json,
 )
-from hallucination_lab.core.alphabet import (
+from hallucination_lab.engine.alphabet import (
     AA_ALPHABET_AF3,
     AF3_ALPHABET_DIGEST,
     af3_to_alphabet_permutation,
@@ -23,7 +23,7 @@ from hallucination_lab.core.alphabet import (
     permutation_matrix_to_af3,
     validate_aa_alphabet,
 )
-from hallucination_lab.core.schedule import (
+from hallucination_lab.engine.schedule import (
     AdaptivePlateauSchedule,
     ParamCurve,
     PhasedSchedule,

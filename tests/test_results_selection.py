@@ -12,7 +12,7 @@ from hallucination_lab.contracts import (
     RunStatus,
     sha256_canonical_json,
 )
-from hallucination_lab.core.alphabet import AF3_ALPHABET_DIGEST
+from hallucination_lab.engine.alphabet import AF3_ALPHABET_DIGEST
 from hallucination_lab.results import (
     HardEvalDedupCache,
     HardEvalPayload,

@@ -1,6 +1,6 @@
 """Pure-stdlib candidate evaluation validation, best/final selection, and dedup cache.
 
-Shared by results/tracker.py, core/engine.py, and persisted-record validators through explicit
+Shared by results/tracker.py, engine/loop.py, and persisted-record validators through explicit
 one-way imports. Depends only on stdlib and contracts.base.
 """
 

@@ -3,7 +3,7 @@
 execute_run starts a new job. prepare_and_verify_resume_state validates
 a parent before execute_resume copies its confirmed history into a child.
 Both delegate to the shared lifecycle driver ``_execute_managed_run`` and call
-``core.engine.run_loop`` with ``RuntimeLoopHooks``. The hooks publish each
+``engine.loop.run_loop`` with ``RuntimeLoopHooks``. The hooks publish each
 commit, handle checkpoint and stop requests at safe boundaries, and publish
 final and best results. Any failure or signal takes a single shared path
 through ``_finalize_execution_exception`` to preserve the last confirmed state.
@@ -586,6 +586,8 @@ class RuntimeLoopHooks:
 
         self.expected_state_ids = tuple(sorted(prepared.state_statics.keys()))
         self.stop_reason_from_control: str | None = None
+        self.checkpoint_on_interrupt = False
+        self._checkpoint_state: LoopState | None = None
         self._active_checkpoint_req_ids: list[str] = []
         self._checkpointed_commits_in_session: set[int] = set()
         self._num_opt_steps: int = len(tracker.opt_history)
@@ -806,6 +808,9 @@ class RuntimeLoopHooks:
         grad_record: GradRecord | None = None,
     ) -> None:
         """Persist Distograms, commit JSON, and opt_step BEFORE updating tracker & current.json."""
+        # Never snapshot a half-written commit. Only poll_control sees a fully
+        # confirmed state and can mark it safe for an interrupt during computation.
+        self._checkpoint_state = None
         drefs: dict[str, dict[str, Any]] = {}
         for sid in self.expected_state_ids:
             disto = candidate_eval.distogram_refs.get(sid)
@@ -894,6 +899,8 @@ class RuntimeLoopHooks:
 
     def poll_control(self, loop_state: LoopState) -> str:
         """Poll linearized control queue: completion > checkpoint > stop."""
+        if self.checkpoint_on_interrupt and self.resumable and not loop_state.schedule_state.is_terminal:
+            self._checkpoint_state = loop_state
         with self.store.control_lock():
             reqs = _filter_run_control_requests(
                 self.store.read_control_requests_unlocked(),
@@ -957,7 +964,8 @@ class RuntimeLoopHooks:
 
     def on_checkpoint(self, loop_state: LoopState) -> None:
         """Persist complete verified Snapshot and publish RUNNING + DONE atomically."""
-        from hallucination_lab.core.schedule import serialize_schedule_state  # noqa: PLC0415
+        self._checkpoint_state = None
+        from hallucination_lab.engine.schedule import serialize_schedule_state  # noqa: PLC0415
 
         if not self.resumable:
             raise HallucinationLabError(
@@ -1104,11 +1112,11 @@ def prepare_and_verify_resume_state(
 
     Guarantees error ordering: ``CONTRACT -> INTEGRITY -> DESTINATION``.
     """
-    from hallucination_lab.core.engine import (  # noqa: PLC0415
+    from hallucination_lab.engine.loop import (  # noqa: PLC0415
         _adapter_execution_identity_digest,
         _validate_resumed_state,
     )
-    from hallucination_lab.core.schedule import (  # noqa: PLC0415
+    from hallucination_lab.engine.schedule import (  # noqa: PLC0415
         deserialize_schedule_state,
         get_schedule_spec_digest,
     )
@@ -2046,16 +2054,17 @@ def _execute_managed_run(
     non_resumable_reasons: Sequence[str],
     input_blobs: Mapping[str, bytes] | None = None,
     on_run_started: Callable[[str, Path], None] | None = None,
+    checkpoint_on_interrupt: bool = False,
     resume_ctx: VerifiedResumeContext | None = None,
 ) -> tuple[RunStatus, dict[str, Any]]:
     """Shared persistent lifecycle driver for ``execute_run`` and ``execute_resume``."""
     configure_deterministic_xla_flags()
-    from hallucination_lab.core.backward import BackwardEngine  # noqa: PLC0415
-    from hallucination_lab.core.engine import run_loop  # noqa: PLC0415
-    from hallucination_lab.core.features import FeatureStrategy  # noqa: PLC0415
-    from hallucination_lab.core.multistate import MultistateBinder  # noqa: PLC0415
-    from hallucination_lab.core.representation import SequenceRepresentation  # noqa: PLC0415
-    from hallucination_lab.core.schedule import get_schedule_spec_digest  # noqa: PLC0415
+    from hallucination_lab.engine.backward import BackwardEngine  # noqa: PLC0415
+    from hallucination_lab.engine.loop import run_loop  # noqa: PLC0415
+    from hallucination_lab.engine.features import FeatureStrategy  # noqa: PLC0415
+    from hallucination_lab.engine.multistate import MultistateBinder  # noqa: PLC0415
+    from hallucination_lab.engine.representation import SequenceRepresentation  # noqa: PLC0415
+    from hallucination_lab.engine.schedule import get_schedule_spec_digest  # noqa: PLC0415
 
     is_resume = resume_ctx is not None
     t0_wall = time.perf_counter()
@@ -2165,6 +2174,7 @@ def _execute_managed_run(
         planned_total_steps=planned_total_steps,
     )
 
+    hooks.checkpoint_on_interrupt = checkpoint_on_interrupt
     prev_signals = _install_signal_handlers()
     try:
         _write_static_job_files(
@@ -2263,6 +2273,8 @@ def _execute_managed_run(
                 else None
             )
 
+        if final_status == RunStatus.STOPPED and checkpoint_on_interrupt and eff_resumable:
+            hooks.on_checkpoint(final_loop_state)
         return hooks.publish_results(
             final_status=final_status,
             final_loop_state=final_loop_state,
@@ -2277,6 +2289,13 @@ def _execute_managed_run(
             operation=operation,
             run_id=run_id,
         )
+        if target_status == RunStatus.INTERRUPTED and hooks._checkpoint_state is not None:
+            try:
+                hooks.on_checkpoint(hooks._checkpoint_state)
+            except (_SignalInterrupted, KeyboardInterrupt, Exception) as checkpoint_error:
+                diag = dataclasses.replace(
+                    diag, message=f"{diag.message} Checkpoint failed ({type(checkpoint_error).__name__})."
+                )
         _finalize_execution_exception(
             operation=operation,
             store=store,
@@ -2325,6 +2344,7 @@ def execute_run(
     non_resumable_reasons: Sequence[str],
     input_blobs: Mapping[str, bytes] | None = None,
     on_run_started: Callable[[str, Path], None] | None = None,
+    checkpoint_on_interrupt: bool = False,
 ) -> tuple[RunStatus, dict[str, Any]]:
     """Execute a persistent optimization run inside an exclusive new directory."""
     return _execute_managed_run(
@@ -2345,6 +2365,7 @@ def execute_run(
         non_resumable_reasons=non_resumable_reasons,
         input_blobs=input_blobs,
         on_run_started=on_run_started,
+        checkpoint_on_interrupt=checkpoint_on_interrupt,
     )
 
 
@@ -2365,6 +2386,7 @@ def execute_resume(
     extensions_identities: Mapping[str, ExtensionIdentity],
     input_blobs: Mapping[str, bytes] | None = None,
     on_run_started: Callable[[str, Path], None] | None = None,
+    checkpoint_on_interrupt: bool = False,
 ) -> tuple[RunStatus, dict[str, Any]]:
     """Execute a verified cross-process resumed job into an exclusive new directory (parent strictly read-only)."""
     return _execute_managed_run(
@@ -2385,5 +2407,6 @@ def execute_resume(
         non_resumable_reasons=(),
         input_blobs=input_blobs,
         on_run_started=on_run_started,
+        checkpoint_on_interrupt=checkpoint_on_interrupt,
         resume_ctx=resume_ctx,
     )

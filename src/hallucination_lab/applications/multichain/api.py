@@ -40,11 +40,6 @@ def build_multichain_batch_config(
 
 MULTICHAIN_APP_SPEC = AppSpec(
     app_name="multichain",
-    prog="hallucination-lab-multichain",
-    description=(
-        "Multi-chain Design application (built-in de novo A2B2 default; supports homomers, "
-        "heteromers, shared copies, fixed chains, and full or partial redesign with explicit interactions)."
-    ),
     loss_id=MULTICHAIN_LOSS_ID,
     loss_locator=MULTICHAIN_LOSS_LOCATOR,
     default_loss_ref=MULTICHAIN_DEFAULT_LOSS_REF,

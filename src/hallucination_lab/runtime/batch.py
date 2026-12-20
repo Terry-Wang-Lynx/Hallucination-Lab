@@ -8,25 +8,25 @@ API via callbacks, so extensions always come from the caller, never from disk.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import fcntl
 from functools import partial
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import signal
 import time
 import tomllib
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from hallucination_lab.config import (
     DeferredOverrideLiteral,
     resolve_config,
     validate_request_version,
 )
-from hallucination_lab.config.resolve import _parse_override_value_literal
+from hallucination_lab.config.resolve import _parse_override_value_literal, read_bytes_strict
 from hallucination_lab.contracts import (
     CUDA_IMPLEMENTATIONS,
     SCHEMA_VERSION,
@@ -41,11 +41,12 @@ from hallucination_lab.contracts import (
     configure_deterministic_xla_flags,
     configure_jax_client_allocator,
     inspect_jax_client_allocator_state,
+    loads_json_strict,
     sha256_canonical_json,
     thaw_json_value,
 )
 from hallucination_lab.contracts.env import _max_schedule_int
-from hallucination_lab.core.resident_runtime import ResidentRuntime
+from hallucination_lab.backends.resident_runtime import ResidentRuntime
 from hallucination_lab.storage import atomic_write_json, load_run_state, read_json_strict, utc_now_iso
 
 
@@ -310,9 +311,9 @@ def estimate_workload_shape(resolved_cfg: ResolvedConfig) -> tuple[int, int]:
                     est += int(length)
                 elif str(ch.get("kind", "")).lower() == "ligand":
                     # Conservative non-zero count until prepare_problem supplies exact atom/token count.
-                    ccd_codes = ch.get("ccd_codes")
-                    if isinstance(ccd_codes, (list, tuple)) and ccd_codes:
-                        est += len(ccd_codes) * 16
+                    ccd_ids = ch.get("ccd_ids")
+                    if isinstance(ccd_ids, (list, tuple)) and ccd_ids:
+                        est += len(ccd_ids) * 16
                     else:
                         est += 16
             max_tok = max(max_tok, est)
@@ -377,23 +378,24 @@ def _normalize_cli_binding_map(raw: Any, field: str) -> dict[str, str]:
 
 
 def _load_batch_file(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.READ,
-                phase="batch.read",
-                field="inputs.batch_config_path",
-                impact="Cannot read batch specification file.",
-                message=f"Batch config file not found: {path}",
-            )
-        )
-    raw_text = path.read_text(encoding="utf-8")
+    raw_bytes = read_bytes_strict(path, field="inputs.batch_config_path", phase="batch.read")
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _config_err(
+            "inputs.batch_config_path",
+            "Batch config file is not valid UTF-8.",
+            phase="config.decode",
+        ) from exc
     suf = path.suffix.lower()
     if suf == ".json":
-        try:
-            doc = json.loads(raw_text)
-        except Exception as exc:
-            raise _config_err("inputs.batch_config_path", f"Invalid JSON batch config: {exc}") from exc
+        doc = loads_json_strict(
+            raw_text,
+            field="inputs.batch_config_path",
+            phase="batch.config",
+            error_code=ErrorCode.CONFIG,
+            message_prefix="Invalid JSON batch config",
+        )
     else:
         try:
             doc = tomllib.loads(raw_text)
@@ -1380,22 +1382,12 @@ def _build_batch_summary(
     total = len(task_states)
     completed = sum(1 for t in task_states if t["status"] == "COMPLETED")
     stopped = sum(1 for t in task_states if t["status"] == "STOPPED")
-    newly_completed = sum(
-        1
-        for t in task_states
-        if t["status"] == "COMPLETED"
-        and not t.get("skipped_completed", False)
-        and (executed_task_ids is None or str(t.get("task_id")) in executed_task_ids)
-    )
-    skipped_completed = sum(
-        1 for t in task_states if t["status"] == "COMPLETED" and t.get("skipped_completed", False)
-    )
-    resumed = sum(1 for t in task_states if t.get("resumed_from_snapshot_id") is not None)
     failed = sum(1 for t in task_states if t["status"] == "FAILED")
     interrupted_cnt = sum(1 for t in task_states if t["status"] == "INTERRUPTED")
     pending = sum(1 for t in task_states if t["status"] == "PENDING")
 
-    if interrupted or interrupted_cnt > 0:
+    # An unvisited task can still carry an interruption from a previous call.
+    if interrupted or (interrupted_cnt > 0 and not aborted_early):
         batch_status = "INTERRUPTED"
     elif aborted_early:
         batch_status = "FAILED"
@@ -1408,24 +1400,33 @@ def _build_batch_summary(
     else:
         batch_status = "INCOMPLETE"
 
-    def _ran_this_call(t: Mapping[str, Any]) -> bool:
-        if executed_task_ids is not None:
-            return str(t.get("task_id")) in executed_task_ids
-        return not t.get("skipped_completed", False)
+    newly_completed = skipped_completed = resumed = 0
+    exec_walls: list[float] = []
+    all_executed_walls: list[float] = []
+    for task in task_states:
+        if task.get("skipped_completed"):
+            if task["status"] == "COMPLETED":
+                skipped_completed += 1
+            continue
+        if executed_task_ids is not None and str(task.get("task_id")) not in executed_task_ids:
+            continue
 
-    exec_walls = [
-        float(t["wall_seconds"])
-        for t in task_states
-        if _ran_this_call(t) and t.get("wall_seconds") is not None and t["status"] == "COMPLETED"
-    ]
-    all_executed_walls = [
-        float(t["wall_seconds"])
-        for t in task_states
-        if _ran_this_call(t) and t.get("wall_seconds") is not None
-    ]
-    gpu_active_s = float(sum(all_executed_walls))
+        # The attempt records the mode even on failure. Task-level snapshot
+        # fields can still describe a previous invocation.
+        attempts = task.get("attempts")
+        if attempts and attempts[-1].get("mode") == "resume":
+            resumed += 1
+        if task["status"] == "COMPLETED":
+            newly_completed += 1
+        if task.get("wall_seconds") is not None:
+            wall = float(task["wall_seconds"])
+            all_executed_walls.append(wall)
+            if task["status"] == "COMPLETED":
+                exec_walls.append(wall)
+
+    gpu_active_s = sum(all_executed_walls, 0.0)
     cold_wall = exec_walls[0] if exec_walls else None
-    warm_walls = exec_walls[1:] if len(exec_walls) > 1 else []
+    warm_walls = exec_walls[1:]
     tph_new = (
         (newly_completed / (batch_wall_seconds / 3600.0))
         if batch_wall_seconds > 0 and newly_completed > 0
@@ -1545,6 +1546,8 @@ def _reconcile_resume_state(
         if st["status"] == "COMPLETED":
             # Reject corrupt completions before changing any batch files.
             _inspect_tracked_run(st)
+        # A skip belongs to one invocation, which may end before visiting this task.
+        st["skipped_completed"] = False
         ordered_tasks.append(st)
 
     reconciled = copy.deepcopy(dict(existing_state))
@@ -1650,6 +1653,11 @@ def check_batch_request(
         resolve_bindings(task)
 
     dest_exists = output_dir is not None and output_dir.exists()
+    if dest_exists and not output_dir.is_dir():
+        raise _conflict_err(
+            "inputs.output_dir",
+            f"Batch output_dir exists and is not a directory: {output_dir}",
+        )
     manifest_exists = output_dir is not None and (output_dir / "batch_manifest.json").is_file()
     if dest_exists and spec["batch_options"]["resume_mode"] == "fresh":
         if any(output_dir.iterdir()):
@@ -1718,6 +1726,11 @@ def _prepare_manifest(
     batch_opts = spec["batch_options"]
     resume_mode = batch_opts["resume_mode"]
 
+    if output_dir.exists() and not output_dir.is_dir():
+        raise _conflict_err(
+            "inputs.output_dir",
+            f"Batch output_dir exists and is not a directory: {output_dir}",
+        )
     if manifest_path.is_file():
         if resume_mode == "fresh":
             raise _conflict_err(
@@ -1831,8 +1844,20 @@ def execute_batch(
     prepared = None
     if not output_dir.exists():
         prepared = _prepare()
-        output_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(output_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise _conflict_err(
+                "inputs.output_dir",
+                f"Cannot create batch output directory {output_dir}: {type(exc).__name__}.",
+            ) from exc
+    try:
+        fd = os.open(output_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as exc:
+        raise _conflict_err(
+            "inputs.output_dir",
+            f"Cannot open batch output directory {output_dir}: {type(exc).__name__}.",
+        ) from exc
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1852,6 +1877,348 @@ def execute_batch(
         os.close(fd)
 
 
+@contextlib.contextmanager
+def _capture_batch_signals() -> Iterator[list[int]]:
+    """Record SIGINT/SIGTERM while a batch runs and restore prior handlers on exit."""
+    interrupted_sig: list[int] = []
+    prev_sigint: Any = None
+    prev_sigterm: Any = None
+
+    def _handler(signum: int, _frame: Any) -> None:
+        interrupted_sig.append(int(signum))
+
+    try:
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGINT, _handler)
+        signal.signal(signal.SIGTERM, _handler)
+    except ValueError:
+        prev_sigint = prev_sigterm = None
+    try:
+        yield interrupted_sig
+    finally:
+        if prev_sigint is not None:
+            try:
+                signal.signal(signal.SIGINT, prev_sigint)
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except ValueError:
+                pass
+
+
+def _start_batch_session(
+    adapter: Any | None,
+    backend_plan: Mapping[str, Any],
+    batch_opts: Mapping[str, Any],
+) -> tuple[ResidentRuntime | None, dict[str, Any]]:
+    """Initialize JAX allocator settings and the resident session when no adapter is injected."""
+    if adapter is not None:
+        jax_allocator_state = inspect_jax_client_allocator_state(
+            mixed_jax_and_cuda=backend_plan["mixed_jax_and_cuda"],
+            reason=backend_plan["allocator_reason"],
+        )
+        jax_allocator_state["injected_adapter"] = True
+        return None, jax_allocator_state
+
+    if backend_plan["resolved_task_count"] > 0:
+        jax_allocator_state = configure_jax_client_allocator(
+            mixed_jax_and_cuda=backend_plan["mixed_jax_and_cuda"],
+            reason=backend_plan["allocator_reason"],
+        )
+        configure_deterministic_xla_flags()
+        session = ResidentRuntime(
+            adapter_cache_maxsize=int(batch_opts["adapter_cache_maxsize"]),
+            compiled_cache_maxsize=int(batch_opts["compiled_cache_maxsize"]),
+            pack_cache_maxsize=int(batch_opts["pack_cache_maxsize"]),
+            large_token_threshold=int(batch_opts["large_token_threshold"]),
+            trim_cuda_mempool=bool(batch_opts["trim_cuda_mempool"]),
+            release_fwd_on_r0_large=bool(batch_opts["release_fwd_on_r0_large"]),
+        )
+        return session, jax_allocator_state
+
+    return None, inspect_jax_client_allocator_state(mixed_jax_and_cuda=False, reason="no_resolvable_tasks")
+
+
+def _plan_task_action(
+    t_state: dict[str, Any],
+    *,
+    resume_mode: str,
+    retry_failed: bool,
+    max_retries: int,
+) -> tuple[str, Path | None, str | None]:
+    """Decide whether to preserve a failure, skip a verified completion, resume, or run fresh."""
+    if resume_mode in ("auto", "skip_completed"):
+        # Check FAILED preservation & bounded retry first (even when no attempt_dir was created).
+        if t_state["status"] == "FAILED":
+            failed_attempts = sum(1 for a in t_state["attempts"] if a.get("status") == "FAILED")
+            if (not retry_failed) or failed_attempts >= (1 + max_retries):
+                return "preserve_failed", None, None
+
+        insp = _inspect_tracked_run(t_state)
+        if insp.get("run_id"):
+            candidate_dir = Path(t_state["active_run_dir"])
+            if insp["verified_completed"]:
+                t_state["status"] = "COMPLETED"
+                t_state["skipped_completed"] = True
+                t_state["run_id"] = insp.get("run_id")
+                t_state["active_run_dir"] = str(candidate_dir)
+                t_state["wall_seconds"] = 0.0
+                t_state["best"] = insp.get("best")
+                t_state["final"] = insp.get("final")
+                t_state["execution"] = insp.get("execution")
+                t_state["error"] = None
+                return "skip_completed", None, None
+
+            if (
+                resume_mode == "auto"
+                and insp.get("run_status") in ("INTERRUPTED", "STOPPED")
+                and insp.get("latest_snapshot_id") is not None
+            ):
+                return "resume", candidate_dir, str(insp["latest_snapshot_id"])
+    elif t_state["status"] == "COMPLETED":
+        t_state["skipped_completed"] = True
+        t_state["wall_seconds"] = 0.0
+        return "skip_completed_silent", None, None
+
+    return "run", None, None
+
+
+def _dispatch_task_attempt(
+    *,
+    t_spec: Mapping[str, Any],
+    attempt: dict[str, Any],
+    session: ResidentRuntime | None,
+    interrupted_sig: Sequence[int],
+    resolve_bindings: Callable[[Mapping[str, Any]], tuple[dict[str, str], ExtensionBindings | None]],
+    run_task_fn: Callable[..., Any],
+    resume_task_fn: Callable[..., Any],
+    reconstruct_resolved_config_fn: Callable[[Mapping[str, Any]], ResolvedConfig],
+) -> Any:
+    """Resolve config, acquire/prepare the adapter, and invoke the single-task run or resume callback."""
+    resume_parent_dir: Path | None = attempt["resume_parent_dir"]
+    resume_snapshot_id: str | None = attempt["resume_snapshot_id"]
+    attempt_dir: Path = attempt["dir"]
+    attempt_is_resume = resume_parent_dir is not None and resume_snapshot_id is not None
+    inputs_ext, py_bindings = resolve_bindings(t_spec)
+
+    def _on_prepared_shape(actual_max_tok: int, actual_max_rec: int) -> None:
+        attempt["observed_shape"] = (int(actual_max_tok), int(actual_max_rec))
+        if interrupted_sig:
+            raise _BatchInitInterrupted(f"Signal {interrupted_sig[-1]} received before GPU execution.")
+        active = attempt["adapter"]
+        if session is not None and active is not None:
+            session.prepare_for_task(
+                adapter=active,
+                max_token_bucket=int(actual_max_tok),
+                max_recycles=int(actual_max_rec),
+            )
+
+    if attempt_is_resume:
+        assert resume_parent_dir is not None and resume_snapshot_id is not None
+        parent_cfg_path = resume_parent_dir / "config" / "resolved_config.json"
+        if not parent_cfg_path.is_file():
+            parent_cfg_path = resume_parent_dir / "resolved_config.json"
+        parent_cfg_doc, _ = read_json_strict(parent_cfg_path, field="resolved_config.json")
+        resolved_for_pool = reconstruct_resolved_config_fn(parent_cfg_doc)
+    else:
+        resolved_for_pool = resolve_config(
+            config_path=t_spec["config_path"],
+            config=t_spec["config"] if t_spec["config_path"] is None else None,
+            overrides=t_spec["overrides"] or None,
+            base_dir=t_spec["base_dir"],
+            operation="run",
+            request_version=SCHEMA_VERSION,
+        )
+
+    # Both paths select the adapter from the effective config. Resume
+    # also has to honor the precision defaults of older snapshots.
+    attempt["resolved_cfg_digest"] = resolved_for_pool.config_digest
+    attempt["observed_shape"] = estimate_workload_shape(resolved_for_pool)
+    if session is not None:
+        active_adapter = session.acquire_adapter(resolved_for_pool, from_saved_snapshot=attempt_is_resume)
+        attempt["adapter"] = active_adapter
+        session.clear_pre_task_caches(active_adapter)
+    else:
+        active_adapter = attempt["adapter"]
+        if active_adapter is not None and callable(getattr(active_adapter, "clear_detached_prefix_cache", None)):
+            active_adapter.clear_detached_prefix_cache()
+
+    if interrupted_sig:
+        phase = "resume" if attempt_is_resume else "task"
+        raise _BatchInitInterrupted(f"Signal {interrupted_sig[-1]} received during {phase} initialization.")
+
+    if attempt_is_resume:
+        req_inputs: dict[str, Any] = {
+            "run_dir": str(resume_parent_dir),
+            "snapshot_id": resume_snapshot_id,
+            "output_dir": str(attempt_dir),
+            **inputs_ext,
+        }
+        return resume_task_fn(
+            Request(operation="resume", version=SCHEMA_VERSION, inputs=req_inputs),
+            extensions=py_bindings,
+            adapter=active_adapter,
+            _on_prepared_shape=_on_prepared_shape,
+        )
+
+    req_inputs = {"output_dir": str(attempt_dir), "base_dir": t_spec["base_dir"], **inputs_ext}
+    if t_spec["config_path"] is not None:
+        req_inputs["config_path"] = t_spec["config_path"]
+    return run_task_fn(
+        Request(
+            operation="run",
+            version=SCHEMA_VERSION,
+            inputs=req_inputs,
+            config=t_spec["config"] if t_spec["config_path"] is None else {},
+            overrides=t_spec["overrides"],
+        ),
+        extensions=py_bindings,
+        adapter=active_adapter,
+        _on_prepared_shape=_on_prepared_shape,
+    )
+
+
+def _record_attempt_outcome(
+    t_state: dict[str, Any],
+    attempt: Mapping[str, Any],
+    *,
+    dir_recorded: bool,
+    wall_seconds: float,
+    status: str,
+    run_id: str | None,
+    insp: Mapping[str, Any],
+    execution: Any,
+    error: dict[str, Any] | None,
+    update_resume_origin: bool = False,
+) -> None:
+    """Append one attempt record and update task state for either completion or failure."""
+    resume_parent_dir: Path | None = attempt["resume_parent_dir"]
+    resume_snapshot_id: str | None = attempt["resume_snapshot_id"]
+    attempt_dir: Path | None = attempt["dir"]
+    attempt_is_resume = resume_parent_dir is not None and resume_snapshot_id is not None
+    effective_cfg_digest = insp.get("config_digest") or attempt["resolved_cfg_digest"]
+    wall_rounded = round(wall_seconds, 6)
+    output_dir_str = str(attempt_dir) if (dir_recorded and attempt_dir is not None) else None
+
+    t_state["attempts"].append({
+        "attempt_index": attempt["index"],
+        "mode": "resume" if attempt_is_resume else "run",
+        "output_dir": output_dir_str,
+        "run_id": run_id,
+        "resolved_config_digest": effective_cfg_digest,
+        "status": status,
+        "resumed_from_run_dir": str(resume_parent_dir) if attempt_is_resume else None,
+        "resumed_from_snapshot_id": resume_snapshot_id if attempt_is_resume else None,
+        "latest_snapshot_id": insp.get("latest_snapshot_id"),
+        "started_utc": attempt["started_utc"],
+        "ended_utc": utc_now_iso(),
+        "wall_seconds": wall_rounded,
+        "error": error,
+        "execution": execution,
+    })
+    t_state["status"] = status
+    if dir_recorded:
+        t_state["run_id"] = run_id
+        t_state["resolved_config_digest"] = effective_cfg_digest
+        t_state["active_run_dir"] = output_dir_str
+        t_state["best"] = insp.get("best")
+        t_state["final"] = insp.get("final")
+    else:
+        prev_active_run_dir, prev_run_id, prev_cfg_digest = attempt["prior_run_refs"]
+        t_state["run_id"] = prev_run_id
+        t_state["resolved_config_digest"] = prev_cfg_digest
+        t_state["active_run_dir"] = prev_active_run_dir
+        t_state["best"] = t_state.get("best")
+        t_state["final"] = t_state.get("final")
+    if update_resume_origin and attempt_is_resume:
+        t_state["resumed_from_run_dir"] = str(resume_parent_dir)
+        t_state["resumed_from_snapshot_id"] = resume_snapshot_id
+    t_state["wall_seconds"] = wall_rounded
+    t_state["execution"] = execution
+    t_state["error"] = error
+
+
+def _record_task_completion(
+    rec: Any,
+    *,
+    t_state: dict[str, Any],
+    attempt: Mapping[str, Any],
+    wall_seconds: float,
+) -> str:
+    """Inspect a finished attempt directory, update task state, and return its terminal status."""
+    insp_done = _inspect_existing_run_dir(attempt["dir"])
+    payload_dict = thaw_json_value(rec.payload) if rec.payload is not None else {}
+    exec_s = (
+        copy.deepcopy(payload_dict["execution"])
+        if isinstance(payload_dict, Mapping) and isinstance(payload_dict.get("execution"), Mapping)
+        else insp_done.get("execution")
+    )
+    status_final = rec.run_status.value if rec.run_status is not None else "COMPLETED"
+    _record_attempt_outcome(
+        t_state,
+        attempt,
+        dir_recorded=True,
+        wall_seconds=wall_seconds,
+        status=status_final,
+        run_id=rec.run_id,
+        insp=insp_done,
+        execution=exec_s,
+        error=None,
+        update_resume_origin=True,
+    )
+    return status_final
+
+
+def _handle_task_error(
+    exc: BaseException,
+    *,
+    t_state: dict[str, Any],
+    attempt: Mapping[str, Any],
+    wall_seconds: float,
+    interrupted_sig: Sequence[int],
+) -> bool:
+    """Classify a task exception, safely inspect any created run dir, and record the attempt.
+
+    Returns True when the exception represents an interruption so the batch loop stops immediately.
+    """
+    is_interrupted = False
+    run_id_err: str | None = None
+    if isinstance(exc, KeyboardInterrupt) or interrupted_sig:
+        is_interrupted = True
+    elif isinstance(exc, HallucinationLabError):
+        if exc.receipt is not None and exc.receipt.run_status == RunStatus.INTERRUPTED:
+            is_interrupted = True
+        if exc.receipt is not None and exc.receipt.run_id:
+            run_id_err = exc.receipt.run_id
+        elif exc.diagnostic.related_ids.get("run_id"):
+            run_id_err = str(exc.diagnostic.related_ids["run_id"])
+
+    attempt_dir: Path | None = attempt["dir"]
+    dir_created = attempt_dir is not None and attempt_dir.exists()
+    try:
+        insp_err = _inspect_existing_run_dir(attempt_dir) if attempt_dir is not None and dir_created else {}
+    except HallucinationLabError:
+        # A broken partial write must not mask the original failure.
+        insp_err = {}
+    if insp_err.get("run_status") == "INTERRUPTED":
+        is_interrupted = True
+    if run_id_err is None and insp_err.get("run_id"):
+        run_id_err = str(insp_err["run_id"])
+
+    _record_attempt_outcome(
+        t_state,
+        attempt,
+        dir_recorded=dir_created,
+        wall_seconds=wall_seconds,
+        status="INTERRUPTED" if is_interrupted else "FAILED",
+        run_id=run_id_err,
+        insp=insp_err,
+        execution=insp_err.get("execution"),
+        error=_diag_summary_dict(exc),
+        update_resume_origin=False,
+    )
+    return is_interrupted
+
+
 def _execute_batch_locked(
     output_dir: Path,
     manifest: Mapping[str, Any],
@@ -1865,6 +2232,7 @@ def _execute_batch_locked(
     adapter: Any | None,
     on_task_event: Callable[[str, Mapping[str, Any]], None] | None,
 ) -> tuple[RunStatus, dict[str, Any]]:
+    """Run queued tasks under the directory lock, persisting state and summary across outcomes."""
     batch_id = str(manifest["batch_id"])
     state_path = output_dir / "batch_state.json"
     summary_path = output_dir / "batch_summary.json"
@@ -1874,51 +2242,11 @@ def _execute_batch_locked(
         state["updated_utc"] = utc_now_iso()
         atomic_write_json(state_path, state)
 
+    def _emit(event: str, t_state: Mapping[str, Any]) -> None:
+        if on_task_event is not None:
+            on_task_event(event, t_state)
+
     _persist_state()
-
-    interrupted_sig: list[int] = []
-    prev_sigint: Any = None
-    prev_sigterm: Any = None
-
-    def _batch_sig_handler(signum: int, _frame: Any) -> None:
-        interrupted_sig.append(int(signum))
-
-    try:
-        prev_sigint = signal.getsignal(signal.SIGINT)
-        prev_sigterm = signal.getsignal(signal.SIGTERM)
-        signal.signal(signal.SIGINT, _batch_sig_handler)
-        signal.signal(signal.SIGTERM, _batch_sig_handler)
-    except ValueError:
-        prev_sigint = None
-        prev_sigterm = None
-
-    session: ResidentRuntime | None = None
-    if adapter is None:
-        if backend_plan["resolved_task_count"] > 0:
-            jax_allocator_state = configure_jax_client_allocator(
-                mixed_jax_and_cuda=backend_plan["mixed_jax_and_cuda"],
-                reason=backend_plan["allocator_reason"],
-            )
-            configure_deterministic_xla_flags()
-            session = ResidentRuntime(
-                adapter_cache_maxsize=int(batch_opts["adapter_cache_maxsize"]),
-                compiled_cache_maxsize=int(batch_opts["compiled_cache_maxsize"]),
-                pack_cache_maxsize=int(batch_opts["pack_cache_maxsize"]),
-                large_token_threshold=int(batch_opts["large_token_threshold"]),
-                trim_cuda_mempool=bool(batch_opts["trim_cuda_mempool"]),
-                release_fwd_on_r0_large=bool(batch_opts["release_fwd_on_r0_large"]),
-            )
-        else:
-            jax_allocator_state = inspect_jax_client_allocator_state(
-                mixed_jax_and_cuda=False,
-                reason="no_resolvable_tasks",
-            )
-    else:
-        jax_allocator_state = inspect_jax_client_allocator_state(
-            mixed_jax_and_cuda=backend_plan["mixed_jax_and_cuda"],
-            reason=backend_plan["allocator_reason"],
-        )
-        jax_allocator_state["injected_adapter"] = True
 
     resume_mode = str(batch_opts["resume_mode"])
     continue_on_error = bool(batch_opts["continue_on_error"])
@@ -1929,319 +2257,134 @@ def _execute_batch_locked(
     interrupt_exc: BaseException | None = None
     executed_task_ids: set[str] = set()
 
-    try:
-        for t_spec, t_state in zip(manifest["tasks"], state["tasks"]):
-            if interrupted_sig:
-                break
+    # Phase 1: Capture SIGINT/SIGTERM and start the resident session (if no adapter was injected).
+    with contextlib.ExitStack() as signals:
+        interrupted_sig = signals.enter_context(_capture_batch_signals())
+        session, jax_allocator_state = _start_batch_session(adapter, backend_plan, batch_opts)
 
-            tid = t_spec["task_id"]
-            assert t_state["task_id"] == tid and t_state["task_identity_digest"] == t_spec["task_identity_digest"]
-            _verify_task_config_file_unchanged(t_spec)
-            task_dir = Path(t_spec["task_dir"])
-            t_state["skipped_completed"] = False
-
-            resume_parent_dir: Path | None = None
-            resume_snapshot_id: str | None = None
-
-            if resume_mode in ("auto", "skip_completed"):
-                # 1. Check FAILED preservation & bounded retry FIRST (even when no attempt_dir was created!).
-                if t_state["status"] == "FAILED":
-                    failed_attempts = sum(1 for a in t_state["attempts"] if a.get("status") == "FAILED")
-                    if (not retry_failed) or failed_attempts >= (1 + max_retries):
-                        _persist_state()
-                        if on_task_event is not None:
-                            on_task_event("task_preserved_failed", t_state)
-                        continue
-
-                insp = _inspect_tracked_run(t_state)
-                if insp.get("run_id"):
-                    candidate_dir = Path(t_state["active_run_dir"])
-                    if insp["verified_completed"]:
-                        t_state["status"] = "COMPLETED"
-                        t_state["skipped_completed"] = True
-                        t_state["run_id"] = insp.get("run_id")
-                        t_state["active_run_dir"] = str(candidate_dir)
-                        t_state["wall_seconds"] = 0.0
-                        t_state["best"] = insp.get("best")
-                        t_state["final"] = insp.get("final")
-                        t_state["execution"] = insp.get("execution")
-                        t_state["error"] = None
-                        _persist_state()
-                        if on_task_event is not None:
-                            on_task_event("task_skipped_completed", t_state)
-                        continue
-
-                    if (
-                        resume_mode == "auto"
-                        and insp.get("run_status") in ("INTERRUPTED", "STOPPED")
-                        and insp.get("latest_snapshot_id") is not None
-                    ):
-                        resume_parent_dir = candidate_dir
-                        resume_snapshot_id = str(insp["latest_snapshot_id"])
-            elif t_state["status"] == "COMPLETED":
-                t_state["skipped_completed"] = True
-                t_state["wall_seconds"] = 0.0
-                _persist_state()
-                continue
-
-            attempt_is_resume = resume_parent_dir is not None and resume_snapshot_id is not None
-            attempt_index = len(t_state["attempts"]) + 1
-            started_utc = utc_now_iso()
-            t_task_start = time.perf_counter()
-
-            prev_active_run_dir = t_state.get("active_run_dir")
-            prev_run_id = t_state.get("run_id")
-            prev_cfg_digest = t_state.get("resolved_config_digest")
-            attempt_dir: Path | None = None
-
-            executed_task_ids.add(tid)
-            t_state["status"] = "RUNNING"
-            t_state["error"] = None
-            _persist_state()
-            if on_task_event is not None:
-                on_task_event("task_started", t_state)
-
-            active_adapter: Any = adapter
-            observed_shape = (0, 0)
-            resolved_cfg_digest: str | None = None
-
-            try:
-                task_dir.mkdir(parents=True, exist_ok=True)
-                attempt_dir = _next_attempt_dir(task_dir, t_state["attempts"], is_resume=attempt_is_resume)
-                t_state["active_run_dir"] = str(attempt_dir)
-                t_state["run_id"] = None
-                t_state["resolved_config_digest"] = None
-                _persist_state()
-
-                inputs_ext, py_bindings = resolve_bindings(t_spec)
-
-                def _on_prepared_shape(actual_max_tok: int, actual_max_rec: int) -> None:
-                    nonlocal observed_shape
-                    observed_shape = (int(actual_max_tok), int(actual_max_rec))
-                    if interrupted_sig:
-                        raise _BatchInitInterrupted(f"Signal {interrupted_sig[-1]} received before GPU execution.")
-                    if session is not None and active_adapter is not None:
-                        session.prepare_for_task(
-                            adapter=active_adapter,
-                            max_token_bucket=int(actual_max_tok),
-                            max_recycles=int(actual_max_rec),
-                        )
-
-                if attempt_is_resume:
-                    assert resume_parent_dir is not None and resume_snapshot_id is not None
-                    parent_cfg_path = resume_parent_dir / "config" / "resolved_config.json"
-                    if not parent_cfg_path.is_file():
-                        parent_cfg_path = resume_parent_dir / "resolved_config.json"
-                    parent_cfg_doc, _ = read_json_strict(parent_cfg_path, field="resolved_config.json")
-                    resolved_for_pool = reconstruct_resolved_config_fn(parent_cfg_doc)
-                else:
-                    resolved_for_pool = resolve_config(
-                        config_path=t_spec["config_path"],
-                        config=t_spec["config"] if t_spec["config_path"] is None else None,
-                        overrides=t_spec["overrides"] or None,
-                        base_dir=t_spec["base_dir"],
-                        operation="run",
-                        request_version=SCHEMA_VERSION,
-                    )
-
-                # Both paths select the adapter from the effective config. Resume
-                # also has to honor the precision defaults of older snapshots.
-                resolved_cfg_digest = resolved_for_pool.config_digest
-                observed_shape = estimate_workload_shape(resolved_for_pool)
-                if session is not None:
-                    active_adapter = session.acquire_adapter(resolved_for_pool, from_saved_snapshot=attempt_is_resume)
-                    session.clear_pre_task_caches(active_adapter)
-                elif active_adapter is not None and callable(
-                    getattr(active_adapter, "clear_detached_prefix_cache", None)
-                ):
-                    active_adapter.clear_detached_prefix_cache()
-
+        # Phase 2: Execute tasks sequentially; skipped or preserved tasks stay outside executed_task_ids.
+        try:
+            for t_spec, t_state in zip(manifest["tasks"], state["tasks"]):
                 if interrupted_sig:
-                    phase = "resume" if attempt_is_resume else "task"
-                    raise _BatchInitInterrupted(f"Signal {interrupted_sig[-1]} received during {phase} initialization.")
+                    break
 
-                if attempt_is_resume:
-                    req_inputs: dict[str, Any] = {
-                        "run_dir": str(resume_parent_dir),
-                        "snapshot_id": resume_snapshot_id,
-                        "output_dir": str(attempt_dir),
-                        **inputs_ext,
-                    }
-                    rec = resume_task_fn(
-                        Request(operation="resume", version=SCHEMA_VERSION, inputs=req_inputs),
-                        extensions=py_bindings,
-                        adapter=active_adapter,
-                        _on_prepared_shape=_on_prepared_shape,
-                    )
-                else:
-                    req_inputs = {
-                        "output_dir": str(attempt_dir),
-                        "base_dir": t_spec["base_dir"],
-                        **inputs_ext,
-                    }
-                    if t_spec["config_path"] is not None:
-                        req_inputs["config_path"] = t_spec["config_path"]
-                    rec = run_task_fn(
-                        Request(
-                            operation="run",
-                            version=SCHEMA_VERSION,
-                            inputs=req_inputs,
-                            config=t_spec["config"] if t_spec["config_path"] is None else {},
-                            overrides=t_spec["overrides"],
-                        ),
-                        extensions=py_bindings,
-                        adapter=active_adapter,
-                        _on_prepared_shape=_on_prepared_shape,
-                    )
+                tid = t_spec["task_id"]
+                assert t_state["task_id"] == tid and t_state["task_identity_digest"] == t_spec["task_identity_digest"]
+                _verify_task_config_file_unchanged(t_spec)
+                task_dir = Path(t_spec["task_dir"])
 
-                dt_task = time.perf_counter() - t_task_start
-                _finish_task(session, active_adapter, observed_shape)
-
-                insp_done = _inspect_existing_run_dir(attempt_dir)
-                payload_dict = thaw_json_value(rec.payload) if rec.payload is not None else {}
-                exec_s = (
-                    copy.deepcopy(payload_dict["execution"])
-                    if isinstance(payload_dict, Mapping) and isinstance(payload_dict.get("execution"), Mapping)
-                    else insp_done.get("execution")
+                action, resume_parent_dir, resume_snapshot_id = _plan_task_action(
+                    t_state, resume_mode=resume_mode, retry_failed=retry_failed, max_retries=max_retries,
                 )
-                status_final = rec.run_status.value if rec.run_status is not None else "COMPLETED"
-                attempt_rec = {
-                    "attempt_index": attempt_index,
-                    "mode": "resume" if attempt_is_resume else "run",
-                    "output_dir": str(attempt_dir),
-                    "run_id": rec.run_id,
-                    "resolved_config_digest": insp_done.get("config_digest") or resolved_cfg_digest,
-                    "status": status_final,
-                    "resumed_from_run_dir": str(resume_parent_dir) if attempt_is_resume else None,
-                    "resumed_from_snapshot_id": resume_snapshot_id if attempt_is_resume else None,
-                    "latest_snapshot_id": insp_done.get("latest_snapshot_id"),
+                if action == "preserve_failed":
+                    _persist_state()
+                    _emit("task_preserved_failed", t_state)
+                    continue
+                if action in ("skip_completed", "skip_completed_silent"):
+                    _persist_state()
+                    if action == "skip_completed":
+                        _emit("task_skipped_completed", t_state)
+                    continue
+
+                attempt_index = len(t_state["attempts"]) + 1
+                started_utc = utc_now_iso()
+                t_task_start = time.perf_counter()
+                attempt: dict[str, Any] = {
+                    "index": attempt_index,
                     "started_utc": started_utc,
-                    "ended_utc": utc_now_iso(),
-                    "wall_seconds": round(dt_task, 6),
-                    "error": None,
-                    "execution": exec_s,
+                    "dir": None,
+                    "resume_parent_dir": resume_parent_dir,
+                    "resume_snapshot_id": resume_snapshot_id,
+                    "adapter": adapter,
+                    "observed_shape": (0, 0),
+                    "resolved_cfg_digest": None,
+                    "prior_run_refs": (
+                        t_state.get("active_run_dir"),
+                        t_state.get("run_id"),
+                        t_state.get("resolved_config_digest"),
+                    ),
                 }
-                t_state["attempts"].append(attempt_rec)
-                t_state["status"] = status_final
-                t_state["run_id"] = rec.run_id
-                t_state["resolved_config_digest"] = insp_done.get("config_digest") or resolved_cfg_digest
-                t_state["active_run_dir"] = str(attempt_dir)
-                if attempt_is_resume:
-                    t_state["resumed_from_run_dir"] = str(resume_parent_dir)
-                    t_state["resumed_from_snapshot_id"] = resume_snapshot_id
-                t_state["wall_seconds"] = round(dt_task, 6)
-                t_state["best"] = insp_done.get("best")
-                t_state["final"] = insp_done.get("final")
-                t_state["execution"] = exec_s
+
+                executed_task_ids.add(tid)
+                t_state["status"] = "RUNNING"
                 t_state["error"] = None
                 _persist_state()
-                if on_task_event is not None:
-                    ev_name = "task_stopped" if status_final == "STOPPED" else "task_completed"
-                    on_task_event(ev_name, t_state)
+                _emit("task_started", t_state)
 
-            except BaseException as exc:
-                dt_task = time.perf_counter() - t_task_start
-                _finish_task(session, active_adapter, observed_shape, exc)
-
-                is_interrupted = False
-                run_id_err: str | None = None
-                if isinstance(exc, KeyboardInterrupt) or interrupted_sig:
-                    is_interrupted = True
-                elif isinstance(exc, HallucinationLabError):
-                    if exc.receipt is not None and exc.receipt.run_status == RunStatus.INTERRUPTED:
-                        is_interrupted = True
-                    if exc.receipt is not None and exc.receipt.run_id:
-                        run_id_err = exc.receipt.run_id
-                    elif exc.diagnostic.related_ids.get("run_id"):
-                        run_id_err = str(exc.diagnostic.related_ids["run_id"])
-
-                dir_created = attempt_dir is not None and attempt_dir.exists()
                 try:
-                    insp_err = _inspect_existing_run_dir(attempt_dir) if attempt_dir is not None and dir_created else {}
-                except HallucinationLabError:
-                    # A broken partial write must not mask the original failure.
-                    insp_err = {}
-                if insp_err.get("run_status") == "INTERRUPTED":
-                    is_interrupted = True
-                if run_id_err is None and insp_err.get("run_id"):
-                    run_id_err = str(insp_err["run_id"])
+                    task_dir.mkdir(parents=True, exist_ok=True)
+                    attempt_dir = _next_attempt_dir(task_dir, t_state["attempts"], is_resume=(action == "resume"))
+                    attempt["dir"] = attempt_dir
+                    t_state["active_run_dir"] = str(attempt_dir)
+                    t_state["run_id"] = None
+                    t_state["resolved_config_digest"] = None
+                    _persist_state()
 
-                task_term_status = "INTERRUPTED" if is_interrupted else "FAILED"
-                err_dict = _diag_summary_dict(exc)
-                attempt_rec = {
-                    "attempt_index": attempt_index,
-                    "mode": "resume" if attempt_is_resume else "run",
-                    "output_dir": str(attempt_dir) if dir_created else None,
-                    "run_id": run_id_err,
-                    "resolved_config_digest": insp_err.get("config_digest") or resolved_cfg_digest,
-                    "status": task_term_status,
-                    "resumed_from_run_dir": str(resume_parent_dir) if attempt_is_resume else None,
-                    "resumed_from_snapshot_id": resume_snapshot_id if attempt_is_resume else None,
-                    "latest_snapshot_id": insp_err.get("latest_snapshot_id"),
-                    "started_utc": started_utc,
-                    "ended_utc": utc_now_iso(),
-                    "wall_seconds": round(dt_task, 6),
-                    "error": err_dict,
-                    "execution": insp_err.get("execution"),
-                }
-                t_state["attempts"].append(attempt_rec)
-                t_state["status"] = task_term_status
-                t_state["run_id"] = run_id_err if dir_created else prev_run_id
-                t_state["resolved_config_digest"] = (
-                    (insp_err.get("config_digest") or resolved_cfg_digest) if dir_created else prev_cfg_digest
-                )
-                t_state["active_run_dir"] = str(attempt_dir) if dir_created else prev_active_run_dir
-                t_state["wall_seconds"] = round(dt_task, 6)
-                t_state["best"] = insp_err.get("best") if dir_created else t_state.get("best")
-                t_state["final"] = insp_err.get("final") if dir_created else t_state.get("final")
-                t_state["execution"] = insp_err.get("execution")
-                t_state["error"] = err_dict
-                _persist_state()
+                    rec = _dispatch_task_attempt(
+                        t_spec=t_spec,
+                        attempt=attempt,
+                        session=session,
+                        interrupted_sig=interrupted_sig,
+                        resolve_bindings=resolve_bindings,
+                        run_task_fn=run_task_fn,
+                        resume_task_fn=resume_task_fn,
+                        reconstruct_resolved_config_fn=reconstruct_resolved_config_fn,
+                    )
+                    dt_task = time.perf_counter() - t_task_start
+                    _finish_task(session, attempt["adapter"], attempt["observed_shape"])
 
-                if is_interrupted:
-                    interrupt_exc = exc
-                    if on_task_event is not None:
-                        on_task_event("task_interrupted", t_state)
-                    break
+                    status_final = _record_task_completion(
+                        rec, t_state=t_state, attempt=attempt, wall_seconds=dt_task,
+                    )
+                    _persist_state()
+                    _emit("task_stopped" if status_final == "STOPPED" else "task_completed", t_state)
 
-                if on_task_event is not None:
-                    on_task_event("task_failed", t_state)
-                if not continue_on_error:
-                    aborted_early = True
-                    first_abort_exc = exc
-                    break
+                except BaseException as exc:
+                    dt_task = time.perf_counter() - t_task_start
+                    _finish_task(session, attempt["adapter"], attempt["observed_shape"], exc)
+                    is_interrupted = _handle_task_error(
+                        exc, t_state=t_state, attempt=attempt, wall_seconds=dt_task, interrupted_sig=interrupted_sig,
+                    )
+                    _persist_state()
 
-    finally:
-        runtime_stats = (
-            session.stats()
-            if session is not None
-            else ({"injected_adapter": True} if adapter is not None else {"resident_runtime_not_started": True})
-        )
-        if session is not None:
-            session.close()
-        if prev_sigint is not None:
-            try:
-                signal.signal(signal.SIGINT, prev_sigint)
-                signal.signal(signal.SIGTERM, prev_sigterm)
-            except ValueError:
-                pass
-        batch_wall = time.perf_counter() - t_batch_start
-        summary = _build_batch_summary(
-            batch_id=batch_id,
-            batch_dir=output_dir,
-            manifest=manifest,
-            state=state,
-            batch_wall_seconds=batch_wall,
-            runtime_stats=runtime_stats,
-            interrupted=bool(interrupted_sig or interrupt_exc is not None),
-            aborted_early=aborted_early,
-            executed_task_ids=executed_task_ids,
-            backend_plan=backend_plan,
-            jax_allocator=jax_allocator_state,
-        )
-        atomic_write_json(summary_path, summary)
-        _persist_state()
+                    if is_interrupted:
+                        interrupt_exc = exc
+                        _emit("task_interrupted", t_state)
+                        break
+                    _emit("task_failed", t_state)
+                    if not continue_on_error:
+                        aborted_early = True
+                        first_abort_exc = exc
+                        break
 
+        # Restore the original handlers before measuring batch time and publishing the result.
+        finally:
+            runtime_stats = (
+                session.stats()
+                if session is not None
+                else ({"injected_adapter": True} if adapter is not None else {"resident_runtime_not_started": True})
+            )
+            if session is not None:
+                session.close()
+            signals.close()
+            batch_wall = time.perf_counter() - t_batch_start
+            summary = _build_batch_summary(
+                batch_id=batch_id,
+                batch_dir=output_dir,
+                manifest=manifest,
+                state=state,
+                batch_wall_seconds=batch_wall,
+                runtime_stats=runtime_stats,
+                interrupted=bool(interrupted_sig or interrupt_exc is not None),
+                aborted_early=aborted_early,
+                executed_task_ids=executed_task_ids,
+                backend_plan=backend_plan,
+                jax_allocator=jax_allocator_state,
+            )
+            atomic_write_json(summary_path, summary)
+            _persist_state()
+
+    # Phase 4: Surface terminal interrupt/abort errors or map batch_status to RunStatus.
     if interrupted_sig or interrupt_exc is not None:
         raise HallucinationLabError(
             Diagnostic(
@@ -2268,13 +2411,9 @@ def _execute_batch_locked(
             )
         ) from first_abort_exc
 
-    b_status = summary["batch_status"]
-    if b_status == "COMPLETED":
-        final_run_status = RunStatus.COMPLETED
-    elif b_status == "STOPPED":
-        final_run_status = RunStatus.STOPPED
-    elif b_status == "INTERRUPTED":
-        final_run_status = RunStatus.INTERRUPTED
-    else:
-        final_run_status = RunStatus.FAILED
+    final_run_status = {
+        "COMPLETED": RunStatus.COMPLETED,
+        "STOPPED": RunStatus.STOPPED,
+        "INTERRUPTED": RunStatus.INTERRUPTED,
+    }.get(summary["batch_status"], RunStatus.FAILED)
     return final_run_status, summary

@@ -1,0 +1,3 @@
+task = "binder"
+name = "demo-binder"
+input = "example"

@@ -175,15 +175,6 @@ def validate_safe_relative_posix_path(
     return checked
 
 
-def _validate_safe_manifest_relpath(
-    relpath: Any,
-    *,
-    label: str,
-    phase: str,
-) -> str:
-    return validate_safe_relative_posix_path(relpath, field=label, phase=phase)
-
-
 # ---------------------------------------------------------------------------
 # Problem blob and distogram artifact paths and binding
 # ---------------------------------------------------------------------------
@@ -527,7 +518,7 @@ def _validate_manifest_relpath_and_sha(
     label: str,
     phase: str,
 ) -> tuple[str, str]:
-    relpath = _validate_safe_manifest_relpath(relpath, label=label, phase=phase)
+    relpath = validate_safe_relative_posix_path(relpath, field=label, phase=phase)
     if not _is_valid_sha256_hex_str(sha256_hex):
         raise HallucinationLabError(
             Diagnostic(
@@ -575,7 +566,7 @@ def compute_schedule_total_steps(
     field: str = "schedule",
     phase: str = "integrity",
 ) -> int:
-    """Single pure-host authoritative schedule planned-step budget matching ``core/schedule.py``.
+    """Single pure-host authoritative schedule planned-step budget matching ``engine/schedule.py``.
 
     Supports all 5 built-in schedule kinds (``constant``, ``phased`` incl. ``terminal_spec`` and
     empty ``phases``, ``colabdesign_3stage``, ``bindcraft2_3stage``, ``switchcraft_4stage``) plus
@@ -1282,9 +1273,9 @@ def iter_snapshot_indexed_artifacts(
             "Confirmed snapshot entry is missing required digest metadata.",
         )
 
-    expected_state_ref = _validate_safe_manifest_relpath(
+    expected_state_ref = validate_safe_relative_posix_path(
         snap_entry.get("state_ref"),
-        label="snapshot.state_ref",
+        field="snapshot.state_ref",
         phase=phase,
     )
     if expected_state_ref != f"snapshots/{snap_id}":
@@ -1381,9 +1372,9 @@ def iter_snapshot_indexed_artifacts(
     opt_arr_rel = snap_doc.get("optimizer_arrays_relpath")
     if opt_arr_rel is not None:
         required_rels.append(
-            _validate_safe_manifest_relpath(
+            validate_safe_relative_posix_path(
                 opt_arr_rel,
-                label="snapshot.optimizer_arrays_relpath",
+                field="snapshot.optimizer_arrays_relpath",
                 phase=phase,
             )
         )
@@ -1397,9 +1388,9 @@ def iter_snapshot_indexed_artifacts(
     sched_arr_rel = snap_doc.get("schedule_arrays_relpath")
     if sched_arr_rel is not None:
         required_rels.append(
-            _validate_safe_manifest_relpath(
+            validate_safe_relative_posix_path(
                 sched_arr_rel,
-                label="snapshot.schedule_arrays_relpath",
+                field="snapshot.schedule_arrays_relpath",
                 phase=phase,
             )
         )

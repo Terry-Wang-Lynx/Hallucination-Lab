@@ -1,78 +1,32 @@
-# Hallucination Lab
+# Agent guide
 
-Start with the guide for your task. Consult the parameter reference and source files as needed.
+Read only the guide needed for the current request. Use commands and field names from the installed version.
 
-## Navigation
+| Request | Start here | Report |
+| --- | --- | --- |
+| Install or check setup | [Installation](docs/getting-started/install.md) | Active environment, `hl doctor` status (`Ready`, `Check only`, or `Missing`), available backends, and any gaps |
+| Choose a task | [Task index](examples/README.md) | One recommended task and the inputs still needed |
+| Prepare inputs | Task README and [Inputs](docs/user-guide/inputs.md) | Saved config path, resolved input files, missing fields, and planned output directory |
+| Run or resume a task | [Running tasks](docs/user-guide/running.md) | `hl check` readiness, printed output directory, final status, and `report.md` / `sequences.fasta` paths |
+| Check status or results | [Read results](docs/user-guide/results.md) | Read-only status, actual backend, files present, Final and Best steps, and unfinished items |
+| Develop or test code | [Developer guide](docs/developer-guide/README.md) and [Python API](docs/reference/api.md) | Public interfaces, module boundaries, and test results |
 
-| Topic | Guide |
-| --- | --- |
-| Installation | [docs/getting-started.md](docs/getting-started.md) |
-| CUDA setup | [cuda/README.md](cuda/README.md) |
-| Examples and design tasks | [examples/README.md](examples/README.md) |
-| Built-in task apps (`hallucination-lab-{sbp,vhh,binder,pocket,multichain,denovo,ligand-binder}`) | [SBP](examples/sbp/README.md) · [VHH](examples/vhh/README.md) · [Binder](examples/binder/README.md) · [Pocket](examples/pocket/README.md) · [Multi-chain](examples/multichain/README.md) · [De novo](examples/denovo/README.md) · [Ligand Binder](examples/ligand_binder/README.md) |
-| Engine examples | [examples/engine/README.md](examples/engine/README.md) |
-| CLI and API | [docs/api-and-cli.md](docs/api-and-cli.md) |
-| Batch runtime | [docs/batch-runtime.md](docs/batch-runtime.md) |
-| Parameters | [docs/parameter-reference.md](docs/parameter-reference.md) |
-| Core math | [docs/core-math.md](docs/core-math.md) |
-| Contributing and tests | [docs/contributing.md](docs/contributing.md) |
-| Troubleshooting | [docs/known-limitations.md](docs/known-limitations.md) |
+## Working with the user
 
-## CLI requests vs. task status
+Start from the user's goal and existing files, and ask only for missing details. Check an existing `.venv` with `hl doctor` before reinstalling. When asked to run a task, create a new config without overwriting existing files (`hl init` writes `<name>.toml` unless `-o` is passed), run `hl check` to confirm readiness, run `hl run`, and verify outputs in the printed output directory (reruns with the same name number as `runs/<name>-1/`, etc.).
 
-- For normal CLI operations, exit `0` means the CLI returned one JSON `Receipt` on `stdout`, not that every request or task succeeded. Exits `1`–`5` write one JSON error `Receipt` to `stderr` with empty `stdout`. As an exception, `--help` and `--version` exit `0` and write plain text to `stderr`.
-- Check `request_status` (`DONE` or `ACCEPTED`), and also `run_status` and `payload.batch_status` when applicable.
-- In `batch` mode, `continue_on_error` defaults to `true`. A partial failure can return exit `0` with `run_status="FAILED"` and `payload.batch_status="COMPLETED_WITH_FAILURES"`.
-- An `ACCEPTED` receipt means only that the request is queued. After an accepted `checkpoint` or `stop` request, use `status` to confirm `payload.snapshots` and `payload.control_requests`. If the run finishes after the request is queued, its entry in `payload.control_requests` can be recorded as `REJECTED`.
+Keep original inputs and prior results intact. Keep temporary caches and test outputs in `.tmp/` when developing; see [Architecture](docs/developer-guide/architecture.md) and [Contributing](docs/developer-guide/contributing.md) for code boundaries and test commands.
 
-## Repository rules
+## Check a run
 
-### Model and input scope
+Never report `hl doctor` or `hl check` as a completed run. Both are read-only checks; `hl check` exits `0` even when `ready` is false, so read its message before running.
 
-- Use only the AlphaFold 3 Trunk and Distogram head. Do not use `DiffusionHead` or `ConfidenceHead`.
-- Support only the 20 standard unmodified amino acids and given AF3-supported ligands (CCD, SMILES, and `user_ccd`).
-- Explicitly reject nucleic acids, non-standard amino acids, and chemical modifications.
+Keep status checks and report inspection read-only. Use `hl status <dir>` for saved runs and `hl run` batches:
 
-### Open core
+- `RUNNING`: job is in progress; check the reported `Liveness`.
+- `COMPLETED` or `skip`: report finished results only when `hl status` lists `report.md` and `sequences.fasta` matching the files in that directory. If either path is unlisted or files are incomplete, run `hl run` with the same `--resume` or `--resume DIR` to write them without recomputing. If the user only asked to check, report and stop for any action.
+- `STOPPED`, `INTERRUPTED`, or `FAILED`: report the stop reason or error and any available records.
+- `hl run` batches: inspect every entry in `batch_summary.json` (batch status can be `RUNNING`, `COMPLETED`, `COMPLETED_WITH_FAILURES`, `STOPPED`, or `INTERRUPTED`, with per-task statuses including `NOT_STARTED` and `CHECKED`) and separate finished from unfinished runs. Write errors are recorded separately with batch status `COMPLETED_WITH_FAILURES`.
+- Lower-level `hallucination-lab` CLI: exit `0` returns a JSON `Receipt` on `stdout`, not guaranteed task success; inspect `request_status`, `run_status`, and `payload.batch_status` ([CLI reference](docs/reference/cli.md)). For `hallucination-lab batch`, read `batch_status` and `tasks` directly in `batch_summary.json`.
 
-- Keep research parameters open through user-supplied `LossProtocol` and `OptimizerProtocol`.
-- Do not hardcode application-specific loss libraries in `src/hallucination_lab/core/`.
-
-### Module boundaries and imports
-
-- Keep `contracts/` (`hallucination_lab.contracts`), `core/alphabet.py`, and their submodules restricted to the Python standard library, allowing only one-way, cycle-free imports within `contracts/`.
-- Non-compute modules (`hallucination_lab`, `contracts`, `core`, `core.alphabet`, `config`, `results`, `storage`, `reports`, `runtime`, `api`, `cli`, and their submodules including `runtime.batch` and `results.reports`) must not eagerly import `jax`, `numpy`, or `alphafold3`.
-- Importing those non-compute modules must not initialize accelerators.
-- Keep `core/` dependencies one-way. Modules in `core/` may import only `contracts` and sibling `core/` modules.
-- Do not import `api`, `cli`, `runtime`, `storage`, `results`, `reports`, or external apps from `core/`.
-
-### Static configs
-
-- Keep `version = 1` TOML and JSON config files non-executable.
-- Bind extensions explicitly through CLI flags or `ExtensionBindings`.
-
-### Compute defaults
-
-- Default to `balanced_cuda` with `auto` execution mode.
-- In `balanced_cuda`, run the non-differentiable recycle prefix in FP16/BF16 and the differentiable final recycle in TF32. Keep design variables, loss, and optimizer in FP32.
-- Keep `native` as the reference.
-- Keep the `balanced_jax`, `fast`, `speed`/`memory`, and `bf16`/`tf32`/`fp32` overrides.
-
-### Fallbacks, numerics, and CUDA
-
-- Disclose JAX fallbacks in preflight previews, manifests, and reports.
-- Do not suppress NaNs.
-- Do not relax tolerances after failures.
-- Keep `cuda/` rebuildable from source without weights or host paths.
-
-### Test isolation
-
-- Run FP64 core unit tests and default-precision tests in separate Python processes so `jax_enable_x64` does not leak across suites.
-
-### Workspace hygiene
-
-- Store caches and temporary test outputs in the project-local `.tmp/` directory.
-- Do not write to `/tmp`.
-- Leave external read-only environments untouched.
-- Do not commit credentials, model weights, or local host paths.
-- Do not commit private archives or scratch artifacts.
+Cite verified file paths and the next action. Omit credentials, model weight contents, and private research data.
