@@ -92,7 +92,9 @@ Open `report.md` (with the **Final**/**Best** summary table and `history.svg` sc
 **AI prompt · Read the finished report**
 
 ```text
-Run `hl status <dir> --json` on this run's printed `Output` directory (ask only if missing) and read `report.md` and `sequences.fasta` in read-only mode. Report `status`, `actual_backend`, Final and Best steps, and whether their sequences match. Do not edit files or start another run.
+Run `hl status <dir> --json` on the output directory in read-only mode.
+Report `status` and `actual_backend`. Only if this attempt returns both `report_path`
+and `sequences_path`, read those files and compare Final and Best steps, scores and sequences.
 ```
 
 For lower-level engine checks without a GPU or weights, see [Engine examples](../../examples/engine/README.md) and [CLI reference](../reference/cli.md).

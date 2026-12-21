@@ -38,7 +38,7 @@ hl init --help
 
 - `hl doctor --json` 返回环境状态 `status` 和可用后端。
 - `hl check FILE --json` 校验通过后返回 `ready`。若为 `false`，查看 `message`。
-- `hl status DIR --json` 返回任务的 `status`，批次中每项的状态见 `tasks`。若 `liveness` 为 `null`，表示暂无进程信息。
+- `hl status DIR --json` 返回任务的 `status`，批次中每项的状态见 `tasks`。若 `liveness` 为 `null`，表示暂无进程信息。 续跑时可通过 `attempt` 核对运行轮次。
 
 命令报错时读取 `error.message`。参数格式错误时，帮助信息写入标准错误，退出码为 `2`。
 

@@ -27,7 +27,8 @@
 **AI 提示词 · 只读查看真实报告**
 
 ```text
-对 runs/demo-denovo（或我指定的目录）只读运行 `hl status <目录> --json`，再读取 report.md 和 sequences.fasta。回报 `status`、Final 与 Best 的步号和分数以及两条序列是否相同。不要修改文件或启动运行。
+只读运行 `hl status runs/demo-denovo --json`。如果我给了输出目录，就改用那个目录。汇报 `status` 和 `actual_backend`。
+仅当本轮返回 `report_path` 和 `sequences_path` 时读取这两个文件，对比 Final 和 Best 的步号、分数和序列。
 ```
 
 ---

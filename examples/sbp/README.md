@@ -99,7 +99,7 @@ The first run writes to `runs/my-sbp/`. Running the same name again without `--r
 - `sequences.fasta` contains the **Final** and **Best** sequences.
 - `history.svg` (omitted if no evaluations completed), `summary.json`, `history.json`, and `resolved.toml` store the score plot, structured metrics, step history, and resolved configuration.
 
-> **AI prompt · Check status and explain report:** Run `hl status <dir> --json` on my output directory, then read `report.md` and `sequences.fasta`. Summarize `status`, `liveness`, the actual directory, **Final** and **Best** steps and scores, and whether their sequences match. Read-only. Do not start, resume, or modify any run.
+> **AI prompt · Read results** Run `hl status <dir> --json` in read-only mode. Report `status` and `liveness`. Only if this attempt returns both `report_path` and `sequences_path`, open those files and compare Final and Best steps, scores and sequences.
 
 Downstream 3D prediction, tied dual-state inverse folding, and filtering are external steps using [AlphaFold 3](https://github.com/google-deepmind/alphafold3) and [LASErMPNN](https://github.com/polizzilab/LASErMPNN), detailed in [Method](method.md) and [Public statistics](data/README.md).
 

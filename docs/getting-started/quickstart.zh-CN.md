@@ -90,7 +90,8 @@ Liveness ended
 **AI 提示词 · 读取示例报告**
 
 ```text
-对本次打印的 `Output` 目录只读运行 `hl status <目录> --json`（缺路径时只询问路径），再读取 `report.md` 和 `sequences.fasta`。回报 `status`、`actual_backend`、Final 与 Best 的步号及两条序列是否相同。不要修改文件或重新运行。
+对指定的输出目录只读运行 `hl status <目录> --json`，汇报 `status` 和 `actual_backend`。
+仅当本轮返回 `report_path` 和 `sequences_path` 时读取这两个文件，对比 Final 和 Best 的步号、分数和序列。
 ```
 
 如果想在无 GPU 和权重的环境下验证底层引擎接口，请看[引擎示例](../../examples/engine/README.zh-CN.md)和[命令行参考](../reference/cli.zh-CN.md)。

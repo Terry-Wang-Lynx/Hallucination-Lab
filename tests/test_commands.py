@@ -392,7 +392,7 @@ def test_status_single_run_json_and_errors(monkeypatch, capsys):
         history=(best, final), opt_steps=({"source_step": 1, "opt_loss": 2.0, "opt_terms": {}},),
         final=final, best=best, actual_backend="mixed_cuda_and_jax_fallback",
         actual_implementation="balanced_jax", fallback_reason="unsupported_input",
-        stopped_early=True, stop_reason="target_reached", error="post note", liveness="ended",
+        stopped_early=True, stop_reason="target_reached", error="post note", liveness="ended", attempt=2,
         report_path=Path("runs/first/report.md"), sequences_path=Path("runs/first/sequences.fasta"),
     )
     with monkeypatch.context() as mp:
@@ -400,7 +400,7 @@ def test_status_single_run_json_and_errors(monkeypatch, capsys):
         assert main(["status", "runs/first", "--json"]) == 0
         data = _json_out(capsys)
         assert data == {
-            "status": "STOPPED", "liveness": "ended", "backend": "cuda",
+            "status": "STOPPED", "attempt": 2, "liveness": "ended", "backend": "cuda",
             "actual_backend": "mixed_cuda_and_jax_fallback", "actual_implementation": "balanced_jax",
             "fallback_reason": "unsupported_input", "step": 4, "total_steps": 8,
             "final": {"step": 4, "score": 3.0}, "best": {"step": 2, "score": 1.0},

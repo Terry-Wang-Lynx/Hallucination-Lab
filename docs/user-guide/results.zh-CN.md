@@ -5,7 +5,9 @@
 **AI 提示词 · 只读汇总结果**
 
 ```text
-对我指定的运行目录或批次目录只读运行 `hl status <目录> --json`，到每个任务的输出目录读取已有的 `report.md` 和 `sequences.fasta`。回报每个任务的 `status`、可用时的 `liveness`、文件路径、Final 与 Best 的步号和分数以及两条序列是否相同。不要修改文件或启动运行。
+只读运行 `hl status <目录> --json`，汇报状态和进度。
+若是批次，按 `tasks` 逐项汇报。对已有报告的任务再查询其 `output_dir`，核对 `attempt` 与批次记录一致。
+仅在本轮返回 `report_path` 和 `sequences_path` 时读取对应文件，比较 Final 和 Best 的步号、分数及序列。
 ```
 
 ## Final 和 Best
@@ -32,7 +34,9 @@
 
 ## 未完整结束的运行与批处理
 
-任务运行中尚未生成 `report.md`，可用 `hl status runs/<name>`（脚本或助手可加 `--json`）查看实时进度。若提前停止或中断，`report.md` 只包含已完成的步骤，尚无评估记录时不生成 `history.svg`。批量运行可运行 `hl status runs/batch`（或查看 `batch_summary.json`）。部分失败时，已完成的任务结果仍可正常使用。
+用 `hl status runs/<name>` 查看进度。续跑时，目录里可能还留着上一轮报告。加上 `--json`，等 `report_path` 和 `sequences_path` 都有值时再读取本轮文件。提前停止的报告只展示已完成的评估。
+
+用 `hl status runs/batch` 查看每项任务的状态。部分任务失败时，其他已完成的结果仍可使用。
 
 <details>
 <summary>底层详情与引擎导出</summary>

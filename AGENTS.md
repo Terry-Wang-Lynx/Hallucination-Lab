@@ -23,7 +23,7 @@ Use [structured output](docs/reference/cli.md) to distinguish a successful check
 - Check `action` and `ready` with `hl check <file> --json`. If validation fails, report `error.message`. If `ready` is false, report `message`. Proceed only when `ready` is true.
 - Use `hl status <dir> --json` for read-only queries. For `RUNNING` tasks, check `liveness` to see whether the process is still active. For stopped or failed tasks, read `stop_reason` and `error`.
 - For completed runs, verify `report_path` and `sequences_path` against the files on disk. A requested resume can restore missing files with `--resume`. Keep status checks read-only.
-- For a batch, inspect each entry in `tasks` for its status, liveness and errors. Separate unfinished tasks from completed runs. A null `liveness` means no process information is available.
+- For a batch, inspect each entry in `tasks` for its status, liveness and errors. Separate unfinished tasks from completed runs. A null `liveness` means no process information is available. Before reading a report, match the run’s `attempt` to the batch entry and use only paths returned for that attempt.
 - For the lower-level `hallucination-lab` CLI, read `request_status`, `run_status` and `payload.batch_status` in the JSON receipt. For engine batches, read `batch_status` and `tasks` directly in `batch_summary.json`.
 
 Cite verified file paths and the next action. Omit credentials, model weight contents, and private research data.

@@ -91,7 +91,9 @@ def test_files_and_memory_share_whole_records_and_break_ties_early(
     assert memory.report_path is None and memory.run_dir is None
 
 
-def test_open_run_reads_live_commits_and_ignores_a_previous_attempt(tmp_path, build_complete_run):
+def test_open_run_reads_live_commits_and_ignores_a_previous_attempt(tmp_path, build_complete_run, capsys):
+    from hallucination_lab.commands import main
+
     original = _attempt(tmp_path, 1)
     build_complete_run(original, run_id="id1", run_status=RunStatus.INTERRUPTED, scores=(3, 1, 2))
     partial = _publish(tmp_path, original)
@@ -105,6 +107,11 @@ def test_open_run_reads_live_commits_and_ignores_a_previous_attempt(tmp_path, bu
         live = open_run(tmp_path)
         assert live.status == "RUNNING" and live.liveness == "alive"
         assert live.step == 2 and live.best.step == 1 and live.report_path is None
+        assert partial.report_path.is_file() and partial.sequences_path.is_file()
+        assert main(["status", str(tmp_path), "--json"]) == 0
+        status = json.loads(capsys.readouterr().out)
+        assert status["attempt"] == 2 and status["liveness"] == "alive"
+        assert status["report_path"] is None and status["sequences_path"] is None
         run["publish"](RunStatus.COMPLETED)
     finally:
         run["store"].close()

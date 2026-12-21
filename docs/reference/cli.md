@@ -38,7 +38,7 @@ Add `--json` to read a single JSON object from stdout.
 
 - `hl doctor --json` reports environment `status` and available backends.
 - `hl check FILE --json` returns `ready` after validation. If false, read `message`.
-- `hl status DIR --json` reports the run or batch `status`. For a batch, inspect each entry in `tasks`. A null `liveness` means no process information is available.
+- `hl status DIR --json` reports the run or batch `status`. For a batch, inspect each entry in `tasks`. A null `liveness` means no process information is available. Use `attempt` to identify the current run after a resume.
 
 For command errors, read `error.message`. Invalid arguments print usage to stderr and exit with code `2`.
 

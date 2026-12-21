@@ -27,7 +27,9 @@ Start with `report.md` to confirm completion and compare **Final** and **Best**,
 **AI prompt · Read a real run report**
 
 ```text
-Run `hl status runs/demo-denovo --json` (or the directory I specify) and read report.md and sequences.fasta in read-only mode. Report `status`, Final and Best steps and scores, and whether their sequences match. Do not modify files or start a run.
+Run `hl status runs/demo-denovo --json` in read-only mode. Substitute my output directory if provided.
+Report `status` and `actual_backend`. Only if this attempt returns both `report_path`
+and `sequences_path`, read those files and compare Final and Best steps, scores and sequences.
 ```
 
 ---

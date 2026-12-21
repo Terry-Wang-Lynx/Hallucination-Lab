@@ -129,7 +129,7 @@ def _record_summary(record):
 
 def _result_data(result):
     fields = (
-        "status", "liveness", "backend", "actual_backend", "actual_implementation",
+        "status", "attempt", "liveness", "backend", "actual_backend", "actual_implementation",
         "fallback_reason", "step", "total_steps", "stop_reason", "error",
     )
     data = {key: getattr(result, key, None) for key in fields}

@@ -99,7 +99,7 @@ hl run my-sbp.toml
 - `sequences.fasta` 保存 **Final** 和 **Best** 序列。
 - `history.svg`（无评估记录时不生成）、`summary.json`、`history.json` 和 `resolved.toml` 保存评分变化图、结构化摘要、逐步历史与实际配置。
 
-> **AI 提示词 · 查询状态并解读报告：** 对我的输出目录运行 `hl status <目录> --json`，再读取 `report.md` 和 `sequences.fasta`。汇报 `status`、`liveness`、实际目录、**Final** 与 **Best** 的步数和评分以及两条序列是否一致。只读查看，不要启动、续跑或修改任务。
+> **AI 提示词 · 查询状态并解读报告**　只读运行 `hl status <目录> --json`，汇报 `status` 和 `liveness`。仅当本轮返回 `report_path` 和 `sequences_path` 时，读取这两个文件，比较 Final 和 Best 的步号、分数及序列。
 
 后续三维预测、双态耦合逆折叠与筛选为外部流程，使用 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) 与 [LASErMPNN](https://github.com/polizzilab/LASErMPNN)，详见[方法原理](method.zh-CN.md)与[公开统计](data/README.zh-CN.md)。
 
