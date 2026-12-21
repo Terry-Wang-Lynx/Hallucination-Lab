@@ -11,22 +11,23 @@ Simulated output for [`examples/denovo/example.toml`](../../examples/denovo/exam
 
 ![Simulated score history across 100 steps](../assets/example-history.svg)
 
-Lower scores are better in this simulated report: **Best** reached the lowest score at step 84, while **Final** is the result at step 100.
+In this example, the lowest score was 0.38 at step 84. The run ended at step 100 with a score of 0.42.
 
 ## Files in `runs/demo-denovo/`
 
-- `report.md` — run status, backend used, scores, and sequences for **Final** and **Best**.
+- `report.md` — run status, backend used, **Final**/**Best** comparison table, embedded `history.svg` plot (when evaluations completed), detailed scores, and sequences.
+- `history.svg` — score-history plot embedded in `report.md` (omitted if no evaluations completed).
 - `sequences.fasta` — designed sequences (`final_A` and `best_A`; multi-chain runs list each chain, and multi-state runs prefix each state).
 - `summary.json` — structured metrics, software version, and backend record.
 - `history.json` — per-step scores and sequences across all 100 steps.
 - `resolved.toml` — full configuration used for the run.
 
-Start with `report.md` to confirm the run completed and compare **Final** and **Best**, then take candidate sequences from `sequences.fasta`.
+Start with `report.md` to confirm completion and compare **Final** and **Best**, then take candidate sequences from `sequences.fasta`.
 
 **AI prompt · Read a real run report**
 
 ```text
-Open runs/demo-denovo/ (or the run directory I specify) in read-only mode. Read report.md and sequences.fasta, then report the status, the steps and scores for Final and Best, and whether their sequences match. Do not modify files or start a run.
+Run `hl status runs/demo-denovo --json` (or the directory I specify) and read report.md and sequences.fasta in read-only mode. Report `status`, Final and Best steps and scores, and whether their sequences match. Do not modify files or start a run.
 ```
 
 ---

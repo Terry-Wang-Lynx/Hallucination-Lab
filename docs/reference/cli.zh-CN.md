@@ -18,11 +18,11 @@ hl init --help
 
 | 命令 | 参数与行为 |
 | --- | --- |
-| `hl doctor` | 检查依赖、本地资源和 GPU 访问情况。`--model-path PATH` 指定要检查的权重。输出 `Ready`、`Check only` 或 `Missing`。 |
+| `hl doctor` | 检查依赖、本地资源和 GPU 访问情况。`--model-path PATH` 指定要检查的权重。默认输出人类可读文本（`Ready`、`Check only` 或 `Missing`），加 `--json` 输出 JSON（`status`、`native`、`cuda`、`weights_path`、`message`）。 |
 | `hl init` | 新建 TOML，不覆盖已有文件。省略 `--task KEY` 会显示任务菜单。`--name NAME` 默认为 `demo-KEY`，`-o FILE` 或 `--output FILE` 默认为 `NAME.toml`。 |
-| `hl check FILE` | 预览一项任务，显示计划操作、后端、步数、输入路径、输出位置和提示。不创建结果文件。 |
+| `hl check FILE` | 预览一项任务，不创建结果文件。默认输出计划操作、后端、步数、输入路径、输出目录和提示，加 `--json` 输出结构化计划（含布尔值 `ready` 和 `message`）。 |
 | `hl run FILE [FILE ...]` | 每项任务执行前都会检查。多个文件按顺序运行，另在当前目录的 `runs/` 下写入批次摘要。 |
-| `hl status DIR` | 读取单个任务的保存目录，或 `hl run` 生成的含 `batch_summary.json` 的批次目录。 |
+| `hl status DIR` | 读取单个任务的保存目录，或 `hl run` 生成的批次目录（`batch_summary.json`）。批次查看在可用时显示子任务 `liveness`。加 `--json` 输出结构化结果（单次运行含 `status`、`liveness` 及路径/记录。批次含 `status` 和 `tasks`）。 |
 
 任务键为 `denovo`、`binder`、`vhh`、`ligand_binder`、`pocket`、`multichain` 和 `sbp`。`init` 的输入模式三选一，可用 `--example`、`--custom` 或仅限从头设计的 `--length N`。省略模式会出现交互提示，直接回车选择示例。自定义文件路径相对输出 TOML 解析。详见[输入说明](../user-guide/inputs.zh-CN.md)。
 
@@ -32,12 +32,20 @@ hl init --help
 - `--resume` 查找匹配的运行。单项任务可用 `--resume DIR` 指定目录。预览会区分全新运行 `run`、跳过已完成任务 `skip`、从快照恢复 `resume` 和无快照时重新开始 `restart`。若计算已完成但文件不全，按原参数加 `--resume` 补写，无需重算。
 - 多文件恢复拒绝重复路径。之前尚未开始的任务可以从头运行。普通失败后会继续处理后续任务，停止或中断则结束队列。详见[运行与恢复](../user-guide/running.zh-CN.md)。
 
-### `hl` 退出码
+### `hl` 的 `--json` 输出与退出码
+
+默认输出适合在终端阅读。脚本可加 `--json`，从标准输出读取一个 JSON 对象。
+
+- `hl doctor --json` 返回环境状态 `status` 和可用后端。
+- `hl check FILE --json` 校验通过后返回 `ready`。若为 `false`，查看 `message`。
+- `hl status DIR --json` 返回任务的 `status`，批次中每项的状态见 `tasks`。若 `liveness` 为 `null`，表示暂无进程信息。
+
+命令报错时读取 `error.message`。参数格式错误时，帮助信息写入标准错误，退出码为 `2`。
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 命令正常返回。`doctor` 可能显示 `Check only`，`check` 可能只做了静态检查，`status` 读到的运行也可能已失败。要看实际消息。 |
-| `1` | 缺少必要条件、命令出错、任务停止或有任务失败。 |
+| `0` | 命令正常返回。`hl doctor` 仍可能返回 `status: "Check only"`，`hl check` 可能返回 `ready: false`（查看 `message`），`hl status` 也可能读到 `FAILED`、`STOPPED`、`INTERRUPTED`、`COMPLETED_WITH_FAILURES` 或 `liveness: "lost"`。 |
+| `1` | `hl doctor` 返回 `Missing`、命令或校验出错、任务停止，或 `hl run` 中存在失败任务。 |
 | `2` | 参数解析错误。 |
 | `130` | 中断。 |
 

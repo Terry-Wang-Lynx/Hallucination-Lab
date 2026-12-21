@@ -4,10 +4,10 @@
 <summary>AI 提示词 · 排查并修复错误</summary>
 
 ```text
-请结合当前文档、任务配置和运行状态/日志定位我提供的 Hallucination Lab 错误。
-修复项目内的配置或依赖问题，保留所有已有运行结果，然后仅重跑失败的只读检查
-（`hl doctor`、`hl check` 或 `hl status`）；未经要求不要启动 GPU 运行。
-最后汇报原因、改动内容、验证结果及仍未解决的问题。
+结合当前文档、任务配置和运行状态/日志定位我提供的 Hallucination Lab 错误。
+修复项目内配置或依赖问题并保留已有运行，随后仅重跑失败的只读检查
+（`hl doctor --json`、`hl check <文件> --json` 或 `hl status <目录> --json`），
+未经要求不启动 GPU 运行。汇报原因、改动、验证输出和未决问题。
 ```
 
 </details>
@@ -24,7 +24,7 @@ hl doctor
 **AI 提示词 · 激活环境并自检**
 
 ```text
-在 Hallucination Lab 仓库根目录激活 .venv，只读执行 `hl doctor`。回报依赖、GPU 和模型权重状态，不要修改文件或启动运行。
+在 Hallucination Lab 仓库根目录激活 .venv，只读执行 `hl doctor --json`。回报 `status`、`native`、`cuda`、`weights_path` 和 `message`，不要修改文件或启动运行。
 ```
 
 如果 `.venv` 不存在，确认当前在仓库根目录，并先完成[安装与自检](../getting-started/install.zh-CN.md)。
@@ -42,7 +42,7 @@ hl doctor
 **AI 提示词 · 仅检查配置**
 
 ```text
-在仓库根目录激活 .venv 并执行 `hl check my-run.toml`。回报实际解析的输入路径、计划后端、输出目录及全部校验错误，不要启动运行。
+在仓库根目录激活 .venv 并执行 `hl check my-run.toml --json`。回报 `inputs`、`backend`、`output_dir`、`ready` 和 `message`（或全部校验错误），不要启动运行。
 ```
 
 常见原因：
@@ -60,9 +60,9 @@ hl doctor
 <summary>AI 提示词 · 保留旧结果并另存配置</summary>
 
 ```text
-检查我指定的任务 TOML 和已有输出目录，不得修改或删除原有运行。
-将配置复制为一份使用未占用 `name` 的新 TOML 文件，激活 .venv 并对新文件执行
-`hl check`，确认所有输入仍指向相同文件。返回新配置路径和预计输出目录，暂不运行。
+检查我指定的任务 TOML 和已有输出目录，不修改原有运行。将其复制为使用未占用 `name`
+的新 TOML，激活 .venv 并运行 `hl check <新文件> --json` 确认 `inputs` 一致。返回新配置
+路径和 `output_dir`，暂不运行。
 ```
 
 </details>
@@ -78,7 +78,7 @@ hl status runs/my-run
 **AI 提示词 · 只读查询进度**
 
 ```text
-在仓库根目录激活 .venv，只读执行 `hl status runs/my-run`（或我指定的目录）。回报状态、步数进度、活跃状态（Liveness）以及失败时的第一条错误，不要重新提交或启动任务。
+在仓库根目录激活 .venv，只读执行 `hl status runs/my-run --json`（或我指定的目录）。回报 `status`、步数进度、`liveness` 及失败时的 `error`，不要重新提交或启动任务。
 ```
 
 ## `--resume` 拒绝续跑

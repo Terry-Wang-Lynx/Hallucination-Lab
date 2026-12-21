@@ -24,6 +24,7 @@ from hallucination_lab.storage import (
     manifest_requires_static_config_index,
     read_json_strict,
 )
+from hallucination_lab.results.history_svg import render_history_svg
 from hallucination_lab.storage.io import read_verified_json
 from hallucination_lab.storage.verify import verify_result_role_bindings
 
@@ -223,6 +224,23 @@ def backend_label(fields: Mapping[str, Any]) -> str:
     return " · ".join(parts)
 
 
+_HISTORY_SVG_NAME = "history.svg"
+
+
+def _fasta_identifiers(label: str, record: StepRecord) -> str:
+    prefix = label.lower()
+    if not record.sequences:
+        return "—"
+    return ", ".join(f"`{prefix}_{chain}`" for chain in record.sequences)
+
+
+def _chart_alt(history: tuple[StepRecord, ...]) -> str:
+    if len(history) == 1:
+        return f"Score history (1 completed evaluation at step {history[0].step})"
+    return (f"Score history across {len(history)} completed evaluations "
+            f"(steps {history[0].step} to {history[-1].step})")
+
+
 def _report(result: RunResult) -> tuple[str, str]:
     """Render the report and FASTA from the same whole records."""
     progress = str(result.step)
@@ -237,18 +255,33 @@ def _report(result: RunResult) -> tuple[str, str]:
     for note in (result.stop_reason, result.error):
         if note:
             lines.extend([note, ""])
+    roles = [
+        (label, record)
+        for label, record in (("Final", result.final), ("Best", result.best))
+        if record is not None
+    ]
     if not result.history:
         lines.extend(["No evaluations were completed.", ""])
-    elif result.best:
-        order = "lowest" if result.best.direction == "minimize" else "highest"
-        lines.extend([
-            f"Final is the last completed evaluation. Best is the earliest step with the {order} score.",
-            "",
-        ])
+    else:
+        if roles:
+            lines.extend([
+                "| Record | Step | Score | FASTA record |",
+                "| --- | ---: | ---: | --- |",
+            ])
+            for label, record in roles:
+                lines.append(
+                    f"| **{label}** | {record.step} | {record.score} | {_fasta_identifiers(label, record)} |"
+                )
+            lines.append("")
+        lines.extend([f"![{_chart_alt(result.history)}]({_HISTORY_SVG_NAME})", ""])
+        if result.best:
+            order = "lowest" if result.best.direction == "minimize" else "highest"
+            lines.extend([
+                f"Final is the last completed evaluation. Best is the earliest step with the {order} score.",
+                "",
+            ])
     fasta = []
-    for label, record in (("Final", result.final), ("Best", result.best)):
-        if record is None:
-            continue
+    for label, record in roles:
         lines.extend([f"## {label}", "", f"Step {record.step} · Score {record.score}", ""])
         if record.terms:
             lines.extend([f"- {key} = {value}" for key, value in record.terms.items()])
@@ -325,14 +358,28 @@ def _publish_files(directory: Path, result: RunResult, config: dict) -> RunResul
         del model["implementation"]
         del resolved["precision"]["tier"]
     report, fasta = _report(result)
+    svg = render_history_svg(result.history, final=result.final, best=result.best)
+    svg_path = directory / _HISTORY_SVG_NAME
     atomic_write_bytes(paths["config_path"], tomli_w.dumps(resolved).encode())
-    atomic_write_bytes(paths["report_path"], report.encode())
-    atomic_write_bytes(paths["sequences_path"], fasta.encode())
+    if svg is not None:
+        atomic_write_bytes(svg_path, svg.encode("utf-8"))
+    else:
+        svg_path.unlink(missing_ok=True)
+    atomic_write_bytes(paths["report_path"], report.encode("utf-8"))
+    atomic_write_bytes(paths["sequences_path"], fasta.encode("utf-8"))
     atomic_write_json(paths["history_path"], {
         "history": [asdict(record) for record in result.history], "opt_steps": result.opt_steps,
     })
     atomic_write_json(paths["summary_path"], _summary(result))
     return replace(result, **paths)
+
+
+def _published_chart_ok(directory: Path, result: RunResult, report_path: Path) -> bool:
+    svg_path = directory / _HISTORY_SVG_NAME
+    if not result.history:
+        return not svg_path.exists()
+    # Earlier runs have reports without a plot. Only require files the report links to.
+    return svg_path.is_file() or f"]({_HISTORY_SVG_NAME})" not in report_path.read_text(encoding="utf-8")
 
 
 def open_run(path: str | Path) -> RunResult:
@@ -342,6 +389,8 @@ def open_run(path: str | Path) -> RunResult:
     paths = _paths(directory)
     if result.status != "RUNNING" and all(p.is_file() for p in paths.values()):
         published, _ = read_json_strict(paths["summary_path"], field="summary.json")
-        if canonical_typed_json_equal(published, _summary(result)):
+        if canonical_typed_json_equal(published, _summary(result)) and _published_chart_ok(
+            directory, result, paths["report_path"]
+        ):
             return replace(result, **paths)
     return result

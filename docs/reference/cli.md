@@ -18,11 +18,11 @@ Show the installed `hl` version and available commands. Stop before creating any
 
 | Command | Arguments and behavior |
 | --- | --- |
-| `hl doctor` | Checks dependencies, local resources and GPU access. `--model-path PATH` checks a specific checkpoint. Prints `Ready`, `Check only` or `Missing`. |
+| `hl doctor` | Checks dependencies, local resources and GPU access. `--model-path PATH` checks a specific checkpoint. Prints human-readable output (`Ready`, `Check only` or `Missing`), or JSON with `--json` (`status`, `native`, `cuda`, `weights_path`, `message`). |
 | `hl init` | Creates a TOML without overwriting. Omit `--task KEY` for a menu. `--name NAME` defaults to `demo-KEY`. `-o FILE` or `--output FILE` defaults to `NAME.toml`. |
-| `hl check FILE` | Previews one task. Prints the action, planned backend, steps, input paths, output path and any message. Creates no results. |
+| `hl check FILE` | Previews one task without creating results. Prints planned action, backend, steps, inputs, output directory and message, or JSON with `--json` (including boolean `ready` and `message`). |
 | `hl run FILE [FILE ...]` | Checks each task before execution. Multiple files run in order, with a separate batch summary under the current directory's `runs/`. |
-| `hl status DIR` | Reads one saved task directory or an `hl run` batch directory containing `batch_summary.json`. |
+| `hl status DIR` | Reads one saved task directory or an `hl run` batch directory (`batch_summary.json`). Batch view shows per-task `liveness` when available. `--json` prints structured output (`status`, `liveness`, and paths/records for a run, or `status` and `tasks` for a batch). |
 
 Task keys are `denovo`, `binder`, `vhh`, `ligand_binder`, `pocket`, `multichain` and `sbp`. For `init`, select one of `--example`, `--custom` or `--length N` (de novo only). Omitting the mode prompts for input, with the example selected on Enter. Custom file paths are relative to the output TOML. See [inputs](../user-guide/inputs.md).
 
@@ -32,12 +32,20 @@ Task keys are `denovo`, `binder`, `vhh`, `ligand_binder`, `pocket`, `multichain`
 - `--resume` searches for a matching run. `--resume DIR` selects a specific directory for one task. The preview distinguishes a new `run`, a completed result to `skip`, a `resume` from a snapshot and a `restart` without one. If a completed run has missing files, `hl run` with the same `--resume` writes them without recomputing.
 - A multi-file resume rejects duplicate file paths. Tasks with no previous matching run can start fresh. Ordinary failures allow later tasks to proceed. A stop or interruption ends the queue. See [running and resuming](../user-guide/running.md).
 
-### Exit codes for `hl`
+### JSON output and exit codes for `hl`
+
+Add `--json` to read a single JSON object from stdout.
+
+- `hl doctor --json` reports environment `status` and available backends.
+- `hl check FILE --json` returns `ready` after validation. If false, read `message`.
+- `hl status DIR --json` reports the run or batch `status`. For a batch, inspect each entry in `tasks`. A null `liveness` means no process information is available.
+
+For command errors, read `error.message`. Invalid arguments print usage to stderr and exit with code `2`.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Command completed. `doctor` can say `Check only`, `check` can report static checks only, and `status` can describe a failed run. Read the message. |
-| `1` | Missing requirements, a command error, a stopped task or failures in a run. |
+| `0` | Command completed. `hl doctor` may still report `status: "Check only"`, `hl check` may report `ready: false` (read `message`), and `hl status` may report a `FAILED`, `STOPPED`, `INTERRUPTED`, or `COMPLETED_WITH_FAILURES` run/batch or `liveness: "lost"`. |
+| `1` | `hl doctor` reported `Missing`, a command or validation error, a stopped task, or failures in `hl run`. |
 | `2` | Argument parser error. |
 | `130` | Interruption. |
 

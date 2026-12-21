@@ -11,7 +11,7 @@ hl check my-run.toml
 **AI 提示词 · 仅检查配置**
 
 ```text
-在仓库根目录激活 .venv 并执行 `hl check my-run.toml`。回报计划动作、实际输入路径、计划后端、步数、输出目录和就绪提示；不要启动计算，也不要把检查结果报成运行完成。
+在仓库根目录激活 .venv 并执行 `hl check my-run.toml --json`。回报 `action`、`inputs`、`backend`、`total_steps`、`output_dir`、`ready` 和 `message`。不要启动计算，也不要把检查报成运行完成。
 ```
 
 `hl check` 为只读命令，会显示以下四种计划动作之一：
@@ -23,7 +23,7 @@ hl check my-run.toml
 | `restart` | 配合 `--resume`，上次中断前尚未保存快照，将在同一目录内开始新尝试。 |
 | `skip` | 配合 `--resume`，匹配到的运行已处于 `COMPLETED` 状态。若文件不全，按原参数加 `--resume` 补写，无需重算。 |
 
-新任务仅在 `hl check` 最后一行以 `Native available` 或 `Native and Balanced CUDA available` 开头时就绪。缺少 GPU 或模型权重时，`hl check` 仍可校验配置并以退出码 `0` 返回 `Static checks only` 等提示。条件不足时 `hl run` 会在启动前退出。
+缺少 GPU 或模型权重时，`hl check` 仍会校验配置并以退出码 `0` 返回。运行前请确认任务就绪——脚本或助手可执行 `hl check my-run.toml --json`，检查 `ready` 为 `true`（未就绪时查看 `message`）。条件不足时 `hl run` 会在启动前退出。
 
 ## 运行单个任务
 
@@ -36,11 +36,11 @@ hl run my-run.toml
 
 ```text
 在 Hallucination Lab 仓库根目录激活 .venv。
-先执行 `hl check my-run.toml`。仅当最后一行以 `Native available` 或
-`Native and Balanced CUDA available` 开头时再运行 `hl run my-run.toml` 并等待结束。
-出现 `Static checks only` 等其他提示时停止并汇报，不要运行。
-按终端打印的实际输出目录核对 report.md 和 sequences.fasta 是否存在，
-回报最终状态、实际后端和两个文件路径。保留已有运行目录。若失败，回报状态和错误。
+先执行 `hl check my-run.toml --json`。仅当 `ready` 为 true 时再运行
+`hl run my-run.toml`。
+若校验报错，报告 `error.message` 并停止。若 `ready` 为 false，报告 `message` 并停止。
+等待完成，按终端打印的实际输出目录核对 report.md 和 sequences.fasta，回报最终状态、
+实际后端和两个文件路径，保留已有目录。若失败，回报状态和错误。
 ```
 
 </details>
@@ -82,11 +82,11 @@ hl run trial-a.toml trial-b.toml
 
 ```text
 在 Hallucination Lab 仓库根目录激活 .venv。
-先核对每个目标 TOML 文件是否存在并通过 `hl check`（缺少文件或配置时再问我，不得覆盖旧结果）。
-然后按顺序执行整批任务，例如：
-hl run trial-a.toml trial-b.toml
-等待整批结束，读取终端打印的 batch_summary.json，汇总批次总状态及每项任务的状态、
-输出目录、报告路径和失败原因。
+逐个用 `hl check <文件> --json` 校验目标 TOML，缺文件或配置再问我。
+遇到校验错误或任务未就绪时停止，分别报告 `error.message` 或 `message`。
+全部就绪后按顺序运行（如 `hl run trial-a.toml trial-b.toml`）。
+结束后执行 `hl status <批次目录> --json`，汇总批次 `status` 及 `tasks` 中每项的
+`status`、可用时的 `liveness`、`output_dir`、`report_path` 和 `error`。
 ```
 
 </details>
@@ -130,16 +130,14 @@ hl run --resume trial-a.toml trial-b.toml
 
 ```text
 在 Hallucination Lab 仓库根目录激活 .venv。
-先对目标文件执行 `hl check`（加 `--resume` 或 `--resume DIR`）。
-确认匹配目录和计划动作。
-若动作为 `skip`，对该目录运行 `hl status`，核对列出的 `report.md` 和
-`sequences.fasta` 路径与本次目录中的实际文件是否相符。
-若我仅要求查询，任何动作都只报告现状后停止。
-否则一次只执行匹配的那一项操作。
-动作为 `skip` 时，只有 `hl status` 列出的两项路径与实际文件相符才报告结果并停止。
-未列出路径或文件不全时，用相同 `--resume` 或 `--resume DIR` 参数运行 `hl run` 补写，无需重算。
-动作为 `resume` 或 `restart` 时，用相同 `--resume` 或 `--resume DIR` 参数运行 `hl run`。
-运行结束后报告最终状态、步数进度和核实后的文件路径。
+先执行 `hl check <文件> --resume --json`（或 `--resume DIR --json`），确认
+`output_dir`、`action`、`ready` 和 `message`。
+若 `action` 为 `skip`，对该目录运行 `hl status <目录> --json`，核对 `report_path` 和
+`sequences_path` 与实际文件是否相符。
+若我仅要求查询，报告现状后停止。否则：`skip` 且文件齐全时直接报告停止，文件不全时用相同
+`--resume` 参数运行 `hl run` 补写（无需重算）。`resume` 或 `restart` 仅在 `ready` 为
+true 时用相同 `--resume` 参数运行 `hl run`（否则汇报 `message` 并停止）。结束后报告最终状态、
+步数进度和核实后的文件路径。
 ```
 
 </details>
@@ -161,10 +159,10 @@ hl status runs/batch
 **AI 提示词 · 只读查询进度**
 
 ```text
-在仓库根目录激活 .venv，只读执行 `hl status runs/my-run`（或我指定的运行/批次目录）。对于 `hallucination-lab batch`，请直接查看 `batch_summary.json` 中的 `batch_status` 和 `tasks`。回报状态、步数进度、实际后端、活跃状态（Liveness）和错误信息，不要修改文件或重新提交任务。
+在仓库根目录激活 .venv，只读执行 `hl status runs/my-run --json`（或我指定的运行/批次目录）。对于 `hallucination-lab batch`，请直接查看 `batch_summary.json` 中的 `batch_status` 和 `tasks`。回报 `status`、`liveness`（或 `tasks` 各项）、步数进度、实际后端和错误信息，不要修改文件或重新提交。
 ```
 
-查询单个目录时，`hl status` 会显示状态（`RUNNING`、`COMPLETED`、`INTERRUPTED`、`STOPPED`、`FAILED`）、后端信息、进度（`Step k/N`）、Final 与 Best 的步号和分数、已发布的结果路径以及 `Liveness`（`alive`、`ended`、`lost`、`unconfirmed`）。查询批次目录时，会显示批次状态并刷新正在运行的子任务进度。对于 `hallucination-lab batch`，请直接查看 `batch_summary.json` 中的 `batch_status` 和 `tasks`。
+查询单个目录时，`hl status` 会显示状态（`RUNNING`、`COMPLETED`、`INTERRUPTED`、`STOPPED`、`FAILED`）、后端信息、进度（`Step k/N`）、Final 与 Best 的步号和分数、已发布的结果路径以及 `Liveness`（`alive`、`ended`、`lost`、`unconfirmed`）。查询 `hl run` 批次目录时，会显示批次状态、刷新正在运行的子任务，并在可用时显示子任务 `Liveness`。在 `hl status` 后加 `--json` 可输出结构化结果（`status`、`liveness` 或批次 `tasks` 项）。对于 `hallucination-lab batch`，请直接查看 `batch_summary.json` 中的 `batch_status` 和 `tasks`。
 
 ## 底层引擎批处理队列
 

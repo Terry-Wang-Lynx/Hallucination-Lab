@@ -40,8 +40,8 @@ length = 120
 阅读 examples/denovo/README.zh-CN.md 并激活 .venv。
 仅使用我提供的输入和设置，检查现有配置或整理 De novo Design 的配置文件 my-denovo.toml。
 缺少必填字段或文件路径时先向我确认，不要猜测数值或改动任务默认参数。
-运行 hl check my-denovo.toml，汇报解析后的输入、计划后端、步数和输出目录。
-检查完成后即停止，不要启动运行，也不要把检查结果报告为已完成运行。
+运行 `hl check my-denovo.toml --json`，汇报 `inputs`、`backend`、`total_steps`、`output_dir`、`ready` 和 `message`。
+检查完成后即停止，不要启动运行，也不要把检查报告为已完成运行。
 ```
 
 </details>
@@ -62,7 +62,7 @@ length = 120
 hl check my-denovo.toml
 ```
 
-仅当最后一行以 `Native available` 或 `Native and Balanced CUDA available` 开头时再运行。出现 `Static checks only` 等其他提示请停止。
+运行前确认任务已就绪（脚本或助手可用 `hl check my-denovo.toml --json`，检查 `ready` 为 `true`，未就绪时查看 `message`）。
 
 ```bash
 hl run my-denovo.toml
@@ -73,8 +73,8 @@ hl run my-denovo.toml
 
 ```text
 阅读 examples/denovo/README.zh-CN.md 并激活 .venv。
-先运行 hl check my-denovo.toml。仅当最后一行以 "Native available" 或 "Native and Balanced CUDA available" 开头时再运行 hl run my-denovo.toml。
-校验失败时先与我核对修正。出现 "Static checks only" 等其他提示时停止并汇报，不要运行。
+先运行 `hl check my-denovo.toml --json`。仅当 `ready` 为 true 时再运行 `hl run my-denovo.toml`。
+若校验报错，报告 `error.message` 并停止。若 `ready` 为 false，报告 `message` 并停止。
 等待完成，按终端打印的实际输出目录核对 report.md 和 sequences.fasta，汇报运行状态、输出目录和两个文件路径。若失败则报告原因并停止。
 ```
 
@@ -82,11 +82,11 @@ hl run my-denovo.toml
 
 首次运行写入 `runs/my-denovo/`。不使用 `--resume` 再次运行同名任务时，会依次新建 `runs/my-denovo-1/`、`runs/my-denovo-2/` 等目录，不覆盖已有结果，终端会打印实际输出路径。可用 `hl status <目录>` 查看进度或读取已保存结果。
 
-- `report.md` 记录运行状态、评分、最后一步 **Final** 和评分最优步 **Best**，样式见[输出示例](../../docs/user-guide/report.zh-CN.md)。
+- `report.md` 汇总运行状态、**Final**（最后一步）与 **Best**（评分最优步）对照表、评分、序列和 `history.svg` 分数图，样式见[输出示例](../../docs/user-guide/report.zh-CN.md)。
 - `sequences.fasta` 保存 **Final** 和 **Best** 序列。
-- `summary.json`、`history.json` 和 `resolved.toml` 保存结构化摘要、逐步历史与实际配置。
+- `history.svg`（无评估记录时不生成）、`summary.json`、`history.json` 和 `resolved.toml` 保存评分变化图、结构化摘要、逐步历史与实际配置。
 
-> **AI 提示词 · 查询状态并解读报告：** 对我的输出目录运行 `hl status`，再读取 `report.md` 和 `sequences.fasta`。汇报运行状态、实际目录、**Final** 与 **Best** 的步数和评分以及两条序列是否一致；只读查看，不要启动、续跑或修改任务。
+> **AI 提示词 · 查询状态并解读报告：** 对我的输出目录运行 `hl status <目录> --json`，再读取 `report.md` 和 `sequences.fasta`。汇报 `status`、`liveness`、实际目录、**Final** 与 **Best** 的步数和评分以及两条序列是否一致。只读查看，不要启动、续跑或修改任务。
 
 逆折叠推荐使用 [ProteinMPNN](https://github.com/dauparas/ProteinMPNN)。
 

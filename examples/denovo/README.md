@@ -40,8 +40,8 @@ length = 120
 Read examples/denovo/README.md and activate .venv.
 Inspect my existing configuration or prepare my-denovo.toml for De novo Design using only the inputs and settings I provide.
 Ask for any missing required fields or file paths without guessing values or changing task defaults.
-Run hl check my-denovo.toml and report the resolved inputs, planned backend, steps, and output directory.
-Stop after the check; do not run the task or report this check as a completed run.
+Run `hl check my-denovo.toml --json` and report `inputs`, `backend`, `total_steps`, `output_dir`, `ready`, and `message`.
+Stop after the check. Do not run the task or report it as completed.
 ```
 
 </details>
@@ -62,7 +62,7 @@ Positions are 1-based and include both ends, such as `"2-4,7"` or `"A:2-4,7"`. S
 hl check my-denovo.toml
 ```
 
-Continue only if the final line starts with `Native available` or `Native and Balanced CUDA available`. Stop on any other message such as `Static checks only`.
+Confirm the task is ready before running (for scripts or agents, run `hl check my-denovo.toml --json` and check `ready` is `true`, or read `message`).
 
 ```bash
 hl run my-denovo.toml
@@ -73,20 +73,20 @@ hl run my-denovo.toml
 
 ```text
 Read examples/denovo/README.md and activate .venv.
-Run hl check my-denovo.toml first. Continue to hl run my-denovo.toml only if the final line starts with "Native available" or "Native and Balanced CUDA available".
-If validation fails, resolve it with me first. On any other message such as "Static checks only", stop and report it without running.
-Wait for completion, verify report.md and sequences.fasta in the actual output directory printed by the command, and report the status, output directory, and both paths. If it fails, report the error and stop.
+Run `hl check my-denovo.toml --json` first. Continue to `hl run my-denovo.toml` only if `ready` is true.
+If validation fails, report `error.message` and stop. If `ready` is false, report `message` and stop.
+Wait for completion, verify report.md and sequences.fasta in the printed output directory, and report the status, output directory, and both paths. If it fails, report the error and stop.
 ```
 
 </details>
 
 The first run writes to `runs/my-denovo/`. Running the same name again without `--resume` creates `runs/my-denovo-1/`, `runs/my-denovo-2/`, and so on instead of overwriting earlier results; the terminal prints the actual directory. Use `hl status <dir>` to check progress or read a saved run.
 
-- `report.md` shows run status, scores, **Final** (last step), and **Best** (best-scoring step). See [Example output](../../docs/user-guide/report.md).
+- `report.md` shows run status, a **Final** (last step) and **Best** (best-scoring step) table, scores, sequences, and `history.svg`. See [Example output](../../docs/user-guide/report.md).
 - `sequences.fasta` contains the **Final** and **Best** sequences.
-- `summary.json`, `history.json`, and `resolved.toml` store structured metrics, step history, and the resolved configuration.
+- `history.svg` (omitted if no evaluations completed), `summary.json`, `history.json`, and `resolved.toml` store the score plot, structured metrics, step history, and resolved configuration.
 
-> **AI prompt · Check status and explain report:** Run `hl status` on my output directory, then read `report.md` and `sequences.fasta`. Summarize the status, actual directory, **Final** and **Best** steps and scores, and whether their sequences match. Read-only; do not start, resume, or modify any run.
+> **AI prompt · Check status and explain report:** Run `hl status <dir> --json` on my output directory, then read `report.md` and `sequences.fasta`. Summarize `status`, `liveness`, the actual directory, **Final** and **Best** steps and scores, and whether their sequences match. Read-only. Do not start, resume, or modify any run.
 
 For inverse folding, we recommend [ProteinMPNN](https://github.com/dauparas/ProteinMPNN).
 

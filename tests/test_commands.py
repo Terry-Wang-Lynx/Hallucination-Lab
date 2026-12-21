@@ -298,3 +298,226 @@ def test_ordinary_error_after_commit_is_reported_and_batch_continues(monkeypatch
     first, second = _summary()["tasks"]
     assert "cleanup failed" in first["error"] and second["status"] == "COMPLETED"
     assert _summary()["status"] == "COMPLETED_WITH_FAILURES"
+
+
+def _json_out(capsys):
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    parsed = json.loads(captured.out, parse_constant=lambda token: (_ for _ in ()).throw(ValueError(token)))
+    assert isinstance(parsed, dict)
+    return parsed
+
+
+def test_doctor_text_and_json(monkeypatch, capsys):
+    ready = dict(status="Ready", native=True, cuda=False, weights_path=Path("af3.bin"), message="Native ready.")
+    monkeypatch.setattr("hallucination_lab.environment.doctor", lambda *a: ready)
+    assert main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "Ready" in out and "Native available" in out and "CUDA unavailable" in out and "af3.bin" in out
+    assert main(["doctor", "--json"]) == 0
+    data = _json_out(capsys)
+    assert data == dict(status="Ready", native=True, cuda=False, weights_path="af3.bin", message="Native ready.")
+
+    missing = dict(status="Missing", native=False, cuda=False, weights_path=None, message="Missing weights.")
+    monkeypatch.setattr("hallucination_lab.environment.doctor", lambda *a: missing)
+    assert main(["doctor"]) == 1
+    capsys.readouterr()
+    assert main(["doctor", "--json"]) == 1
+    assert _json_out(capsys) == missing
+
+    monkeypatch.setattr("hallucination_lab.environment.doctor", lambda *a: (_ for _ in ()).throw(RuntimeError("probe failed")))
+    assert main(["doctor", "--json"]) == 1
+    err = _json_out(capsys)["error"]
+    assert err["type"] == "RuntimeError" and "probe failed" in err["message"]
+
+    assert main(["doctor", "--json", "--unknown"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "unrecognized arguments" in captured.err
+
+
+def test_check_json_ready_not_ready_and_errors(monkeypatch, capsys):
+    from types import MappingProxyType
+
+    path = Path("first.toml")
+    path.write_text('task="denovo"\nname="first"\n')
+    seen = []
+
+    def check_ready(task, **opts):
+        seen.append(opts)
+        return dict(
+            task=task.task, name=task.name, backend="native", action="run", ready=True,
+            resumable=True, total_steps=8, attempt=1, resume_from_step=None,
+            output_dir=Path("runs/first"), inputs=(Path("data.txt"),),
+            execution_preview=MappingProxyType({"planned_backend": "jax", "num_msa": 2}),
+            message="Native available.",
+        )
+
+    monkeypatch.setattr(hl.Task, "check", check_ready)
+    assert main(["check", "--resume", str(path), "--json"]) == 0
+    assert seen == [dict(backend=None, resume=True)]
+    data = _json_out(capsys)
+    assert data["file"] == str(path.resolve()) and data["ready"] is True and data["action"] == "run"
+    assert data["output_dir"] == "runs/first" and data["inputs"] == ["data.txt"]
+    assert data["execution_preview"] == {"planned_backend": "jax", "num_msa": 2}
+    assert data["total_steps"] == 8 and data["attempt"] == 1 and data["resume_from_step"] is None
+
+    monkeypatch.setattr(hl.Task, "check", lambda task, **opts: dict(_plan(task.name), ready=False, message="No GPU."))
+    assert main(["check", str(path), "--json"]) == 0
+    not_ready = _json_out(capsys)
+    assert not_ready["ready"] is False and not_ready["message"] == "No GPU."
+    assert main(["check", str(path)]) == 0
+    text = capsys.readouterr().out
+    assert "Task file" in text and "No GPU." in text
+
+    diag = Diagnostic(code=ErrorCode.CONFIG, phase="config", field="length", message="bad length")
+    monkeypatch.setattr(hl.Task, "check", lambda *a, **k: (_ for _ in ()).throw(hl.HallucinationLabError(diag)))
+    assert main(["check", str(path), "--json"]) == 1
+    err = _json_out(capsys)["error"]
+    assert err["type"] == "HallucinationLabError" and err["code"] == "CONFIG" and err["field"] == "length"
+    assert "bad length" in err["message"]
+
+    for bad_argv in (["check", "--json"], ["run", str(path), "--json"], ["init", "--json"]):
+        assert main(bad_argv) == 2
+        captured = capsys.readouterr()
+        assert captured.out == "" and captured.err
+
+
+def test_status_single_run_json_and_errors(monkeypatch, capsys):
+    from hallucination_lab.results.run import RunResult, StepRecord
+
+    best = StepRecord(2, 1.0, {"A": "ACDE"}, {"plddt": 0.9}, "minimize", False)
+    final = StepRecord(4, 3.0, {"A": "FGHI"}, {"plddt": 0.8}, "minimize", False)
+    full = RunResult(
+        task="denovo", name="first", backend="cuda", status="STOPPED", run_id="id", total_steps=8,
+        history=(best, final), opt_steps=({"source_step": 1, "opt_loss": 2.0, "opt_terms": {}},),
+        final=final, best=best, actual_backend="mixed_cuda_and_jax_fallback",
+        actual_implementation="balanced_jax", fallback_reason="unsupported_input",
+        stopped_early=True, stop_reason="target_reached", error="post note", liveness="ended",
+        report_path=Path("runs/first/report.md"), sequences_path=Path("runs/first/sequences.fasta"),
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(hl, "open_run", lambda _: full)
+        assert main(["status", "runs/first", "--json"]) == 0
+        data = _json_out(capsys)
+        assert data == {
+            "status": "STOPPED", "liveness": "ended", "backend": "cuda",
+            "actual_backend": "mixed_cuda_and_jax_fallback", "actual_implementation": "balanced_jax",
+            "fallback_reason": "unsupported_input", "step": 4, "total_steps": 8,
+            "final": {"step": 4, "score": 3.0}, "best": {"step": 2, "score": 1.0},
+            "report_path": "runs/first/report.md", "sequences_path": "runs/first/sequences.fasta",
+            "stop_reason": "target_reached", "error": "post note",
+        }
+        assert not ({"history", "opt_steps", "sequences"} & data.keys())
+
+        assert main(["status", "runs/first"]) == 0
+        captured = capsys.readouterr()
+        assert "STOPPED" in captured.out and "Liveness ended" in captured.out and "Stopped target_reached" in captured.out
+        assert "Error post note" in captured.err
+
+        empty = SimpleNamespace(status="RUNNING", liveness="alive", backend="native", step=0, total_steps=8,
+                                final=None, best=None, report_path=None, sequences_path=None,
+                                stop_reason=None, error=None)
+        mp.setattr(hl, "open_run", lambda _: empty)
+        assert main(["status", "runs/empty", "--json"]) == 0
+        empty_data = _json_out(capsys)
+        assert empty_data["liveness"] == "alive" and empty_data["final"] is None and empty_data["best"] is None
+        assert empty_data["report_path"] is None and empty_data["sequences_path"] is None
+
+    assert main(["status", "runs/missing", "--json"]) == 1
+    assert _json_out(capsys)["error"]["code"] == "INTEGRITY"
+
+    engine_dir = Path("engine_batch")
+    engine_dir.mkdir()
+    engine_file = engine_dir / "batch_summary.json"
+    original = json.dumps({"batch_status": "COMPLETED", "tasks": []})
+    engine_file.write_text(original)
+    assert main(["status", str(engine_dir), "--json"]) == 1
+    err = _json_out(capsys)["error"]
+    assert err["type"] == "ValueError" and "batch_status" in err["message"]
+    assert engine_file.read_text() == original
+
+    assert main(["status", "--json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err
+
+
+def test_status_batch_liveness_live_old_summary_and_json(monkeypatch, capsys):
+    done = _result("done")
+    done.liveness = "ended"
+    monkeypatch.setattr(hl, "load", lambda path: hl.Task("denovo", name=path.stem))
+    monkeypatch.setattr(hl.Task, "run", lambda task, **opts: (opts["_on_checked"](dict(_plan(task.name), attempt=1)), done)[1])
+    assert main(["run", "done.toml", "other.toml"]) == 0
+    capsys.readouterr()
+    assert _summary()["tasks"][0]["liveness"] == "ended"
+    assert main(["status", "runs/batch"]) == 0
+    assert "Liveness ended" in capsys.readouterr().out
+
+    batch_dir = Path("runs/live_batch")
+    batch_dir.mkdir(parents=True)
+    summary_path = batch_dir / "batch_summary.json"
+    payload = {
+        "status": "RUNNING",
+        "tasks": [
+            {"file": "done.toml", "status": "COMPLETED", "liveness": "ended", "backend": "native", "step": 4, "total_steps": 8, "output_dir": "runs/done"},
+            {"file": "active.toml", "status": "CHECKED", "backend": "cuda", "total_steps": 8, "output_dir": "runs/active", "attempt": 2},
+            {"file": "bad.toml", "status": "FAILED", "error": "missing input"},
+            {"file": "later.toml", "status": "NOT_STARTED"},
+        ],
+    }
+    raw = json.dumps(payload)
+    summary_path.write_text(raw)
+    metadata = Path("runs/active/.internal/task.json")
+    metadata.parent.mkdir(parents=True)
+    metadata.touch()
+    live = _result("active", "INTERRUPTED")
+    live.attempt, live.liveness = 1, "ended"
+    monkeypatch.setattr(hl, "open_run", lambda _: live)
+
+    assert main(["status", str(batch_dir), "--json"]) == 0
+    before = _json_out(capsys)
+    assert before["status"] == "RUNNING"
+    assert [(t["status"], t["liveness"]) for t in before["tasks"]] == [
+        ("COMPLETED", "ended"), ("CHECKED", None), ("FAILED", None), ("NOT_STARTED", None),
+    ]
+    assert main(["status", str(batch_dir)]) == 0
+    before_text = capsys.readouterr().out
+    assert "Liveness ended" in before_text and "CHECKED" in before_text and "INTERRUPTED" not in before_text
+
+    live.attempt, live.status, live.liveness = 2, "RUNNING", "alive"
+    live.backend, live.actual_backend = "cuda", "hl_cuda_r10"
+    assert main(["status", str(batch_dir), "--json"]) == 0
+    running = _json_out(capsys)
+    active = running["tasks"][1]
+    assert active["status"] == "RUNNING" and active["liveness"] == "alive"
+    assert active["step"] == 4 and active["actual_backend"] == "hl_cuda_r10"
+    assert main(["status", str(batch_dir)]) == 0
+    running_text = capsys.readouterr().out
+    assert "active.toml RUNNING Step 4/8 Liveness alive" in running_text
+
+    live.liveness = "lost"
+    assert main(["status", str(batch_dir), "--json"]) == 0
+    assert _json_out(capsys)["tasks"][1]["liveness"] == "lost"
+    assert main(["status", str(batch_dir)]) == 0
+    assert "Liveness lost" in capsys.readouterr().out
+    assert summary_path.read_text() == raw
+
+    old_dir = Path("runs/old_batch")
+    old_dir.mkdir(parents=True)
+    old_path = old_dir / "batch_summary.json"
+    old_raw = json.dumps({
+        "status": "COMPLETED_WITH_FAILURES",
+        "tasks": [
+            {"file": "a.toml", "status": "COMPLETED", "step": 4, "total_steps": 8, "output_dir": "runs/a"},
+            {"file": "b.toml", "status": "FAILED", "error": "boom"},
+            {"file": "c.toml", "status": "NOT_STARTED"},
+            {"file": "d.toml", "status": "CHECKED", "output_dir": "runs/d"},
+        ],
+    })
+    old_path.write_text(old_raw)
+    assert main(["status", str(old_dir), "--json"]) == 0
+    old_data = _json_out(capsys)
+    assert old_data["status"] == "COMPLETED_WITH_FAILURES"
+    assert [t["liveness"] for t in old_data["tasks"]] == [None, None, None, None]
+    assert main(["status", str(old_dir)]) == 0
+    assert "Liveness" not in capsys.readouterr().out
+    assert old_path.read_text() == old_raw

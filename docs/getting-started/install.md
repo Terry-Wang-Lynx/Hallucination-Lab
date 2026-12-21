@@ -19,18 +19,17 @@ hl doctor
 
 ```text
 Install Hallucination Lab without running any design task.
-Check Linux, uv, Python 3.12, the NVIDIA driver, and GPU availability.
-Reuse an existing checkout or clone
-https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
+Check Linux, uv, Python 3.12, the NVIDIA driver, and GPU availability. Reuse a
+local checkout or clone https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
 
-If .venv exists, activate it and run `hl doctor`. If it reports Ready, reuse
-it and skip installation. For static checks only, skip both resource paths.
-For a full setup, verify the GPU, HL_AF3_ENV and HL_WEIGHTS_PATH. Ask only for
-missing paths and stop if the required resources are unavailable.
+If .venv exists, activate it and run `hl doctor --json`. If `status` is Ready,
+reuse it. For static checks only, skip both resource paths. Otherwise verify
+the GPU, HL_AF3_ENV, and HL_WEIGHTS_PATH, ask only for missing paths, and stop
+if required resources are unavailable.
 
-If installation is needed, run `bash install.sh` once from the repository root,
-then `source .venv/bin/activate` and `hl doctor`. Fix project-local issues and re-check. Report readiness,
-install directory, available backends, and any remaining gaps.
+When installation is needed, run `bash install.sh` from the repository root,
+activate .venv, and re-run `hl doctor --json`. Report `status`, install
+directory, `native`/`cuda`, and `message`.
 ```
 
 </details>
@@ -39,7 +38,7 @@ install directory, available backends, and any remaining gaps.
 
 ## Check your environment
 
-`hl doctor` is read-only and never allocates GPU memory. Pass `--model-path /path/to/af3.bin` to test another checkpoint without changing saved paths. On a cluster, run it on an allocated GPU node.
+`hl doctor` is read-only and never allocates GPU memory. Pass `--model-path /path/to/af3.bin` to test another checkpoint without changing saved paths, or `--json` for structured fields (`status`, `native`, `cuda`, `weights_path`, `message`). On a cluster, run it on an allocated GPU node.
 
 ```bash
 source .venv/bin/activate
@@ -49,7 +48,7 @@ hl doctor
 **AI prompt · Check environment**
 
 ```text
-Activate .venv in the Hallucination Lab repository root and run `hl doctor` (read-only). Report the status line, Native/CUDA availability, weights path, and message without modifying files or starting a run.
+Activate .venv in the Hallucination Lab repository root and run `hl doctor --json` (read-only). Report `status`, `native`, `cuda`, `weights_path`, and `message` without modifying files or starting a run.
 ```
 
 | Status | Next step |
