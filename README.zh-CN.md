@@ -62,6 +62,8 @@ HL_WEIGHTS_PATH，只询问缺少的路径。必要资源不足时停下并说�
 
 ## 使用方法
 
+<p align="center"><img src="docs/assets/workflow.png" width="100%" alt="确定设计目标和损失函数后，运行 Hallucination。之后可按需进行逆折叠和筛选。"></p>
+
 ### 运行示例
 
 先用自带的 [De novo Design](examples/denovo/README.zh-CN.md) 示例试跑一次。

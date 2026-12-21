@@ -103,6 +103,8 @@ hl run my-sbp.toml
 
 后续三维预测、双态耦合逆折叠与筛选为外部流程，使用 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) 与 [LASErMPNN](https://github.com/polizzilab/LASErMPNN)，详见[方法原理](method.zh-CN.md)与[公开统计](data/README.zh-CN.md)。
 
+逆折叠推荐使用 [LigandMPNN](https://github.com/dauparas/LigandMPNN) 或 [LASErMPNN](https://github.com/polizzilab/LASErMPNN)。
+
 ## 参考资料
 
 - [AlphaFold 3](https://github.com/google-deepmind/alphafold3)（[Abramson et al., *Nature*, 2024](https://doi.org/10.1038/s41586-024-07487-w)）与 [LASErMPNN](https://github.com/polizzilab/LASErMPNN)（[论文](https://doi.org/10.1038/s41586-026-10670-w)）。

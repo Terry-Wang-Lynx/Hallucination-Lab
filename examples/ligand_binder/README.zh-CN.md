@@ -89,6 +89,8 @@ hl run my-ligand_binder.toml
 
 > **AI 提示词 · 查询状态并解读报告：** 对我的输出目录运行 `hl status`，再读取 `report.md` 和 `sequences.fasta`。汇报运行状态、实际目录、**Final** 与 **Best** 的步数和评分以及两条序列是否一致；只读查看，不要启动、续跑或修改任务。
 
+逆折叠推荐使用 [LigandMPNN](https://github.com/dauparas/LigandMPNN) 或 [LASErMPNN](https://github.com/polizzilab/LASErMPNN)。
+
 ## 参考资料
 
 - 内置咖啡因配体定义来自 RCSB CCD [CFF](https://www.rcsb.org/ligand/CFF)。

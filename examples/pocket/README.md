@@ -90,6 +90,8 @@ The first run writes to `runs/my-pocket/`. Running the same name again without `
 
 > **AI prompt · Check status and explain report:** Run `hl status` on my output directory, then read `report.md` and `sequences.fasta`. Summarize the status, actual directory, **Final** and **Best** steps and scores, and whether their sequences match. Read-only; do not start, resume, or modify any run.
 
+For inverse folding, we recommend [LigandMPNN](https://github.com/dauparas/LigandMPNN) or [LASErMPNN](https://github.com/polizzilab/LASErMPNN).
+
 ## References
 
 - Built-in NTF2-like scaffold (`hcy129_mpnn5`) and cortisol complex from RCSB PDB [8UQF](https://www.rcsb.org/structure/8UQF) ([Lee et al., *Nature Communications*, 2026](https://doi.org/10.1038/s41467-026-70953-8)), cortisol from RCSB CCD [HCY](https://www.rcsb.org/ligand/HCY).
