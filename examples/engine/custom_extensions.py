@@ -1,33 +1,4 @@
-r"""Example custom loss and optimizer for the Python API and CLI.
-
-Shows how to implement ``LossProtocol`` (``ContactEntropyLoss``) and
-``OptimizerProtocol`` (``ClippedRMSPropOptimizer``), including state
-serialization for checkpoint and resume.
-
-Run from the source repository root with ``PYTHONPATH="$PWD"``; the wheel does
-not include ``examples/``.
-
-CLI example:
-    PYTHONPATH="$PWD" hallucination-lab check --operation run \
-        --config examples/engine/custom_extensions.toml \
-        --set 'model.weights_path="/path/to/af3.bin"' \
-        --loss-impl examples.engine.custom_extensions:build_contact_loss \
-        --optimizer-impl examples.engine.custom_extensions:build_clipped_rmsprop
-
-Python API example:
-    from hallucination_lab import ExtensionBindings, ExtensionRef, Request, check
-    receipt = check(
-        Request(
-            operation="check",
-            inputs={"target_operation": "run", "config_path": "examples/engine/custom_extensions.toml"},
-            overrides={"model": {"weights_path": "/path/to/af3.bin"}},
-        ),
-        extensions=ExtensionBindings(
-            opt_loss=ExtensionRef("examples.engine.custom_extensions:build_contact_loss"),
-            optimizer=ExtensionRef("examples.engine.custom_extensions:build_clipped_rmsprop"),
-        ),
-    )
-"""
+"""An importable loss and optimizer for custom_extensions.toml."""
 
 from __future__ import annotations
 
@@ -334,7 +305,7 @@ def build_clipped_rmsprop(
     eps: float = 1e-8,
     clip_norm: float = 5.0,
 ) -> ClippedRMSPropOptimizer:
-    """Factory entrypoint for CLI ``--optimizer-impl`` / Python ``ExtensionRef``."""
+    """Build the optimizer for an ``ExtensionRef``."""
     return ClippedRMSPropOptimizer(
         learning_rate=learning_rate,
         decay=decay,

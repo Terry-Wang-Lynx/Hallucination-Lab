@@ -13,6 +13,7 @@ from hallucination_lab.applications.pocket.structure import (
     distance_to_af3_bin,
     extract_reference_scaffold_pairs,
 )
+from hallucination_lab.contracts import ErrorCode, HallucinationLabError
 
 # 14-residue synthetic scaffold: pos 1=GLY, pos 7=SER, pos 14=ALA (seqsep >= 6 between 1, 7, 14).
 # Coordinates along x-axis:
@@ -68,10 +69,11 @@ def _pdb_atom(
     chain_id: str,
     seq_id: int,
     x: float,
+    icode: str = " ",
 ) -> str:
     return (
         f"ATOM  {atom_id:5d} {atom_name:<4s}{alt_id:1s}{comp_id:>3s} "
-        f"{chain_id:1s}{seq_id:4d}    {x:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00 20.00           C\n"
+        f"{chain_id:1s}{seq_id:4d}{icode:1s}   {x:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00 20.00           C\n"
     )
 
 
@@ -154,6 +156,37 @@ class ReferenceScaffoldParsingTest(unittest.TestCase):
         intact = "".join(base_atoms + [ala_cb]) + "END\n"
         missing_cb = "".join(base_atoms) + "END\n"
         self._assert_synthetic_format(".pdb", intact, missing_cb)
+
+    def test_pdb_insertion_code_rejected_in_both_orders(self) -> None:
+        base = _pdb_atom(1, "CA", " ", "GLY", "A", 1, 0.0)
+        res_10 = _pdb_atom(2, "CB", " ", "ALA", "A", 10, 6.0)
+        res_10a = _pdb_atom(3, "CB", " ", "ALA", "A", 10, 12.0, icode="A")
+        for order, records in (
+            ("10_then_10A", (base, res_10, res_10a)),
+            ("10A_then_10", (base, res_10a, res_10)),
+        ):
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as td:
+                p = Path(td) / f"{order}.pdb"
+                p.write_text("".join(records) + "END\n", encoding="utf-8")
+                with self.assertRaises(HallucinationLabError) as ctx:
+                    extract_reference_scaffold_pairs(p, {"A": _SYNTH_SEQ})
+                diag = ctx.exception.diagnostic
+                self.assertEqual(diag.code, ErrorCode.CONFIG)
+                self.assertEqual(diag.field, "reference_structure")
+                self.assertIn("chain 'A'", diag.message)
+                self.assertIn("10A", diag.message)
+
+    def test_pdb_unselected_chain_insertion_code_ignored(self) -> None:
+        records = (
+            _pdb_atom(1, "CA", " ", "GLY", "X", 1, 0.0),
+            _pdb_atom(2, "CB", " ", "ALA", "X", 10, 6.0),
+            _pdb_atom(3, "CB", " ", "ALA", "Z", 10, 12.0, icode="A"),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "mapped.pdb"
+            p.write_text("".join(records) + "END\n", encoding="utf-8")
+            pairs = extract_reference_scaffold_pairs(p, {"A": _SYNTH_SEQ}, chain_map={"A": "X"})
+        self.assertEqual(pairs, [["A", 1, "A", 10, distance_to_af3_bin(6.0)]])
 
     def test_mmcif_multimodel_uses_first_model_only(self) -> None:
         # Model 1: (1, 7) d=9.0 -> bin 22; (7, 14) d=7.5 -> bin 17; (1, 14) d=16.5 > 15.0 excluded.

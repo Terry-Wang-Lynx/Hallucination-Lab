@@ -8,17 +8,16 @@ boundaries so comparisons across steps have a consistent meaning.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from enum import Enum
-import math
+from functools import partial
 from typing import Any, Callable, Mapping
 
 from hallucination_lab.contracts import (
-    Diagnostic,
     DiffDeclaration,
     ErrorCode,
     FloatArray,
-    HallucinationLabError,
     LossInput,
     LossMetadata,
     LossOutput,
@@ -26,9 +25,12 @@ from hallucination_lab.contracts import (
     StateId,
     StateLossView,
     canonical_typed_json_equal,
-    validate_canonical_json_mapping,
 )
+from hallucination_lab.contracts.base import make_error
 from hallucination_lab.engine.adapter_checks import _normalize_dtype_name
+
+_metadata_error = partial(make_error, ErrorCode.CONTRACT, "loss.metadata")
+_output_error = partial(make_error, ErrorCode.CONTRACT, "loss.output")
 
 
 def _is_non_blank_str(value: Any) -> bool:
@@ -36,139 +38,41 @@ def _is_non_blank_str(value: Any) -> bool:
 
 
 def validate_loss_metadata(metadata: LossMetadata) -> None:
-    """Validate mandatory Loss extension identity and comparability metadata."""
     if not isinstance(metadata, LossMetadata):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.metadata",
-                field="metadata",
-                impact="Loss must declare LossMetadata.",
-                message=f"Expected LossMetadata, got {type(metadata).__name__}.",
-            )
-        )
-    for field_name in ("loss_id", "loss_version", "comparability_scope"):
-        val = getattr(metadata, field_name, None)
-        if not _is_non_blank_str(val):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="loss.metadata",
-                    field=field_name,
-                    impact=f"LossMetadata.{field_name} must be a non-empty non-blank string.",
-                    message=f"LossMetadata.{field_name} must be a non-empty non-blank str.",
-                )
-            )
-    if (
-        not isinstance(metadata.direction, str)
-        or isinstance(metadata.direction, Enum)
-        or metadata.direction not in ("minimize", "maximize")
-    ):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.metadata",
-                field="direction",
-                impact="Loss evaluation direction is invalid.",
-                message="LossMetadata.direction must be 'minimize' or 'maximize'.",
-            )
-        )
+        raise _metadata_error("metadata", "Expected LossMetadata.")
+    for field in ("loss_id", "loss_version", "comparability_scope"):
+        if not _is_non_blank_str(getattr(metadata, field)):
+            raise _metadata_error(field, f"{field} must be a nonblank string.")
+    if metadata.direction not in ("minimize", "maximize"):
+        raise _metadata_error("direction", "Expected minimize or maximize.")
     if not isinstance(metadata.diff_declaration, DiffDeclaration):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.metadata",
-                field="diff_declaration",
-                impact="LossMetadata.diff_declaration must be a DiffDeclaration.",
-                message=f"Expected DiffDeclaration, got {type(metadata.diff_declaration).__name__}.",
-            )
-        )
-    if not isinstance(metadata.term_descriptions, Mapping):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.metadata",
-                field="term_descriptions",
-                impact="Loss must declare all reported term names and meanings.",
-                message="term_descriptions must be a mapping from term name to description.",
-            )
-        )
-    for term_name, desc in metadata.term_descriptions.items():
-        if not _is_non_blank_str(term_name):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="loss.metadata",
-                    field="term_descriptions",
-                    impact="Invalid term name in LossMetadata.",
-                    message="Term name must be a non-empty non-blank str.",
-                )
-            )
-        if not _is_non_blank_str(desc):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="loss.metadata",
-                    field="term_descriptions",
-                    impact="Every declared loss term requires a non-empty non-blank description.",
-                    message="Loss term description must be a non-empty non-blank str.",
-                )
-            )
-    try:
-        validate_canonical_json_mapping(metadata.params, field="params")
-    except (TypeError, ValueError) as exc:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.metadata",
-                field="params",
-                impact="Loss params must be finite JSON-serializable metadata for reproducibility.",
-                message=f"LossMetadata.params is not finite JSON-serializable: {exc}",
-            )
-        ) from exc
+        raise _metadata_error("diff_declaration", "Expected DiffDeclaration.")
+    if not isinstance(metadata.term_descriptions, Mapping) or not all(
+        _is_non_blank_str(key) and _is_non_blank_str(value)
+        for key, value in metadata.term_descriptions.items()
+    ):
+        raise _metadata_error("term_descriptions", "Term names and descriptions must be nonblank strings.")
+    # LossMetadata already froze and checked the JSON values at construction.
+    if not isinstance(metadata.params, Mapping):
+        raise _metadata_error("params", "Loss parameters must be a mapping.")
 
 
 def validate_loss_protocol(loss_fn: Any) -> LossMetadata:
-    """Verify that ``loss_fn`` satisfies ``LossProtocol`` and carries valid metadata."""
-    if not isinstance(loss_fn, LossProtocol):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.protocol",
-                field="loss_fn",
-                impact="Custom loss does not implement required LossProtocol.",
-                message=f"Expected LossProtocol (metadata + compute), got {type(loss_fn).__name__}.",
-            )
-        )
-    meta = loss_fn.metadata
+    if not callable(getattr(loss_fn, "compute", None)):
+        raise _metadata_error("loss_fn", "Expected a loss with metadata and compute.")
+    meta = getattr(loss_fn, "metadata", None)
     validate_loss_metadata(meta)
     return meta
 
 
 def _check_scalar_finite_host(name: str, value: Any) -> float:
-    import numpy as np  # noqa: PLC0415
-
-    arr = np.asarray(value)
-    if arr.shape != ():
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.output",
-                field=name,
-                impact="Loss scalar output must have shape ().",
-                message=f"{name} must be a scalar with shape (), got shape {arr.shape}.",
-            )
-        )
-    scalar = float(arr.item())
+    scalar = float(value)
     if not math.isfinite(scalar):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.EXECUTION,
-                phase="loss.output",
-                field=name,
-                impact="Non-finite loss value detected on host.",
-                message=f"{name} is non-finite ({scalar!r}); silent fallback is forbidden.",
-            )
+        raise make_error(
+            ErrorCode.EXECUTION,
+            "loss.output",
+            name,
+            f"{name} is non-finite ({scalar!r}).",
         )
     return scalar
 
@@ -200,104 +104,32 @@ def validate_loss_output(
     (no tracer-to-host conversions or tracer-dependent Python branching).
     """
     if not isinstance(output, LossOutput):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.output",
-                field="loss_output",
-                impact="Loss.compute returned an invalid object.",
-                message=f"Expected LossOutput, got {type(output).__name__}.",
-            )
+        raise _output_error(
+            "loss_output",
+            f"Expected LossOutput, got {type(output).__name__}.",
+            impact="Loss.compute returned an invalid object.",
         )
-    validate_loss_metadata(output.metadata)
+
     if isinstance(expected_metadata, CallbackMetadata):
         expected_metadata = expected_metadata.with_terms(output.terms)
-    if expected_metadata is not None and (
-        output.metadata != expected_metadata
-        or not canonical_typed_json_equal(output.metadata.params, expected_metadata.params)
-    ):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.output",
-                field="metadata",
-                impact="LossOutput.metadata disagrees with LossProtocol.metadata.",
-                message="LossOutput.metadata must exactly match loss_fn.metadata.",
-            )
-        )
-
-    total_shape = getattr(output.total_loss, "shape", None)
-    if total_shape != ():
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.output",
-                field="total_loss",
-                impact="total_loss must be a 0-D scalar.",
-                message=f"total_loss must have shape (), got {total_shape!r}.",
-            )
-        )
-    if expected_dtype is not None:
-        total_dtype = getattr(output.total_loss, "dtype", None)
-        actual_name = None if total_dtype is None else _normalize_dtype_name(total_dtype)
-        expected_name = _normalize_dtype_name(expected_dtype)
-        if actual_name != expected_name:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="loss.output",
-                    field="total_loss.dtype",
-                    impact="Silent loss precision mismatch is forbidden.",
-                    message=(
-                        f"total_loss dtype mismatch: got {actual_name!r}, "
-                        f"expected {expected_name!r}."
-                    ),
-                )
-            )
-
-    declared_terms = set(output.metadata.term_descriptions.keys())
-    reported_terms = set(output.terms.keys())
-    if reported_terms != declared_terms:
-        undeclared = sorted(reported_terms - declared_terms)
-        missing = sorted(declared_terms - reported_terms)
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="loss.output",
-                field="terms",
-                impact="Loss terms must exactly match LossMetadata.term_descriptions.",
-                message=f"Loss term mismatch: undeclared={undeclared}, missing={missing}.",
-            )
-        )
-
-    for term_name, term_val in output.terms.items():
-        term_shape = getattr(term_val, "shape", None)
-        if term_shape != ():
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="loss.output",
-                    field=f"terms.{term_name}",
-                    impact="Every reported loss term must be a 0-D scalar.",
-                    message=f"terms[{term_name!r}] must have shape (), got {term_shape!r}.",
-                )
-            )
-
-    if check_finite:
-        _check_scalar_finite_host("total_loss", output.total_loss)
-        for term_name, term_val in output.terms.items():
-            _check_scalar_finite_host(f"terms.{term_name}", term_val)
-
-
-def check_loss_comparability(a: LossMetadata, b: LossMetadata) -> bool:
-    """Return True iff two ``LossMetadata`` objects define a comparable scoring scale."""
-    return (
-        a.loss_id == b.loss_id
-        and a.loss_version == b.loss_version
-        and a.comparability_scope == b.comparability_scope
-        and a.direction == b.direction
-        and canonical_typed_json_equal(a.params, b.params)
-    )
+    if expected_metadata is None:
+        validate_loss_metadata(output.metadata)
+    elif output.metadata is not expected_metadata:
+        if output.metadata != expected_metadata or not canonical_typed_json_equal(
+            output.metadata.params, expected_metadata.params
+        ):
+            raise _output_error("metadata", "LossOutput.metadata must match loss_fn.metadata.")
+    if output.terms.keys() != output.metadata.term_descriptions.keys():
+        raise _output_error("terms", "Loss terms must match the declared term names.")
+    for name, value in [("total_loss", output.total_loss), *output.terms.items()]:
+        if getattr(value, "shape", None) != ():
+            raise _output_error(name, f"{name} must have scalar shape ().")
+        if expected_dtype is not None:
+            actual = _normalize_dtype_name(getattr(value, "dtype", None))
+            if actual != _normalize_dtype_name(expected_dtype):
+                raise _output_error(f"{name}.dtype", f"{name}: expected {expected_dtype}, got {actual}.")
+        if check_finite:
+            _check_scalar_finite_host(name, value)
 
 
 class FunctionalLoss(LossProtocol):
@@ -323,7 +155,7 @@ class FunctionalLoss(LossProtocol):
             terms=dict(terms),
             metadata=self._metadata,
         )
-        validate_loss_output(out, expected_metadata=self._metadata, check_finite=False)
+
         return out
 
 
@@ -348,12 +180,8 @@ def compute_loss(
 
 def extract_host_loss_scalars(output: LossOutput) -> tuple[float, dict[str, float]]:
     """Detach scalar loss & term values to pure Python floats on host with finiteness checks."""
-    validate_loss_output(output, check_finite=False)
     total = _check_scalar_finite_host("total_loss", output.total_loss)
-    terms = {
-        k: _check_scalar_finite_host(f"terms.{k}", v)
-        for k, v in output.terms.items()
-    }
+    terms = {k: _check_scalar_finite_host(f"terms.{k}", v) for k, v in output.terms.items()}
     return total, terms
 
 

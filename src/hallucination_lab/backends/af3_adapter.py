@@ -1,7 +1,6 @@
 """Run the AlphaFold 3 trunk and distogram head through JAX or CUDA.
 
-AF3Adapter.forward packs inputs and _forward_prepacked_diff chooses the
-execution path. Both CUDA profiles use _try_run_fast_cuda_prepacked.
+Both packed and unpacked inputs use the same dispatcher. Both CUDA profiles use _try_run_fast_cuda_prepacked.
 Unsupported calls record the reason for falling back to JAX. The configured
 kernel policy and actual execution counters describe different things.
 
@@ -24,8 +23,10 @@ from collections import OrderedDict
 import copy
 import dataclasses
 import hashlib
+import math
 from pathlib import Path
 import sys
+import threading
 from typing import Any, Final, Mapping
 
 from hallucination_lab.contracts import configure_deterministic_xla_flags
@@ -75,14 +76,12 @@ from hallucination_lab.contracts import (
     PrecisionTier,
     RecycleGradMode,
     StateForwardOutput,
-    StateId,
     StateStepFeatures,
+    StateTopologyMap,
     StepAtomMap,
-    VALID_EXECUTION_MODES,
     VALID_MSA_SAMPLING_MODES,
     aggregate_diff_declarations,
     build_af3_effective_kernel_policy_from_precision,
-    resolve_default_precision_tier,
     resolve_execution_plan,
     resolve_tier_and_implementation,
     sha256_canonical_json,
@@ -98,6 +97,7 @@ from hallucination_lab.engine.pytree import (
     IdentityNumeric,
     StepFeaturesAux,
     StepFeaturesDiff,
+    StepFeaturesMeta,
     dtype_from_name,
     pack_atom_features,
     pack_identity,
@@ -110,51 +110,33 @@ EXPECTED_TRUNK_DISTOGRAM_SCOPE_COUNT: Final[int] = 173
 AF3_REFERENCE_COMMIT: Final[str] = "b2f3d45fbfcacc5183bd5345d15df93571b8437f"
 
 
-# ---------------------------------------------------------------------------
-# Strict AF3 precision policy validation
-# ---------------------------------------------------------------------------
-
-def validate_af3_precision_policy(precision_policy: PrecisionPolicy) -> None:
-    """Strictly validate that ``precision_policy`` is genuinely executable on AF3 trunk.
-
-    Rejects ``float64`` storage/compute/output/param configs so AF3Adapter never
-    accepts ``fp64_unit`` while silently computing in ``float32``.
-    """
-    validate_af3_precision_policy_contract(precision_policy)
-
-
-# ---------------------------------------------------------------------------
-# Parameter loading and 173-scope trunk/distogram parameter pruning
-# ---------------------------------------------------------------------------
-
 def _is_trunk_or_distogram_scope(scope: str) -> bool:
     """Return True iff ``scope`` belongs strictly to AF3 Trunk or DistogramHead."""
-    if scope == "diffuser/distogram_head/half_logits" or scope.startswith("diffuser/distogram_head/"):
-        return True
-    if scope.startswith("diffuser/evoformer_conditioning"):
-        return True
-    if scope == "diffuser/evoformer" or scope.startswith("diffuser/evoformer/"):
-        return True
-    return False
+    return scope == "diffuser/evoformer" or scope.startswith((
+        "diffuser/distogram_head/", "diffuser/evoformer_conditioning", "diffuser/evoformer/",
+    ))
 
 
-@dataclasses.dataclass(frozen=True, kw_only=True)
+@dataclasses.dataclass(kw_only=True)
 class LoadedAF3Params:
-    """Pruned 173-scope AF3 Trunk + Distogram parameters and provenance digests."""
+    """Share one set of parameters across all views of the same weights."""
 
-    params: hk.Params
-    scope_count: int
-    tensor_count: int
-    dtype_histogram: Mapping[str, int]
-    identifier_hex: str
+    precision_policy: PrecisionPolicy
     weights_digest: str
     model_digest: str
-    precision_policy: PrecisionPolicy
-    source_model_path: str | None = None
-    source_model_name: str | None = None
+    source_model_path: Path
+    source_model_name: str | None
     fast_cuda_bundle: Any = None
     fast_cuda_fallback_reason: str | None = None
-    _lazy_params_box: list[Any] | None = dataclasses.field(default=None, compare=False, repr=False)
+    params: hk.Params | None = None
+
+    def jax_params(self) -> hk.Params:
+        """CUDA needs the JAX copy only on a fallback."""
+        if self.params is None:
+            self.params, _, _ = _stream_af3_jax_params(
+                self.source_model_path, self.precision_policy, model_name=self.source_model_name,
+            )
+        return self.params
 
 
 def _stream_af3_jax_params(
@@ -162,13 +144,10 @@ def _stream_af3_jax_params(
     precision_policy: PrecisionPolicy,
     *,
     model_name: str | None = None,
-) -> tuple[dict[str, dict[str, jax.Array]], int, int, dict[str, int], str, str, str]:
+) -> tuple[hk.Params, str, str]:
+    from .cuda_runtime import resolve_af3_model_files
+
     path = Path(model_path)
-    if not path.exists():
-        raise FileNotFoundError(f"AF3 weights path does not exist: {path}")
-
-    from hallucination_lab.backends.cuda_runtime import resolve_af3_model_files  # noqa: PLC0415
-
     model_files, is_compressed = resolve_af3_model_files(path, model_name=model_name)
 
     raw_params: dict[str, dict[str, np.ndarray]] = {}
@@ -196,81 +175,23 @@ def _stream_af3_jax_params(
             f"scopes, got {scope_count} from {path}."
         )
 
+    from ..environment import file_versions
+
     storage_mode = precision_policy.model_weights_storage_dtype
-    target_upcast_dtype = jnp.float32 if storage_mode == "float32" else None
-
-    hasher = hashlib.sha256()
-    hasher.update(identifier_bytes)
-    jax_params: dict[str, dict[str, jax.Array]] = {}
-    dtype_counts: dict[str, int] = {}
-    tensor_count = 0
-
-    for scope in sorted(raw_params):
-        inner: dict[str, jax.Array] = {}
-        for name in sorted(raw_params[scope]):
-            arr_np = raw_params[scope][name]
-            jarr = jnp.asarray(arr_np)
-            if target_upcast_dtype is not None and jarr.dtype != target_upcast_dtype:
-                jarr = jarr.astype(target_upcast_dtype)
-
-            raw_cpu = np.asarray(arr_np)
-            if target_upcast_dtype == jnp.float32 and raw_cpu.dtype != np.float32:
-                raw_cpu = raw_cpu.astype(np.float32)
-            hasher.update(scope.encode("utf-8"))
-            hasher.update(b"\x00")
-            hasher.update(name.encode("utf-8"))
-            hasher.update(b"\x00")
-            hasher.update(str(raw_cpu.shape).encode("utf-8"))
-            hasher.update(str(raw_cpu.dtype).encode("utf-8"))
-            hasher.update(np.ascontiguousarray(raw_cpu).view(np.uint8).tobytes())
-
-            dname = str(jarr.dtype)
-            dtype_counts[dname] = dtype_counts.get(dname, 0) + 1
-            tensor_count += 1
-            inner[name] = jarr
-        jax_params[scope] = inner
-
-    identifier_hex = identifier_bytes.hex()
-    weights_digest = hasher.hexdigest()
+    dtype = jnp.float32 if storage_mode == "float32" else None
+    jax_params = {
+        scope: {name: jnp.asarray(arr, dtype=dtype) for name, arr in tensors.items()}
+        for scope, tensors in raw_params.items()
+    }
+    # Use the same file identity as the resident cache. No second CPU copy of model tensors.
+    weights_digest = sha256_canonical_json(file_versions(model_files))
     model_digest = sha256_canonical_json({
         "af3_reference_commit": AF3_REFERENCE_COMMIT,
-        "identifier_hex": identifier_hex,
-        "scope_count": scope_count,
-        "tensor_count": tensor_count,
-        "dtype_histogram": dtype_counts,
+        "identifier_hex": identifier_bytes.hex(),
         "weights_storage_dtype": storage_mode,
         "weights_digest": weights_digest,
     })
-    return (
-        jax_params,
-        scope_count,
-        tensor_count,
-        dtype_counts,
-        identifier_hex,
-        weights_digest,
-        model_digest,
-    )
-
-
-def ensure_jax_params(loaded_params: LoadedAF3Params) -> hk.Params:
-    """Return JAX Haiku params, streaming lazily from ``source_model_path`` only on fallback."""
-    if loaded_params.params:
-        return loaded_params.params
-    box = loaded_params._lazy_params_box
-    if box is not None and len(box) > 0:
-        return box[0]
-    if not loaded_params.source_model_path:
-        raise RuntimeError(
-            "LoadedAF3Params has empty JAX params and no source_model_path for lazy fallback."
-        )
-    jax_params, *_ = _stream_af3_jax_params(
-        loaded_params.source_model_path,
-        loaded_params.precision_policy,
-        model_name=loaded_params.source_model_name,
-    )
-    if box is not None:
-        box.append(jax_params)
-    return jax_params
+    return jax_params, weights_digest, model_digest
 
 
 def load_af3_distogram_params(
@@ -282,42 +203,18 @@ def load_af3_distogram_params(
     fast_cuda_dir: str | Path | None = None,
     fast_cuda_disable_reason: str | None = None,
 ) -> LoadedAF3Params:
-    """Stream AF3 weights and keep ONLY the 173 Trunk + Distogram Haiku scopes.
-
-    Args:
-      model_path: Path to an ``af3.bin`` / ``af3.bin.zst`` file OR a model
-        directory containing AF3 weights.
-      precision_policy: Explicit supported AF3 storage & compute precision contract.
-      model_name: Optional model name when ``model_path`` is a directory with
-        multiple models.
-      implementation: Optional implementation (defaults from ``precision_policy.tier``).
-    """
-    validate_af3_precision_policy(precision_policy)
+    """Select the requested model and defer its JAX copy if a CUDA bundle is available."""
+    validate_af3_precision_policy_contract(precision_policy)
     _, eff_impl = resolve_tier_and_implementation(
         precision_tier=precision_policy.tier,
         implementation=implementation,
     )
     path = Path(model_path)
-    if not path.exists():
-        raise FileNotFoundError(f"AF3 weights path does not exist: {path}")
+    reason = fast_cuda_disable_reason
+    if eff_impl in CUDA_IMPLEMENTATIONS and reason is None:
+        from .cuda_runtime import try_resolve_verified_bundle
 
-    from hallucination_lab.backends.cuda_runtime import (  # noqa: PLC0415
-        resolve_af3_model_files,
-        try_resolve_verified_bundle,
-    )
-
-    # Validate & select the actual model file(s) up front so explicit/invalid model_name
-    # behaves identically across CUDA and JAX paths (never silently loads default af3.bin).
-    resolve_af3_model_files(path, model_name=model_name)
-
-    fast_fallback_reason: str | None = None
-    if eff_impl in CUDA_IMPLEMENTATIONS:
-        if fast_cuda_disable_reason is not None:
-            bundle, reason = None, str(fast_cuda_disable_reason)
-        else:
-            bundle, reason = try_resolve_verified_bundle(
-                path, model_name=model_name, fast_cuda_dir=fast_cuda_dir
-            )
+        bundle, reason = try_resolve_verified_bundle(path, model_name=model_name, fast_cuda_dir=fast_cuda_dir)
         if bundle is not None:
             weights_digest = sha256_canonical_json({
                 "backend": "hl_cuda_r10",
@@ -333,51 +230,16 @@ def load_af3_distogram_params(
                 "fwd_lib_sha256": bundle.fwd_lib_sha256,
             })
             return LoadedAF3Params(
-                params={},
-                scope_count=EXPECTED_TRUNK_DISTOGRAM_SCOPE_COUNT,
-                tensor_count=0,
-                dtype_histogram={"cuda_hl_r10_bundle": 1},
-                identifier_hex=bundle.checkpoint_sha256[:32],
-                weights_digest=weights_digest,
-                model_digest=model_digest,
-                precision_policy=precision_policy,
-                source_model_path=str(path),
-                source_model_name=model_name,
-                fast_cuda_bundle=bundle,
-                fast_cuda_fallback_reason=None,
-                _lazy_params_box=[],
+                weights_digest=weights_digest, model_digest=model_digest, precision_policy=precision_policy,
+                source_model_path=path, source_model_name=model_name, fast_cuda_bundle=bundle,
             )
-        fast_fallback_reason = reason
 
-    (
-        jax_params,
-        scope_count,
-        tensor_count,
-        dtype_counts,
-        identifier_hex,
-        weights_digest,
-        model_digest,
-    ) = _stream_af3_jax_params(path, precision_policy, model_name=model_name)
+    params, weights_digest, model_digest = _stream_af3_jax_params(path, precision_policy, model_name=model_name)
     return LoadedAF3Params(
-        params=jax_params,
-        scope_count=scope_count,
-        tensor_count=tensor_count,
-        dtype_histogram=dtype_counts,
-        identifier_hex=identifier_hex,
-        weights_digest=weights_digest,
-        model_digest=model_digest,
-        precision_policy=precision_policy,
-        source_model_path=str(path),
-        source_model_name=model_name,
-        fast_cuda_bundle=None,
-        fast_cuda_fallback_reason=fast_fallback_reason,
-        _lazy_params_box=None,
+        params=params, weights_digest=weights_digest, model_digest=model_digest, precision_policy=precision_policy,
+        source_model_path=path, source_model_name=model_name, fast_cuda_fallback_reason=reason,
     )
 
-
-# ---------------------------------------------------------------------------
-# Lightweight official-compatible views for AF3 trunk submodules
-# ---------------------------------------------------------------------------
 
 def _to_af3_gather_info(g: GatherInfoNumeric) -> af3_atom_layout.GatherInfo:
     return af3_atom_layout.GatherInfo(
@@ -475,42 +337,14 @@ def _build_trunk_batch_shim(
     )
 
 
-def _set_use_glu_kernel_recursive(cfg: Any, use_glu_kernel: bool) -> None:
-    """Recursively set exposed ``use_glu_kernel`` fields on nested AF3 BaseConfig nodes.
-
-    Applies to ``Evoformer.Config`` submodules (``pairformer``, ``msa_stack``,
-    ``template``); does NOT modify official ``diffusion_transformer.transition_block``
-    used by ``atom_cross_att_encoder``, whose default ``use_glu_kernel=True`` is not
-    exposed as a ``BaseConfig`` field.
-    """
-    if not isinstance(cfg, base_config.BaseConfig):
-        return
+def _glu_settings(cfg: base_config.BaseConfig, prefix: str = "evoformer"):
+    """Visit exposed GLU settings, including nested submodules."""
     for field in dataclasses.fields(cfg):
+        path = f"{prefix}.{field.name}"
         if field.name == "use_glu_kernel":
-            setattr(cfg, "use_glu_kernel", use_glu_kernel)
-        else:
-            val = getattr(cfg, field.name)
-            if isinstance(val, base_config.BaseConfig):
-                _set_use_glu_kernel_recursive(val, use_glu_kernel)
-
-
-def _collect_use_glu_kernel_fields(cfg: Any, prefix: str = "evoformer") -> dict[str, bool]:
-    """Collect all exposed ``use_glu_kernel`` boolean settings on nested AF3 BaseConfig nodes."""
-    found: dict[str, bool] = {}
-
-    def _walk(node: Any, path: str) -> None:
-        if not isinstance(node, base_config.BaseConfig):
-            return
-        for field in dataclasses.fields(node):
-            val = getattr(node, field.name)
-            child_path = f"{path}.{field.name}"
-            if field.name == "use_glu_kernel":
-                found[child_path] = bool(val)
-            elif isinstance(val, base_config.BaseConfig):
-                _walk(val, child_path)
-
-    _walk(cfg, prefix)
-    return dict(sorted(found.items()))
+            yield path, cfg
+        elif isinstance(child := getattr(cfg, field.name), base_config.BaseConfig):
+            yield from _glu_settings(child, path)
 
 
 def _row_major_linear_interceptor(next_f, args, kwargs, context):
@@ -533,175 +367,57 @@ def _row_major_linear_interceptor(next_f, args, kwargs, context):
     return out
 
 
-def _wrap_init_with_canonical_vjp(raw_init_jit):
-    """Canonical shared-VJP wrapper for ``_AF3InitModule`` (diff -> (target_feat, key))."""
-    def _shared_vjp_fwd(diff, aux, atoms, identity, rng_key):
-        def _only_diff(d):
-            return raw_init_jit(d, aux, atoms, identity, rng_key)
+def _with_aux_vjp(raw, num_inputs, num_fixed):
+    """Initialization and head return (output, auxiliary). Only the first inputs differentiate."""
+    def forward(*args):
+        inputs, fixed = args[:num_inputs], args[num_inputs:]
 
-        target_feat, vjp_fn, key = jax.vjp(_only_diff, diff, has_aux=True)
-        return (target_feat, key), vjp_fn
+        def apply(*xs):
+            return raw(*xs, *fixed)
+
+        out, pullback, auxiliary = jax.vjp(apply, *inputs, has_aux=True)
+        return (out, auxiliary), pullback
 
     @jax.custom_vjp
-    def _canonical(diff, aux, atoms, identity, rng_key):
-        out, _vjp_fn = _shared_vjp_fwd(diff, aux, atoms, identity, rng_key)
-        return out
+    def wrapped(*args):
+        return forward(*args)[0]
 
-    def _canonical_fwd(diff, aux, atoms, identity, rng_key):
-        return _shared_vjp_fwd(diff, aux, atoms, identity, rng_key)
+    def backward(pullback, cotangents):
+        return pullback(cotangents[0]) + (None,) * num_fixed
 
-    def _canonical_bwd(vjp_fn, ct_out):
-        ct_tf, _ct_key = ct_out
-        (ct_diff,) = vjp_fn(ct_tf)
-        return (ct_diff, None, None, None, None)
-
-    _canonical.defvjp(_canonical_fwd, _canonical_bwd)
-    return _canonical
+    wrapped.defvjp(forward, backward)
+    return wrapped
 
 
-def _wrap_one_recycle_with_canonical_vjp(raw_recycle_jit):
-    """Canonical shared-VJP wrappers for one Evoformer recycle iteration.
+def _recycle_vjp(raw, num_fixed):
+    """Both variants use the same primal linearization of the four differentiable inputs.
 
-    Returns ``(save_res_fn, remat_fn)`` that execute the EXACT same compiled
-    ``jax.vjp`` primal linearization over ``(prev_pair, prev_single, msa_q_in, tf_in)``:
-    - ``save_res_fn`` saves VJP residuals for backward (used on r=0, last_only final
-      recycle, full final recycle, remat_recycle=False, and primal-only prefix/scoring).
-    - ``remat_fn`` discards heavy inner residuals in forward and recomputes from the
-      recycle boundary inputs during backward (used on prefix recycles in full mode
-      when ``remat_recycle=True``), matching ``hk.remat`` VRAM while keeping bit-exact
-      primal parity across ``eval_forward``, ``value_and_grad``, ``full`` vs ``last_only``,
-      and ``remat_recycle=True`` vs ``False``.
+    The final pass retains the pullback. Earlier passes may retain only the
+    inputs and recompute the pullback during the backward pass.
     """
-    def _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey):
-        def _only_diff(pp, ps, mq, tf):
-            return raw_recycle_jit(pp, ps, mq, tf, aux, atoms, identity, subkey)
+    def forward(pair, single, query, target, *fixed):
+        def apply(pp, ps, mq, tf):
+            return raw(pp, ps, mq, tf, *fixed)
 
-        out, vjp_fn = jax.vjp(_only_diff, prev_pair, prev_single, msa_q_in, tf_in)
-        return out, vjp_fn
+        return jax.vjp(apply, pair, single, query, target)
 
-    @jax.custom_vjp
-    def _save_res(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey):
-        out, _vjp_fn = _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey)
-        return out
+    def primal(*args):
+        return forward(*args)[0]
 
-    def _save_res_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey):
-        return _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey)
+    def backward(pullback, cotangents):
+        return pullback(cotangents) + (None,) * num_fixed
 
-    def _save_res_bwd(vjp_fn, ct_out):
-        ct_pp, ct_ps, ct_mq, ct_tf = vjp_fn(ct_out)
-        return (ct_pp, ct_ps, ct_mq, ct_tf, None, None, None, None)
+    def save_inputs(*args):
+        return primal(*args), args
 
-    _save_res.defvjp(_save_res_fwd, _save_res_bwd)
+    def recompute(args, cotangents):
+        return backward(forward(*args)[1], cotangents)
 
-    @jax.custom_vjp
-    def _remat(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey):
-        out, _vjp_fn = _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey)
-        return out
-
-    def _remat_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey):
-        out, _vjp_fn = _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey)
-        return out, (prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey)
-
-    def _remat_bwd(saved, ct_out):
-        _out, vjp_fn = _shared_vjp_fwd(*saved)
-        ct_pp, ct_ps, ct_mq, ct_tf = vjp_fn(ct_out)
-        return (ct_pp, ct_ps, ct_mq, ct_tf, None, None, None, None)
-
-    _remat.defvjp(_remat_fwd, _remat_bwd)
-    return _save_res, _remat
-
-
-def _wrap_head_with_canonical_vjp(raw_head_jit):
-    """Canonical shared-VJP wrapper for ``_AF3HeadModule`` ((emb_pair, emb_single) -> outputs)."""
-    def _shared_vjp_fwd(emb_pair, emb_single, aux, atoms, identity):
-        def _only_diff(ep, es):
-            return raw_head_jit(ep, es, aux, atoms, identity)
-
-        out_diff, vjp_fn, out_nondiff = jax.vjp(_only_diff, emb_pair, emb_single, has_aux=True)
-        return (out_diff, out_nondiff), vjp_fn
-
-    @jax.custom_vjp
-    def _canonical(emb_pair, emb_single, aux, atoms, identity):
-        out, _vjp_fn = _shared_vjp_fwd(emb_pair, emb_single, aux, atoms, identity)
-        return out
-
-    def _canonical_fwd(emb_pair, emb_single, aux, atoms, identity):
-        return _shared_vjp_fwd(emb_pair, emb_single, aux, atoms, identity)
-
-    def _canonical_bwd(vjp_fn, ct_out):
-        ct_diff_out, _ct_nondiff_out = ct_out
-        ct_ep, ct_es = vjp_fn(ct_diff_out)
-        return (ct_ep, ct_es, None, None, None)
-
-    _canonical.defvjp(_canonical_fwd, _canonical_bwd)
-    return _canonical
-
-
-def _wrap_one_recycle_no_atoms_with_canonical_vjp(raw_recycle_jit):
-    """Canonical shared-VJP wrappers for one Evoformer recycle without unused atom inputs."""
-    def _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey):
-        def _only_diff(pp, ps, mq, tf):
-            return raw_recycle_jit(pp, ps, mq, tf, aux, identity, subkey)
-
-        out, vjp_fn = jax.vjp(_only_diff, prev_pair, prev_single, msa_q_in, tf_in)
-        return out, vjp_fn
-
-    @jax.custom_vjp
-    def _save_res(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey):
-        out, _vjp_fn = _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey)
-        return out
-
-    def _save_res_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey):
-        return _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey)
-
-    def _save_res_bwd(vjp_fn, ct_out):
-        ct_pp, ct_ps, ct_mq, ct_tf = vjp_fn(ct_out)
-        return (ct_pp, ct_ps, ct_mq, ct_tf, None, None, None)
-
-    _save_res.defvjp(_save_res_fwd, _save_res_bwd)
-
-    @jax.custom_vjp
-    def _remat(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey):
-        out, _vjp_fn = _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey)
-        return out
-
-    def _remat_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey):
-        out, _vjp_fn = _shared_vjp_fwd(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey)
-        return out, (prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey)
-
-    def _remat_bwd(saved, ct_out):
-        _out, vjp_fn = _shared_vjp_fwd(*saved)
-        ct_pp, ct_ps, ct_mq, ct_tf = vjp_fn(ct_out)
-        return (ct_pp, ct_ps, ct_mq, ct_tf, None, None, None)
-
-    _remat.defvjp(_remat_fwd, _remat_bwd)
-    return _save_res, _remat
-
-
-def _wrap_head_no_atoms_with_canonical_vjp(raw_head_jit):
-    """Canonical shared-VJP wrapper for ``_AF3HeadModule`` without unused atom inputs."""
-    def _shared_vjp_fwd(emb_pair, emb_single, aux, identity):
-        def _only_diff(ep, es):
-            return raw_head_jit(ep, es, aux, identity)
-
-        out_diff, vjp_fn, out_nondiff = jax.vjp(_only_diff, emb_pair, emb_single, has_aux=True)
-        return (out_diff, out_nondiff), vjp_fn
-
-    @jax.custom_vjp
-    def _canonical(emb_pair, emb_single, aux, identity):
-        out, _vjp_fn = _shared_vjp_fwd(emb_pair, emb_single, aux, identity)
-        return out
-
-    def _canonical_fwd(emb_pair, emb_single, aux, identity):
-        return _shared_vjp_fwd(emb_pair, emb_single, aux, identity)
-
-    def _canonical_bwd(vjp_fn, ct_out):
-        ct_diff_out, _ct_nondiff_out = ct_out
-        ct_ep, ct_es = vjp_fn(ct_diff_out)
-        return (ct_ep, ct_es, None, None)
-
-    _canonical.defvjp(_canonical_fwd, _canonical_bwd)
-    return _canonical
+    saved = jax.custom_vjp(primal)
+    saved.defvjp(forward, backward)
+    remat = jax.custom_vjp(primal)
+    remat.defvjp(save_inputs, recompute)
+    return saved, remat
 
 
 def build_effective_kernel_policy(
@@ -711,23 +427,13 @@ def build_effective_kernel_policy(
     compute_backend: ComputeBackend = "native",
     execution_mode: ExecutionMode = "auto",
     implementation: Implementation | None = None,
-    use_canonical_vjp_forward: bool = True,
     fast_cuda_info: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build pure-host metadata describing effective AF3 trunk kernel & precision configuration.
-
-    Separates compute dtype from kernel fusion and records the exact configuration scope:
-    ``PrecisionPolicy.use_glu_kernel`` controls AF3 ``Evoformer.Config`` exposed switches
-    only, while official unmodified ``atom_cross_att_encoder`` retains
-    ``diffusion_transformer.transition_block(use_glu_kernel=True)`` with
-    ``tokamax.gated_linear_unit`` default dispatch (``implementation=None``). Never
-    fabricates which concrete runtime kernel backend tokamax dispatches on a device.
-    """
-    validate_af3_precision_policy(precision_policy)
+    """Read the live Evoformer configuration for the backend execution report."""
     if evo_cfg is None:
         evo_cfg, _, _ = _build_af3_configs(precision_policy, compute_backend=compute_backend)
-    evo_glu_fields = _collect_use_glu_kernel_fields(evo_cfg)
-    if tuple(evo_glu_fields.keys()) != AF3_EVOFORMER_USE_GLU_KERNEL_CONFIG_FIELDS:
+    evo_glu_fields = {path: bool(node.use_glu_kernel) for path, node in _glu_settings(evo_cfg)}
+    if tuple(sorted(evo_glu_fields)) != AF3_EVOFORMER_USE_GLU_KERNEL_CONFIG_FIELDS:
         raise RuntimeError(
             "Live AF3 Evoformer.Config use_glu_kernel fields drifted from locked "
             "AF3_EVOFORMER_USE_GLU_KERNEL_CONFIG_FIELDS."
@@ -738,7 +444,6 @@ def build_effective_kernel_policy(
         compute_backend=compute_backend,
         execution_mode=execution_mode,
         implementation=implementation,
-        use_canonical_vjp_forward=use_canonical_vjp_forward,
         fast_cuda_info=fast_cuda_info,
     )
 
@@ -750,7 +455,7 @@ def _build_af3_configs(
     compute_backend: ComputeBackend = "native",
 ) -> tuple[af3_evoformer.Evoformer.Config, distogram_head.DistogramHead.Config, af3_model_config.GlobalConfig]:
     """Build official AF3 Trunk & Distogram configs matching ``PrecisionPolicy``."""
-    validate_af3_precision_policy(precision_policy)
+    validate_af3_precision_policy_contract(precision_policy)
     if not isinstance(num_msa, int) or isinstance(num_msa, bool) or num_msa <= 0:
         raise ValueError(f"num_msa must be a positive int, got {num_msa!r}.")
     bfloat16_mode = "all" if precision_policy.model_compute_dtype == "bfloat16" else "none"
@@ -762,7 +467,8 @@ def _build_af3_configs(
         global_cfg_kwargs["pair_attention_chunk_size"] = BALANCED_PAIR_ATTENTION_CHUNK_SIZE
     global_cfg = af3_model_config.GlobalConfig(**global_cfg_kwargs)
     evo_cfg = af3_evoformer.Evoformer.Config(num_msa=num_msa)
-    _set_use_glu_kernel_recursive(evo_cfg, precision_policy.use_glu_kernel)
+    for _, node in _glu_settings(evo_cfg):
+        node.use_glu_kernel = precision_policy.use_glu_kernel
     disto_cfg = distogram_head.DistogramHead.Config()
     return evo_cfg, disto_cfg, global_cfg
 
@@ -1283,211 +989,6 @@ def _finalize_distogram_outputs(
     return logits, probs, bin_edges, contact_probs
 
 
-class _AF3DistogramModule(hk.Module):
-    """Zero-Diffusion AF3 Trunk + Distogram Haiku module (scope root: ``diffuser``)."""
-
-    def __init__(
-        self,
-        evo_config: af3_evoformer.Evoformer.Config,
-        disto_config: distogram_head.DistogramHead.Config,
-        global_config: af3_model_config.GlobalConfig,
-        *,
-        num_tokens: int,
-        recycles: int,
-        recycle_grad_mode: RecycleGradMode,
-        msa_query_grad: bool,
-        remat_pairformer: bool,
-        remat_recycle: bool,
-        remat_msa_stack: bool = False,
-        remat_template: bool = False,
-        output_dtype: jnp.dtype,
-        return_aux_embeddings: bool,
-        msa_sampling: MsaSamplingMode = "af3",
-        name: str = "diffuser",
-    ):
-        super().__init__(name=name)
-        self.evo_config = evo_config
-        self.disto_config = disto_config
-        self.global_config = global_config
-        self.num_tokens = num_tokens
-        self.recycles = recycles
-        self.recycle_grad_mode = recycle_grad_mode
-        self.msa_query_grad = msa_query_grad
-        self.remat_pairformer = remat_pairformer
-        self.remat_recycle = remat_recycle
-        self.remat_msa_stack = bool(remat_msa_stack)
-        self.remat_template = bool(remat_template)
-        self.output_dtype = output_dtype
-        self.return_aux_embeddings = return_aux_embeddings
-        self.msa_sampling: MsaSamplingMode = msa_sampling
-
-    def __call__(
-        self,
-        diff: StepFeaturesDiff,
-        aux: StepFeaturesAux,
-        atoms: AtomFeaturesNumeric,
-        identity: IdentityNumeric,
-    ) -> tuple[ForwardOutputNumeric, ForwardOutputNonDiff]:
-        # Exact entry RNG draw matching official Model.__call__ (model.py:275-276).
-        key = hk.next_rng_key()
-        batch = _build_trunk_batch_shim(aux, atoms, identity)
-        dtype = jnp.bfloat16 if self.global_config.bfloat16 == "all" else jnp.float32
-
-        # Differentiable target_feat + deterministic atom_cross_att_encoder
-        # (direct child of 'diffuser' -> exact 'diffuser/evoformer_conditioning_*' scopes).
-        with af3_utils.bfloat16_context():
-            seq_target_feat = jnp.concatenate(
-                [
-                    diff.aatype_feat,
-                    diff.profile,
-                    aux.deletion_mean[..., None].astype(diff.aatype_feat.dtype),
-                ],
-                axis=-1,
-            ).astype(dtype)
-
-            enc = atom_cross_attention.atom_cross_att_encoder(
-                token_atoms_act=None,
-                trunk_single_cond=None,
-                trunk_pair_cond=None,
-                config=self.evo_config.per_atom_conditioning,
-                global_config=self.global_config,
-                batch=batch,  # type: ignore[arg-type]
-                name="evoformer_conditioning",
-            )
-            target_feat = jnp.concatenate([seq_target_feat, enc.token_act], axis=-1).astype(
-                dtype
-            )
-
-        evoformer = _DifferentiableEvoformer(
-            self.evo_config,
-            self.global_config,
-            msa_query_grad=self.msa_query_grad,
-            remat_pairformer=self.remat_pairformer,
-            remat_msa_stack=self.remat_msa_stack,
-            remat_template=self.remat_template,
-            msa_sampling=self.msa_sampling,
-            name="evoformer",
-        )
-
-        token_bucket = int(diff.aatype_feat.shape[0])
-        init_prev = {
-            "pair": jnp.zeros(
-                (token_bucket, token_bucket, self.evo_config.pair_channel),
-                dtype=jnp.float32,
-            ),
-            "single": jnp.zeros(
-                (token_bucket, self.evo_config.seq_channel),
-                dtype=jnp.float32,
-            ),
-            "target_feat": target_feat,
-        }
-
-        def run_one_iteration(
-            prev_in: dict[str, jnp.ndarray],
-            rng_in: jnp.ndarray,
-            msa_q_in: jnp.ndarray,
-            tf_in: jnp.ndarray,
-        ) -> tuple[dict[str, jnp.ndarray], jnp.ndarray]:
-            rng_next, subkey = jax.random.split(rng_in)
-            emb = evoformer(
-                batch=batch,
-                aux=aux,
-                msa_query_seq_32=msa_q_in,
-                prev=prev_in,
-                target_feat=tf_in,
-                key=subkey,
-            )
-            emb_fp32 = {
-                "pair": emb["pair"].astype(jnp.float32),
-                "single": emb["single"].astype(jnp.float32),
-                "target_feat": emb["target_feat"],
-            }
-            return emb_fp32, rng_next
-
-        if self.recycles == 0:
-            embeddings, _ = run_one_iteration(
-                init_prev, key, diff.msa_query_seq_32, target_feat
-            )
-        elif self.recycle_grad_mode == "full":
-            def scan_body(carry, _):
-                prev_c, rng_c = carry
-                next_prev, next_rng = run_one_iteration(
-                    prev_c, rng_c, diff.msa_query_seq_32, target_feat
-                )
-                return (next_prev, next_rng), None
-
-            body_fn = hk.remat(scan_body) if self.remat_recycle else scan_body
-            (embeddings, _), _ = hk.scan(
-                body_fn, (init_prev, key), xs=None, length=self.recycles + 1
-            )
-        elif self.recycle_grad_mode == "last_only":
-            msa_q_detached = jax.lax.stop_gradient(diff.msa_query_seq_32)
-            tf_detached = jax.lax.stop_gradient(target_feat)
-            init_prev_detached = jax.lax.stop_gradient(init_prev)
-
-            def prefix_body(carry, _):
-                prev_c, rng_c = carry
-                next_prev, next_rng = run_one_iteration(
-                    prev_c, rng_c, msa_q_detached, tf_detached
-                )
-                return (jax.lax.stop_gradient(next_prev), next_rng), None
-
-            (prev_after_prefix, key_after_prefix), _ = hk.scan(
-                prefix_body,
-                (init_prev_detached, key),
-                xs=None,
-                length=self.recycles,
-            )
-            frozen_prev = jax.lax.stop_gradient(prev_after_prefix)
-            embeddings, _ = run_one_iteration(
-                frozen_prev, key_after_prefix, diff.msa_query_seq_32, target_feat
-            )
-        else:
-            raise ValueError(f"Unsupported recycle_grad_mode: {self.recycle_grad_mode!r}")
-
-        # Official DistogramHead only (without DiffusionHead or ConfidenceHead).
-        dgram_raw = distogram_head.DistogramHead(
-            self.disto_config, self.global_config, name="distogram_head"
-        )(batch, embeddings, return_distogram=True)  # type: ignore[arg-type]
-
-        t = self.num_tokens
-        logits, probs, bin_edges, contact_probs = _finalize_distogram_outputs(
-            dgram_raw,
-            num_tokens=t,
-            output_dtype=self.output_dtype,
-        )
-
-        seq_mask_t = aux.token_mask[:t].astype(jnp.bool_)
-        pair_valid_mask = seq_mask_t[:, None] & seq_mask_t[None, :]
-        finite_ok = (
-            jnp.all(jnp.isfinite(logits))
-            & jnp.all(jnp.isfinite(probs))
-            & jnp.all(jnp.isfinite(contact_probs))
-        )
-
-        if self.return_aux_embeddings:
-            single_emb = embeddings["single"][:t, :].astype(self.output_dtype)
-            pair_emb = embeddings["pair"][:t, :t, :].astype(self.output_dtype)
-            finite_ok = finite_ok & jnp.all(jnp.isfinite(single_emb)) & jnp.all(jnp.isfinite(pair_emb))
-            aux_diff: tuple[Any, ...] = (pair_emb, single_emb)
-        else:
-            aux_diff = ()
-
-        return (
-            ForwardOutputNumeric(
-                logits=logits,
-                probs=probs,
-                contact_probs=contact_probs,
-                aux_diff=aux_diff,
-            ),
-            ForwardOutputNonDiff(
-                bin_edges=bin_edges,
-                pair_valid_mask=pair_valid_mask,
-                finite_ok=finite_ok,
-            ),
-        )
-
-
 class _AF3InitModule(hk.Module):
     """Entry RNG draw + differentiable ``target_feat`` + ``atom_cross_att_encoder`` (scope ``diffuser``)."""
 
@@ -1666,20 +1167,6 @@ class _AF3HeadModule(hk.Module):
 # Public AF3Adapter with compilation cache (dynamic digests excluded from cache keys)
 # ---------------------------------------------------------------------------
 
-@dataclasses.dataclass(frozen=True)
-class _CrossStepDetachedPrefixEntry:
-    """Single-slot per-state detached-prefix cache entry for strict identical-input last_only reuse."""
-
-    config_key: tuple[Any, ...]
-    diff_primal: StepFeaturesDiff
-    aux: StepFeaturesAux
-    atoms: AtomFeaturesNumeric
-    identity: IdentityNumeric
-    rng_key_dtype: str
-    rng_key_data: jax.Array
-    prefix: tuple[jax.Array, jax.Array, jax.Array]
-
-
 def _unwrap_concrete_pytree(tree: Any) -> tuple[Any, bool]:
     """Return ``(concrete_tree, is_concrete)`` without allocating a new wrapper if already concrete."""
     leaves = jax.tree_util.tree_leaves(tree)
@@ -1691,131 +1178,88 @@ def _unwrap_concrete_pytree(tree: Any) -> tuple[Any, bool]:
     return unwrapped, True
 
 
-def _leaf_bit_equal_expr(a: jax.Array, b: jax.Array) -> jax.Array:
-    dt = a.dtype
-    if dt in (jnp.float16, jnp.bfloat16):
-        return jnp.all(
-            jnp.equal(
-                jax.lax.bitcast_convert_type(a, jnp.uint16),
-                jax.lax.bitcast_convert_type(b, jnp.uint16),
-            )
-        )
-    if dt == jnp.float32:
-        return jnp.all(
-            jnp.equal(
-                jax.lax.bitcast_convert_type(a, jnp.uint32),
-                jax.lax.bitcast_convert_type(b, jnp.uint32),
-            )
-        )
-    if dt == jnp.float64:
-        return jnp.all(
-            jnp.equal(
-                jax.lax.bitcast_convert_type(a, jnp.uint64),
-                jax.lax.bitcast_convert_type(b, jnp.uint64),
-            )
-        )
-    return jnp.all(jnp.equal(a, b))
+@dataclasses.dataclass(frozen=True)
+class _JaxPrefixEntry:
+    """Per-state detached-prefix cache entry for identical-input last_only reuse."""
+
+    key: tuple[Any, ...]
+    diff: StepFeaturesDiff
+    static: tuple[StepFeaturesAux, AtomFeaturesNumeric, IdentityNumeric]
+    rng_raw: Any
+    rng_data: jax.Array
+    prefix: tuple[jax.Array, jax.Array, jax.Array]
+    verified: bool = False
 
 
-def _leaf_finite_and_bit_equal_expr(a: jax.Array, b: jax.Array) -> jax.Array:
-    dt = a.dtype
-    if jnp.issubdtype(dt, jnp.floating):
-        return jnp.all(jnp.isfinite(a)) & _leaf_bit_equal_expr(a, b)
-    return jnp.all(jnp.equal(a, b))
+def _is_live_jax_array(x: Any) -> bool:
+    return isinstance(x, jax.Array) and not x.is_deleted()
+
+
+def _is_immutable_leaf(x: Any) -> bool:
+    if isinstance(x, jax.Array):
+        return not x.is_deleted()
+    return isinstance(x, (int, bool, str, bytes, type(None))) or (isinstance(x, float) and math.isfinite(x))
+
+
+def _all_immutable_leaves(tree: Any) -> bool:
+    return all(_is_immutable_leaf(x) for x in jax.tree_util.tree_leaves(tree))
+
+
+def _freeze_tree(tree: Any) -> Any:
+    if _all_immutable_leaves(tree):
+        return tree
+    return jax.tree_util.tree_map(lambda x: jnp.asarray(x) if isinstance(x, np.ndarray) else x, tree)
+
+
+def _float_bits(x: jax.Array) -> jax.Array:
+    if x.dtype in (jnp.float16, jnp.bfloat16, jnp.float32, jnp.float64):
+        return jax.lax.bitcast_convert_type(x, {2: jnp.uint16, 4: jnp.uint32, 8: jnp.uint64}[x.dtype.itemsize])
+    return x
 
 
 @jax.jit
-def _check_diff_rng_hit_and_finite(
-    cur_diff: StepFeaturesDiff,
-    prev_diff: StepFeaturesDiff,
-    cur_rng: jax.Array,
-    prev_rng: jax.Array,
+def _check_arrays_equal_and_finite(
+    cur: tuple[jax.Array, ...], prev: tuple[jax.Array, ...], extra: tuple[jax.Array, ...],
 ) -> jax.Array:
-    """Return bool[2] = [hit_ok, cur_diff_finite] in ONE fused device launch and ONE sync."""
-    cur_diff_fin = (
-        jnp.all(jnp.isfinite(cur_diff.aatype_feat))
-        & jnp.all(jnp.isfinite(cur_diff.profile))
-        & jnp.all(jnp.isfinite(cur_diff.msa_query_seq_32))
-    )
-    hit_ok = (
-        cur_diff_fin
-        & _leaf_bit_equal_expr(cur_diff.aatype_feat, prev_diff.aatype_feat)
-        & _leaf_bit_equal_expr(cur_diff.profile, prev_diff.profile)
-        & _leaf_bit_equal_expr(cur_diff.msa_query_seq_32, prev_diff.msa_query_seq_32)
-        & _leaf_finite_and_bit_equal_expr(cur_rng, prev_rng)
-    )
-    return jnp.stack([hit_ok, cur_diff_fin])
+    """Return bool[2] = [all_ok, all_checked_finite] in one fused device check."""
+    fin = [jnp.all(jnp.isfinite(x)) for x in (*cur, *extra) if jnp.issubdtype(x.dtype, jnp.floating)]
+    all_fin = jnp.all(jnp.stack(fin)) if fin else jnp.asarray(True)
+    eq = [jnp.all(jnp.equal(_float_bits(a), _float_bits(b))) for a, b in zip(cur, prev)]
+    return jnp.stack([all_fin & (jnp.all(jnp.stack(eq)) if eq else jnp.asarray(True)), all_fin])
 
 
-@jax.jit
-def _pytree_floating_leaves_all_finite_jit(tree: Any) -> jax.Array:
-    """Fused single-kernel finiteness check across all floating leaves of an arbitrary PyTree."""
-    flags = [
-        jnp.all(jnp.isfinite(leaf))
-        for leaf in jax.tree_util.tree_leaves(tree)
-        if getattr(leaf, "dtype", None) is not None and jnp.issubdtype(leaf.dtype, jnp.floating)
-    ]
-    if not flags:
-        return jnp.asarray(True)
-    acc = flags[0]
-    for f in flags[1:]:
-        acc = acc & f
-    return acc
-
-
-@jax.jit
-def _pytrees_array_leaves_finite_and_bit_equal_jit(
-    cur_arrs: tuple[jax.Array, ...],
-    prev_arrs: tuple[jax.Array, ...],
-) -> jax.Array:
-    """Fused single-kernel finite + IEEE-754 bit-exact equality across all array leaves."""
-    if not cur_arrs:
-        return jnp.asarray(True)
-    acc = _leaf_finite_and_bit_equal_expr(cur_arrs[0], prev_arrs[0])
-    for a, b in zip(cur_arrs[1:], prev_arrs[1:]):
-        acc = acc & _leaf_finite_and_bit_equal_expr(a, b)
-    return acc
-
-
-def _pytree_all_leaves_immutable_jax(tree: Any) -> bool:
-    return all(isinstance(x, jax.Array) for x in jax.tree_util.tree_leaves(tree))
-
-
-def _pytrees_strict_finite_and_bit_equal(
-    cur: Any, prev: Any, *, prev_verified_finite: bool = False
-) -> bool:
-    # Fast-path O(1) identity check is valid ONLY when caller certifies prev was already
-    # verified finite and holds a strong reference to an immutable jax.Array PyTree.
-    if cur is prev and _pytree_all_leaves_immutable_jax(cur):
-        return True if prev_verified_finite else _pytree_all_floating_leaves_finite(cur)
-    cur_leaves, cur_def = jax.tree_util.tree_flatten(cur)
-    prev_leaves, prev_def = jax.tree_util.tree_flatten(prev)
-    if cur_def != prev_def or len(cur_leaves) != len(prev_leaves):
+def _match_pytree(cur: Any, prev: Any, *, verified: bool, cmp_cur: list, cmp_prev: list, extra: list) -> bool:
+    """Match structure and scalar leaves, collecting array leaves that need device checks."""
+    if cur is prev and _all_immutable_leaves(cur):
+        if not verified:
+            extra.extend(
+                x for x in jax.tree_util.tree_leaves(cur)
+                if isinstance(x, jax.Array) and jnp.issubdtype(x.dtype, jnp.floating)
+            )
+        return True
+    cl, cd = jax.tree_util.tree_flatten(cur)
+    pl, pd = jax.tree_util.tree_flatten(prev)
+    if cd != pd or len(cl) != len(pl):
         return False
-    cur_arrs: list[jax.Array] = []
-    prev_arrs: list[jax.Array] = []
-    for a, b in zip(cur_leaves, prev_leaves):
-        if getattr(a, "shape", None) != getattr(b, "shape", None) or getattr(a, "dtype", None) != getattr(b, "dtype", None):
+    for a, b in zip(cl, pl):
+        if _is_live_jax_array(a) and a is b:
+            if not verified and jnp.issubdtype(a.dtype, jnp.floating):
+                extra.append(a)
+        elif isinstance(a, (jax.Array, np.ndarray)) and isinstance(b, (jax.Array, np.ndarray)):
+            if a.shape != b.shape or a.dtype != b.dtype:
+                return False
+            if (isinstance(a, jax.Array) and a.is_deleted()) or (isinstance(b, jax.Array) and b.is_deleted()):
+                return False
+            cmp_cur.append(jnp.asarray(a))
+            cmp_prev.append(jnp.asarray(b))
+        elif type(a) is not type(b):
             return False
-        if isinstance(a, (jax.Array, np.ndarray)) and isinstance(b, (jax.Array, np.ndarray)):
-            cur_arrs.append(jnp.asarray(a))
-            prev_arrs.append(jnp.asarray(b))
-        elif type(a) is not type(b) or a != b:
+        elif isinstance(a, float):
+            if not (math.isfinite(a) and math.isfinite(b) and a == b and math.copysign(1.0, a) == math.copysign(1.0, b)):
+                return False
+        elif a != b:
             return False
-    if not cur_arrs:
-        return True
-    return bool(_pytrees_array_leaves_finite_and_bit_equal_jit(tuple(cur_arrs), tuple(prev_arrs)))
-
-
-def _pytree_all_floating_leaves_finite(tree: Any) -> bool:
-    float_leaves = [
-        jnp.asarray(leaf)
-        for leaf in jax.tree_util.tree_leaves(tree)
-        if getattr(leaf, "dtype", None) is not None and jnp.issubdtype(leaf.dtype, jnp.floating)
-    ]
-    if not float_leaves:
-        return True
-    return bool(_pytree_floating_leaves_all_finite_jit(tuple(float_leaves)))
+    return True
 
 
 _FAST_CUDA_POSTPROC_JIT_CACHE: dict[tuple[float, float, int, str], Any] = {}
@@ -1881,7 +1325,6 @@ class AF3Adapter:
         compute_backend: ComputeBackend | None = None,
         execution_mode: ExecutionMode = "auto",
         implementation: Implementation | None = None,
-        use_canonical_vjp_forward: bool = True,
         fast_cuda_disable_reason: str | None = None,
         cuda_prefix_precision: str | None = None,
         # Forward and backward use the same final-pass precision. If omitted,
@@ -1893,21 +1336,15 @@ class AF3Adapter:
         _explicit_precision_tier: bool = False,
         _explicit_implementation: bool | None = None,
         _shared_fast_cuda_runtime: Any = None,
-        _owns_fast_cuda_runtime: bool = True,
         _compiled_cache_maxsize: int = 16,
         _device_pack_cache_maxsize: int = 16,
     ):
         if not absl_flags.FLAGS.is_parsed():
             # Prevent tokamax lazy config from crashing on non-absl CLI/pytest argv (e.g. -v -o).
             absl_flags.FLAGS([sys.argv[0] if sys.argv else "hallucination_lab"], known_only=True)
-        validate_af3_precision_policy(loaded_params.precision_policy)
         if not isinstance(msa_sampling, str) or msa_sampling not in VALID_MSA_SAMPLING_MODES:
             raise ValueError(
                 f"msa_sampling must be one of {sorted(VALID_MSA_SAMPLING_MODES)}, got {msa_sampling!r}."
-            )
-        if not isinstance(execution_mode, str) or execution_mode not in VALID_EXECUTION_MODES:
-            raise ValueError(
-                f"execution_mode must be one of {sorted(VALID_EXECUTION_MODES)}, got {execution_mode!r}."
             )
         explicit_impl = (
             (implementation is not None)
@@ -1924,16 +1361,17 @@ class AF3Adapter:
             cuda_grad_precision=cuda_grad_precision,
         )
         eff_compute_backend: ComputeBackend = plan["effective_compute_backend"]
-        default_remat = eff_compute_backend == "pr2_m2"
+        default_remat = eff_compute_backend == "cached_remat"
         eff_remat_msa = default_remat if remat_msa_stack is None else bool(remat_msa_stack)
         eff_remat_tpl = default_remat if remat_template is None else bool(remat_template)
-        if eff_compute_backend != "pr2_m2" and (eff_remat_msa or eff_remat_tpl):
+        if eff_compute_backend != "cached_remat" and (eff_remat_msa or eff_remat_tpl):
             raise ValueError(
                 f"compute_backend={eff_compute_backend!r} keeps the non-rematerialized MSA/template trunk "
                 "path unchanged and does not allow enabling remat_msa_stack or remat_template; "
-                "use compute_backend='pr2_m2'."
+                "use compute_backend='cached_remat'."
             )
         self.loaded_params = loaded_params
+        self.weights_digest = loaded_params.weights_digest
         self.precision_policy = loaded_params.precision_policy
         self.precision_tier: PrecisionTier = loaded_params.precision_policy.tier
         self.implementation: Implementation = plan["implementation"]
@@ -1946,18 +1384,17 @@ class AF3Adapter:
         self.remat_msa_stack: bool = eff_remat_msa
         self.remat_template: bool = eff_remat_tpl
         self.compute_backend: ComputeBackend = eff_compute_backend
-        self.use_canonical_vjp_forward: bool = bool(use_canonical_vjp_forward)
         self._evo_cfg, self._disto_cfg, self._global_cfg = _build_af3_configs(
             self.precision_policy,
             num_msa=self.num_msa,
             compute_backend=self.compute_backend,
         )
         self._fast_cuda_runtime: Any = None
-        self._owns_fast_cuda_runtime: bool = bool(_owns_fast_cuda_runtime)
+        self._owns_fast_cuda_runtime = _shared_fast_cuda_runtime is None
         self._cuda_init_fallback_reason: str | None = None
         self._cuda_profile: Any = None
         fast_cuda_info: dict[str, Any] | None = None
-        if self.implementation in CUDA_IMPLEMENTATIONS and self.compute_backend == "pr2_m2":
+        if self.implementation in CUDA_IMPLEMENTATIONS and self.compute_backend == "cached_remat":
             from hallucination_lab.backends.cuda_runtime import (  # noqa: PLC0415
                 CudaRuntime,
                 build_fast_cuda_policy_info,
@@ -1973,109 +1410,53 @@ class AF3Adapter:
                 deterministic=True,
             )
             self._cuda_profile = profile
-            bundle = getattr(loaded_params, "fast_cuda_bundle", None)
-            if fast_cuda_disable_reason is not None:
-                self._cuda_init_fallback_reason = str(fast_cuda_disable_reason)
-                fast_cuda_info = build_fast_cuda_policy_info(
-                    None, fallback_reason=self._cuda_init_fallback_reason
-                )
-            elif bundle is not None and self.num_msa <= 1024:
-                if _shared_fast_cuda_runtime is not None:
-                    expected_rt_key = (
-                        bundle.checkpoint_sha256,
-                        bundle.manifest_sha256,
-                        bundle.grad_lib_sha256,
-                        bundle.fwd_lib_sha256,
-                        int(getattr(_shared_fast_cuda_runtime, "device_id", 0)),
-                        int(max(1024, self.num_msa)),
-                        bool(profile.deterministic),
-                        profile.fwd_precision.name,
-                        profile.grad_precision.name,
-                        bool(profile.allow_cuda_graph),
-                        bool(profile.template_gradient),
-                    )
-                    if getattr(_shared_fast_cuda_runtime, "runtime_key", None) != expected_rt_key:
-                        raise ValueError(
-                            "Shared CudaRuntime key mismatch for AF3Adapter view."
-                        )
-                    self._fast_cuda_runtime = _shared_fast_cuda_runtime
-                else:
-                    self._fast_cuda_runtime = CudaRuntime(
-                        bundle,
-                        msa_cap=max(1024, self.num_msa),
-                        deterministic=profile.deterministic,
-                        fwd_precision=profile.fwd_precision,
-                        grad_precision=profile.grad_precision,
-                        allow_cuda_graph=profile.allow_cuda_graph,
-                        template_gradient=profile.template_gradient,
-                    )
-                    self._owns_fast_cuda_runtime = True
-                fast_cuda_info = build_fast_cuda_policy_info(
-                    bundle,
-                    deterministic=profile.deterministic,
-                    profile=profile,
-                )
+            bundle = loaded_params.fast_cuda_bundle
+            reason = fast_cuda_disable_reason or loaded_params.fast_cuda_fallback_reason
+            if self.num_msa > 1024 and reason is None:
+                reason = f"num_msa_{self.num_msa}_exceeds_fast_cuda_cap_1024"
+            if bundle is None or reason is not None:
+                self._cuda_init_fallback_reason = reason or "fast_cuda_bundle_unavailable"
+                fast_cuda_info = build_fast_cuda_policy_info(None, fallback_reason=self._cuda_init_fallback_reason)
             else:
-                reason = (
-                    f"num_msa_{self.num_msa}_exceeds_fast_cuda_cap_1024"
-                    if (bundle is not None and self.num_msa > 1024)
-                    else (
-                        getattr(loaded_params, "fast_cuda_fallback_reason", None)
-                        or "fast_cuda_bundle_unavailable"
-                    )
-                )
-                self._cuda_init_fallback_reason = str(reason)
-                fast_cuda_info = build_fast_cuda_policy_info(None, fallback_reason=reason)
+                if _shared_fast_cuda_runtime is None:
+                    self._fast_cuda_runtime = CudaRuntime(bundle, **dataclasses.asdict(profile))
+                else:
+                    if not _shared_fast_cuda_runtime.matches(bundle, profile):
+                        raise ValueError("Shared CUDA runtime does not match the requested profile.")
+                    self._fast_cuda_runtime = _shared_fast_cuda_runtime
+                fast_cuda_info = build_fast_cuda_policy_info(bundle, profile=profile)
         self.fast_cuda_active: bool = self._fast_cuda_runtime is not None
         # This adapter owns its host arrays, device packs and compiled functions.
         # In a batch, ResidentRuntime lends it weights and a shared CUDA runtime,
         # then clears detached prefixes and callback contexts at task boundaries.
         # close() releases native handles only when this adapter owns the runtime.
-        self._fast_cuda_aux_np_cache: OrderedDict[int, tuple[Any, dict[str, np.ndarray], str, bool]] = OrderedDict()
-        self._fast_cuda_atoms_np_cache: OrderedDict[int, tuple[Any, dict[str, np.ndarray], str, bool]] = OrderedDict()
-        self._fast_cuda_ident_np_cache: OrderedDict[int, tuple[Any, dict[str, np.ndarray], str, bool]] = OrderedDict()
+        self._cuda_arrays: OrderedDict[int, tuple[Any, dict, object, bool]] = OrderedDict()
         self._fast_cuda_cuda_calls: int = 0
         self._fast_cuda_runtime_fallback_calls: int = 0
         self._fast_cuda_runtime_fallback_counts: dict[str, int] = {}
-        self._fast_cuda_runtime_fallback_reasons: list[str] = []
         self._effective_kernel_policy = build_effective_kernel_policy(
             self.precision_policy,
             evo_cfg=self._evo_cfg,
             compute_backend=self.compute_backend,
             execution_mode=self.execution_mode,
             implementation=self.implementation,
-            use_canonical_vjp_forward=self.use_canonical_vjp_forward,
             fast_cuda_info=fast_cuda_info,
         )
-        if self.compute_backend == "pr2_m2":
+        if self.compute_backend == "cached_remat":
             self._effective_kernel_policy["compute_backend"]["remat_msa_stack"] = self.remat_msa_stack
             self._effective_kernel_policy["compute_backend"]["remat_template"] = self.remat_template
         self._output_dtype = dtype_from_name(self.precision_policy.output_dtype)
         self._compiled_cache_maxsize: int = max(1, int(_compiled_cache_maxsize))
-        self._raw_compiled_fns: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
         self._stage_init_fns: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
         self._stage_recycle_fns: OrderedDict[tuple[Any, ...], tuple[Any, Any]] = OrderedDict()
         self._stage_head_fns: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
         self._compiled_fns: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
-        self._trace_counts: dict[tuple[Any, ...], int] = {}
         self._device_pack_cache_maxsize: int = max(1, int(_device_pack_cache_maxsize))
-        self._dynamic_pack_cache_maxsize: int = 2
         self._atom_pack_cache: OrderedDict[str, AtomFeaturesNumeric] = OrderedDict()
         self._ident_pack_cache: OrderedDict[str, IdentityNumeric] = OrderedDict()
         self._aux_pack_cache: OrderedDict[tuple[Any, ...], tuple[StepFeaturesAux, tuple[Any, ...]]] = OrderedDict()
-        self.enable_cross_step_detached_prefix_reuse: bool = (
-            self.compute_backend in ACCELERATED_COMPUTE_BACKENDS and self.use_canonical_vjp_forward
-        )
-        self._last_detached_prefix_cache: dict[StateId, _CrossStepDetachedPrefixEntry] = {}
-        self._detached_prefix_stats: dict[str, int] = {
-            "hits": 0,
-            "misses": 0,
-            "stores": 0,
-            "same_step_bypasses": 0,
-            "non_concrete_bypasses": 0,
-            "non_finite_rejects": 0,
-        }
-
+        self._prefix_lock = threading.RLock()
+        self._detached_prefix_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
         # Pre-compute AuxOutputSkeleton for the two static aux shapes (empty vs single+pair).
         _, self._empty_aux_skeleton = split_aux_outputs({})
         _, self._emb_aux_skeleton = split_aux_outputs({
@@ -2083,145 +1464,18 @@ class AF3Adapter:
             "single": np.zeros((1,), dtype=np.float32),
         })
 
-    @classmethod
-    def from_weights(
-        cls,
-        model_path: str | Path,
-        precision_policy: PrecisionPolicy | None = None,
-        *,
-        model_name: str | None = None,
-        num_msa: int = 1024,
-        msa_sampling: MsaSamplingMode = "af3",
-        remat_pairformer: bool = True,
-        remat_recycle: bool = True,
-        remat_msa_stack: bool | None = None,
-        remat_template: bool | None = None,
-        compute_backend: ComputeBackend | None = None,
-        execution_mode: ExecutionMode = "auto",
-        implementation: Implementation | None = None,
-        use_canonical_vjp_forward: bool = True,
-        fast_cuda_dir: str | Path | None = None,
-        fast_cuda_disable_reason: str | None = None,
-        cuda_prefix_precision: str | None = None,
-        cuda_grad_precision: str | None = None,
-        cuda_allow_graph: bool | None = None,
-        cuda_template_gradient: bool | None = None,
-        _explicit_precision_tier: bool | None = None,
-        _explicit_implementation: bool | None = None,
-    ) -> AF3Adapter:
-        explicit_tier = (
-            (precision_policy is not None)
-            if _explicit_precision_tier is None
-            else bool(_explicit_precision_tier)
-        )
-        explicit_impl = (
-            (implementation is not None)
-            if _explicit_implementation is None
-            else bool(_explicit_implementation)
-        )
-        if precision_policy is None:
-            if implementation == "native":
-                policy = PrecisionPolicy.native_af3()
-            elif implementation == "fast":
-                policy = PrecisionPolicy.fast_af3()
-            elif implementation in ("balanced_cuda", "balanced_jax"):
-                policy = PrecisionPolicy.balanced_af3()
-            else:
-                default_fw_tier = resolve_default_precision_tier(
-                    explicit_precision_tier=explicit_tier,
-                    explicit_implementation=explicit_impl,
-                    explicit_cuda_grad_precision=(cuda_grad_precision is not None),
-                    explicit_compute_backend=compute_backend,
-                )
-                policy = (
-                    PrecisionPolicy.native_af3()
-                    if default_fw_tier == "native"
-                    else PrecisionPolicy.balanced_af3()
-                )
-        else:
-            policy = precision_policy
-        validate_af3_precision_policy(policy)
-        _, eff_impl = resolve_tier_and_implementation(
-            precision_tier=policy.tier,
-            implementation=implementation,
-        )
-        # Validate execution-plan conflicts before loading multi-GB weights.
-        resolve_execution_plan(
-            precision_tier=policy.tier,
-            execution_mode=execution_mode,
-            implementation=eff_impl,
-            explicit_compute_backend=compute_backend,
-            explicit_precision_tier=explicit_tier,
-            explicit_implementation=explicit_impl,
-            cuda_grad_precision=cuda_grad_precision,
-        )
-        eff_disable = fast_cuda_disable_reason
-        if eff_disable is None and eff_impl in CUDA_IMPLEMENTATIONS and int(num_msa) > 1024:
-            eff_disable = f"num_msa_{int(num_msa)}_exceeds_fast_cuda_cap_1024"
-        loaded = load_af3_distogram_params(
-            model_path=model_path,
-            precision_policy=policy,
-            model_name=model_name,
-            implementation=eff_impl,
-            fast_cuda_dir=fast_cuda_dir,
-            fast_cuda_disable_reason=eff_disable,
-        )
-        return cls(
-            loaded,
-            num_msa=num_msa,
-            msa_sampling=msa_sampling,
-            remat_pairformer=remat_pairformer,
-            remat_recycle=remat_recycle,
-            remat_msa_stack=remat_msa_stack,
-            remat_template=remat_template,
-            compute_backend=compute_backend,
-            execution_mode=execution_mode,
-            implementation=eff_impl,
-            use_canonical_vjp_forward=use_canonical_vjp_forward,
-            fast_cuda_disable_reason=eff_disable,
-            cuda_prefix_precision=cuda_prefix_precision,
-            cuda_grad_precision=cuda_grad_precision,
-            cuda_allow_graph=cuda_allow_graph,
-            cuda_template_gradient=cuda_template_gradient,
-            _explicit_precision_tier=explicit_tier,
-            _explicit_implementation=explicit_impl,
-        )
-
     @property
     def effective_kernel_policy(self) -> dict[str, Any]:
         """Pure-host copy of effective AF3 trunk kernel & precision configuration."""
         return copy.deepcopy(self._effective_kernel_policy)
 
-    @property
-    def compile_key_count(self) -> int:
-        """Number of distinct compiled buckets/configurations cached."""
-        return len(self._compiled_fns)
-
-    @property
-    def total_trace_count(self) -> int:
-        """Total number of JAX JIT traces executed across all compile keys."""
-        return sum(self._trace_counts.values())
-
-    @property
-    def trace_counts_by_key(self) -> Mapping[tuple[Any, ...], int]:
-        return dict(self._trace_counts)
-
-    @property
-    def detached_prefix_cache_stats(self) -> dict[str, Any]:
-        """Telemetry for single-slot per-state cross-step detached-prefix reuse (separate from ExactReplay)."""
-        states = set(self._last_detached_prefix_cache.keys())
-        if getattr(self, "_fast_cuda_runtime", None) is not None:
-            states.update(self._fast_cuda_runtime.cached_prefix_states())
-        return {
-            **self._detached_prefix_stats,
-            "cached_states": sorted(states),
-        }
-
     def clear_detached_prefix_cache(self) -> None:
-        """Drop all cached cross-step detached prefix boundaries (e.g. on param/task/cold-compile reset)."""
-        self._last_detached_prefix_cache.clear()
-        if getattr(self, "_fast_cuda_runtime", None) is not None:
-            self._fast_cuda_runtime.clear_prefix_cache()
+        """Drop all cached cross-step detached prefix boundaries."""
+        cache = getattr(self, "_detached_prefix_cache", None)
+        if cache is None:
+            return
+        with self._prefix_lock:
+            cache.clear()
 
     def clear_task_caches(
         self,
@@ -2235,12 +1489,9 @@ class AF3Adapter:
             self._atom_pack_cache.clear()
             self._ident_pack_cache.clear()
             self._aux_pack_cache.clear()
-            self._fast_cuda_aux_np_cache.clear()
-            self._fast_cuda_atoms_np_cache.clear()
-            self._fast_cuda_ident_np_cache.clear()
+            self._cuda_arrays.clear()
         if clear_compiled:
             self._compiled_fns.clear()
-            self._raw_compiled_fns.clear()
             self._stage_init_fns.clear()
             self._stage_recycle_fns.clear()
             self._stage_head_fns.clear()
@@ -2252,7 +1503,7 @@ class AF3Adapter:
 
     def close(self) -> None:
         """Drop transient caches and close the CUDA runtime if this adapter owns it."""
-        self.clear_task_caches(clear_device_packs=True, clear_compiled=False)
+        self.clear_task_caches(clear_device_packs=True, clear_compiled=True)
         rt = getattr(self, "_fast_cuda_runtime", None)
         if rt is not None:
             if getattr(self, "_owns_fast_cuda_runtime", True):
@@ -2273,7 +1524,7 @@ class AF3Adapter:
         msa_query_grad: bool,
         return_aux_embeddings: bool,
     ) -> tuple[Any, ...]:
-        """Unified JIT compile key shared by forward() and forward_prepacked()."""
+        """Compilation key shared by both input paths."""
         return (
             self.precision_policy.policy_digest,
             str(self.precision_tier),
@@ -2297,94 +1548,6 @@ class AF3Adapter:
             str(self.implementation),
         )
 
-    def _compile_key(
-        self,
-        feats_s: StateStepFeatures,
-        atom_map_s: StepAtomMap,
-        recycles: int,
-        recycle_grad_mode: RecycleGradMode,
-        return_aux_embeddings: bool,
-    ) -> tuple[Any, ...]:
-        """JIT compile key (never includes dynamic digests or num_active_atoms)."""
-        return self._build_compile_key(
-            token_bucket=int(feats_s.token_bucket),
-            atom_bucket=int(atom_map_s.atom_bucket),
-            msa_bucket=int(feats_s.msa_static_rows.shape[0]),
-            num_tpl=int(feats_s.templates.aatype.shape[0]),
-            num_tokens=int(feats_s.num_tokens),
-            recycles=int(recycles),
-            recycle_grad_mode=recycle_grad_mode,
-            msa_query_grad=bool(feats_s.msa_query_grad),
-            return_aux_embeddings=bool(return_aux_embeddings),
-        )
-
-    def _build_monolithic_raw_compiled(
-        self,
-        key: tuple[Any, ...],
-        *,
-        num_tokens: int,
-        recycles: int,
-        recycle_grad_mode: RecycleGradMode,
-        msa_query_grad: bool,
-        return_aux_embeddings: bool,
-        count_traces: bool = True,
-    ):
-        """Compile the original monolithic ``_AF3DistogramModule`` executable."""
-        evo_cfg = self._evo_cfg
-        disto_cfg = self._disto_cfg
-        global_cfg = self._global_cfg
-        remat_pf = self.remat_pairformer
-        remat_rc = self.remat_recycle
-        remat_msa = self.remat_msa_stack
-        remat_tpl = self.remat_template
-        msa_sampling_mode = self.msa_sampling
-        output_dtype = self._output_dtype
-        matmul_prec = self.precision_policy.matmul_precision
-        params = ensure_jax_params(self.loaded_params)
-        trace_counts = self._trace_counts
-
-        def _haiku_fn(
-            diff: StepFeaturesDiff,
-            aux: StepFeaturesAux,
-            atoms: AtomFeaturesNumeric,
-            identity: IdentityNumeric,
-        ):
-            mod = _AF3DistogramModule(
-                evo_config=evo_cfg,
-                disto_config=disto_cfg,
-                global_config=global_cfg,
-                num_tokens=num_tokens,
-                recycles=recycles,
-                recycle_grad_mode=recycle_grad_mode,
-                msa_query_grad=msa_query_grad,
-                remat_pairformer=remat_pf,
-                remat_recycle=remat_rc,
-                remat_msa_stack=remat_msa,
-                remat_template=remat_tpl,
-                output_dtype=output_dtype,
-                return_aux_embeddings=return_aux_embeddings,
-                msa_sampling=msa_sampling_mode,
-                name="diffuser",
-            )
-            return mod(diff, aux, atoms, identity)
-
-        transformed = hk.transform(_haiku_fn)
-
-        @jax.jit
-        def _compiled(
-            diff: StepFeaturesDiff,
-            aux: StepFeaturesAux,
-            atoms: AtomFeaturesNumeric,
-            identity: IdentityNumeric,
-            rng_key: jax.Array,
-        ):
-            if count_traces:
-                trace_counts[key] = trace_counts.get(key, 0) + 1
-            with jax.default_matmul_precision(matmul_prec):
-                return transformed.apply(params, rng_key, diff, aux, atoms, identity)
-
-        return _compiled
-
     def _get_or_compile(
         self,
         key: tuple[Any, ...],
@@ -2395,32 +1558,10 @@ class AF3Adapter:
         msa_query_grad: bool,
         return_aux_embeddings: bool,
     ):
-        if not self._compiled_fns:
-            # Respect explicit cache clears (for example when callers clear _compiled_fns).
-            self._raw_compiled_fns.clear()
-            self._stage_init_fns.clear()
-            self._stage_recycle_fns.clear()
-            self._stage_head_fns.clear()
-            self._last_detached_prefix_cache.clear()
-
         fn = self._compiled_fns.get(key)
         if fn is not None:
             self._compiled_fns.move_to_end(key)
             return fn
-
-        if not self.use_canonical_vjp_forward:
-            compiled = self._build_monolithic_raw_compiled(
-                key,
-                num_tokens=num_tokens,
-                recycles=recycles,
-                recycle_grad_mode=recycle_grad_mode,
-                msa_query_grad=msa_query_grad,
-                return_aux_embeddings=return_aux_embeddings,
-                count_traces=True,
-            )
-            self._lru_put(self._raw_compiled_fns, key, compiled, self._compiled_cache_maxsize)
-            self._lru_put(self._compiled_fns, key, compiled, self._compiled_cache_maxsize)
-            return compiled
 
         # Per-recycle canonical shared-VJP decomposition:
         # 1) _AF3InitModule: entry RNG draw + target_feat + atom_cross_att_encoder
@@ -2437,8 +1578,7 @@ class AF3Adapter:
         msa_sampling_mode = self.msa_sampling
         output_dtype = self._output_dtype
         matmul_prec = self.precision_policy.matmul_precision
-        params = ensure_jax_params(self.loaded_params)
-        trace_counts = self._trace_counts
+        params = self.loaded_params.jax_params()
 
         # Unpack unified 20-element compile key by name so sub-keys can never drift by index.
         (
@@ -2517,7 +1657,7 @@ class AF3Adapter:
                     with jax.default_matmul_precision(matmul_prec):
                         return init_t.apply(params, rng_key, diff, aux, atoms, identity)
 
-            init_fn = _wrap_init_with_canonical_vjp(_init_jit)
+            init_fn = _with_aux_vjp(_init_jit, num_inputs=1, num_fixed=4)
             self._lru_put(self._stage_init_fns, init_key, init_fn, self._compiled_cache_maxsize)
         else:
             self._stage_init_fns.move_to_end(init_key)
@@ -2542,14 +1682,13 @@ class AF3Adapter:
 
                 @jax.jit
                 def _rec_jit_na_dyn(p, prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey):
-                    trace_counts[recycle_key] = trace_counts.get(recycle_key, 0) + 1
                     with jax.default_matmul_precision(matmul_prec):
                         return rec_t_na.apply(p, prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey)
 
                 def _rec_jit_na(prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey):
                     return _rec_jit_na_dyn(params, prev_pair, prev_single, msa_q_in, tf_in, aux, identity, subkey)
 
-                recycle_pair = _wrap_one_recycle_no_atoms_with_canonical_vjp(_rec_jit_na)
+                recycle_pair = _recycle_vjp(_rec_jit_na, num_fixed=3)
             else:
                 def _rec_haiku(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey):
                     with hk.experimental.intercept_methods(_row_major_linear_interceptor):
@@ -2568,11 +1707,10 @@ class AF3Adapter:
 
                 @jax.jit
                 def _rec_jit(prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey):
-                    trace_counts[recycle_key] = trace_counts.get(recycle_key, 0) + 1
                     with jax.default_matmul_precision(matmul_prec):
                         return rec_t.apply(params, prev_pair, prev_single, msa_q_in, tf_in, aux, atoms, identity, subkey)
 
-                recycle_pair = _wrap_one_recycle_with_canonical_vjp(_rec_jit)
+                recycle_pair = _recycle_vjp(_rec_jit, num_fixed=4)
             self._lru_put(self._stage_recycle_fns, recycle_key, recycle_pair, self._compiled_cache_maxsize)
         else:
             self._stage_recycle_fns.move_to_end(recycle_key)
@@ -2603,7 +1741,7 @@ class AF3Adapter:
                 def _head_jit_na(emb_pair, emb_single, aux, identity):
                     return _head_jit_na_dyn(params, emb_pair, emb_single, aux, identity)
 
-                head_fn = _wrap_head_no_atoms_with_canonical_vjp(_head_jit_na)
+                head_fn = _with_aux_vjp(_head_jit_na, num_inputs=2, num_fixed=2)
             else:
                 def _head_haiku(emb_pair, emb_single, aux, atoms, identity):
                     with hk.experimental.intercept_methods(_row_major_linear_interceptor):
@@ -2623,7 +1761,7 @@ class AF3Adapter:
                     with jax.default_matmul_precision(matmul_prec):
                         return head_t.apply(params, emb_pair, emb_single, aux, atoms, identity)
 
-                head_fn = _wrap_head_with_canonical_vjp(_head_jit)
+                head_fn = _with_aux_vjp(_head_jit, num_inputs=2, num_fixed=3)
             self._lru_put(self._stage_head_fns, head_key, head_fn, self._compiled_cache_maxsize)
         else:
             self._stage_head_fns.move_to_end(head_key)
@@ -2712,52 +1850,6 @@ class AF3Adapter:
         self._lru_put(self._compiled_fns, key, _active_fn, self._compiled_cache_maxsize)
         return _active_fn
 
-    def _get_or_compile_legacy_plain(
-        self,
-        key: tuple[Any, ...],
-        *,
-        num_tokens: int,
-        recycles: int,
-        recycle_grad_mode: RecycleGradMode,
-        msa_query_grad: bool,
-        return_aux_embeddings: bool,
-    ):
-        """Read-only access to the raw plain-forward compiled executable."""
-        raw = self._raw_compiled_fns.get(key)
-        if raw is not None:
-            self._raw_compiled_fns.move_to_end(key)
-            return raw
-        raw = self._build_monolithic_raw_compiled(
-            key,
-            num_tokens=num_tokens,
-            recycles=recycles,
-            recycle_grad_mode=recycle_grad_mode,
-            msa_query_grad=msa_query_grad,
-            return_aux_embeddings=return_aux_embeddings,
-            count_traces=False,
-        )
-        self._lru_put(self._raw_compiled_fns, key, raw, self._compiled_cache_maxsize)
-        return raw
-
-    def _adapter_diff_declaration(
-        self,
-        feats_s: StateStepFeatures,
-        recycles: int,
-        recycle_grad_mode: RecycleGradMode,
-    ) -> DiffDeclaration:
-        detached: list[str] = []
-        if recycles > 0 and recycle_grad_mode == "last_only":
-            detached.append("recycle_prev")
-        if not feats_s.msa_query_grad:
-            detached.append("msa_query_grad_disabled")
-        if detached:
-            adapter_decl = DiffDeclaration(
-                diff_kind="detached", detached_branches=tuple(detached)
-            )
-        else:
-            adapter_decl = DiffDeclaration(diff_kind="analytic")
-        return aggregate_diff_declarations([feats_s.diff_declaration, adapter_decl])
-
     @staticmethod
     def _lru_put(cache: OrderedDict[Any, Any], key: Any, value: Any, maxsize: int) -> None:
         cache[key] = value
@@ -2772,7 +1864,7 @@ class AF3Adapter:
             self._atom_pack_cache.move_to_end(dig)
             return hit
         packed = pack_atom_features(atom_map_s)
-        self._lru_put(self._atom_pack_cache, dig, packed, self._dynamic_pack_cache_maxsize)
+        self._lru_put(self._atom_pack_cache, dig, packed, min(self._device_pack_cache_maxsize, 4))
         return packed
 
     def _pack_identity_cached(self, identity_s: ModelIdentityFeatures) -> IdentityNumeric:
@@ -2782,7 +1874,7 @@ class AF3Adapter:
             self._ident_pack_cache.move_to_end(dig)
             return hit
         packed = pack_identity(identity_s)
-        self._lru_put(self._ident_pack_cache, dig, packed, self._dynamic_pack_cache_maxsize)
+        self._lru_put(self._ident_pack_cache, dig, packed, min(self._device_pack_cache_maxsize, 4))
         return packed
 
     @staticmethod
@@ -2848,8 +1940,6 @@ class AF3Adapter:
             return None
         if not all(isinstance(a, np.ndarray) and (not a.flags.writeable) for a in static_ro_arrs):
             return None
-        ed_contig = np.ascontiguousarray(editable_token_mask)
-        ed_digest = hashlib.blake2b(ed_contig.tobytes(), digest_size=16).hexdigest()
         return (
             "aux_unified",
             topology_digest,
@@ -2858,9 +1948,9 @@ class AF3Adapter:
             int(token_bucket),
             int(static_ro_arrs[3].shape[0]),  # msa_static_rows.shape[0]
             int(static_ro_arrs[9].shape[0]),  # template_aatype.shape[0]
-            str(ed_contig.dtype),
-            tuple(ed_contig.shape),
-            ed_digest,
+            editable_token_mask.dtype,
+            editable_token_mask.shape,
+            editable_token_mask.tobytes(),
             tuple(poly_bonds.input_shape),
             tuple(lig_bonds.input_shape),
             bool(precompute_bond_contact_matrix),
@@ -2952,9 +2042,7 @@ class AF3Adapter:
         feats_s: StateStepFeatures,
         atom_map_s: StepAtomMap,
         identity_s: ModelIdentityFeatures,
-    ) -> tuple[StepFeaturesDiff, StepFeaturesAux, Any, AtomFeaturesNumeric, IdentityNumeric]:
-        from hallucination_lab.engine.pytree import StepFeaturesMeta  # noqa: PLC0415
-
+    ) -> tuple[StepFeaturesDiff, StepFeaturesAux, StepFeaturesMeta, AtomFeaturesNumeric, IdentityNumeric]:
         diff = StepFeaturesDiff(
             aatype_feat=jnp.asarray(feats_s.aatype_feat),
             msa_query_seq_32=jnp.asarray(feats_s.msa_query_seq_32),
@@ -3029,12 +2117,32 @@ class AF3Adapter:
         identity = self._pack_identity_cached(identity_s)
         return diff, aux, feats_meta, atoms, identity
 
-    def _run_compiled_with_optional_cross_step_prefix(
+    def _cuda_static(self, source, convert):
+        """Reuse immutable packs. A fresh token on eviction prevents stale carrier hits."""
+        key = id(source)
+        entry = self._cuda_arrays.get(key)
+        if entry is not None:
+            self._cuda_arrays.move_to_end(key)
+            return entry[1:]
+        arrays = convert(source)
+        finite = all(np.isfinite(x).all() for x in arrays.values() if x.dtype.kind == "f")
+        token = object()
+        immutable = all(
+            _is_immutable_leaf(leaf) or (isinstance(leaf, np.ndarray) and not leaf.flags.writeable)
+            for leaf in jax.tree_util.tree_leaves(source)
+        )
+        if immutable:
+            # Pin the source while its id is a key. Runtime caches hold only the token.
+            maxsize = min(3 * getattr(self, "_device_pack_cache_maxsize", 8), 9)
+            self._lru_put(self._cuda_arrays, key, (source, arrays, token, finite), maxsize)
+        return arrays, token, finite
+
+    def _run_jax_compiled(
         self,
         *,
         compiled_fn: Any,
         compile_key: tuple[Any, ...],
-        state_id: StateId,
+        state_id: str,
         topology_digest: str,
         atom_map_digest: str,
         identity_digest: str,
@@ -3049,184 +2157,109 @@ class AF3Adapter:
         detached_prefix_in: tuple[jax.Array, jax.Array, jax.Array] | None = None,
         detached_prefix_out: dict[str, Any] | None = None,
     ) -> tuple[ForwardOutputNumeric, ForwardOutputNonDiff]:
-        """Execute ``compiled_fn`` with optional single-slot per-state cross-step detached-prefix reuse.
-
-        Restricted strictly to accelerated canonical ``last_only`` runs with ``recycles > 0``.
-        Caches ONLY the detached ``(pair_c, single_c, key_after_prefix)`` boundary (never old
-        DesignVars/loss gradients or VJP residuals), leaving ``init_fn``, final recycle forward/VJP,
-        ``head_fn``, STE, direct/coupled/aux channels, and live metadata 100% live every step.
-        """
-        cross_step_eligible = (
-            self.compute_backend in ACCELERATED_COMPUTE_BACKENDS
-            and self.use_canonical_vjp_forward
-            and self.enable_cross_step_detached_prefix_reuse
-            and recycles > 0
-            and recycle_grad_mode == "last_only"
+        """Run compiled_fn with per-state cross-step detached-prefix reuse under last_only."""
+        cache = getattr(self, "_detached_prefix_cache", None)
+        passthrough = (
+            detached_prefix_in is not None
+            or cache is None
+            or getattr(self, "compute_backend", "native") not in ACCELERATED_COMPUTE_BACKENDS
+            or recycles <= 0
+            or recycle_grad_mode != "last_only"
         )
-        effective_prefix_in = detached_prefix_in
-        effective_prefix_out = detached_prefix_out
-        store_ctx: dict[str, Any] | None = None
-
-        if detached_prefix_in is not None:
-            if cross_step_eligible:
-                self._detached_prefix_stats["same_step_bypasses"] += 1
-        elif cross_step_eligible:
-            diff_primal, diff_concrete = _unwrap_concrete_pytree(diff)
-            aux_primal, aux_concrete = _unwrap_concrete_pytree(aux)
-            atoms_primal, atoms_concrete = _unwrap_concrete_pytree(atoms)
-            ident_primal, ident_concrete = _unwrap_concrete_pytree(identity)
-            rng_det, rng_concrete = _unwrap_concrete_pytree(rng_key)
-            if not (diff_concrete and aux_concrete and atoms_concrete and ident_concrete and rng_concrete):
-                self._detached_prefix_stats["non_concrete_bypasses"] += 1
-            else:
-                rng_dtype_str = str(getattr(rng_det, "dtype", ""))
-                rng_data = jnp.asarray(
-                    jax.random.key_data(rng_det)
-                    if jax.dtypes.issubdtype(rng_det.dtype, jax.dtypes.prng_key)
-                    else rng_det
-                )
-                full_config_key = (
-                    compile_key,
-                    self.loaded_params.model_digest,
-                    self.loaded_params.weights_digest,
-                    id(self.loaded_params),
-                    id(ensure_jax_params(self.loaded_params)),
-                    state_id,
-                    topology_digest,
-                    atom_map_digest,
-                    identity_digest,
-                    msa_selection_digest,
-                )
-                prev_entry = self._last_detached_prefix_cache.get(state_id)
-                hit = False
-                cur_diff_verified_finite: bool | None = None
-                if (
-                    prev_entry is not None
-                    and prev_entry.config_key == full_config_key
-                    and prev_entry.rng_key_dtype == rng_dtype_str
-                    and diff_primal.aatype_feat.shape == prev_entry.diff_primal.aatype_feat.shape
-                    and diff_primal.aatype_feat.dtype == prev_entry.diff_primal.aatype_feat.dtype
-                    and diff_primal.profile.shape == prev_entry.diff_primal.profile.shape
-                    and diff_primal.profile.dtype == prev_entry.diff_primal.profile.dtype
-                    and diff_primal.msa_query_seq_32.shape == prev_entry.diff_primal.msa_query_seq_32.shape
-                    and diff_primal.msa_query_seq_32.dtype == prev_entry.diff_primal.msa_query_seq_32.dtype
-                    and rng_data.shape == prev_entry.rng_key_data.shape
-                    and rng_data.dtype == prev_entry.rng_key_data.dtype
-                ):
-                    chk = np.asarray(
-                        _check_diff_rng_hit_and_finite(
-                            diff_primal, prev_entry.diff_primal, rng_data, prev_entry.rng_key_data
-                        )
-                    )
-                    diff_rng_hit = bool(chk[0])
-                    cur_diff_verified_finite = bool(chk[1])
-                    if (
-                        diff_rng_hit
-                        and _pytrees_strict_finite_and_bit_equal(aux_primal, prev_entry.aux, prev_verified_finite=True)
-                        and _pytrees_strict_finite_and_bit_equal(atoms_primal, prev_entry.atoms, prev_verified_finite=True)
-                        and _pytrees_strict_finite_and_bit_equal(ident_primal, prev_entry.identity, prev_verified_finite=True)
-                    ):
-                        hit = True
-
-                if hit and prev_entry is not None:
-                    self._detached_prefix_stats["hits"] += 1
-                    effective_prefix_in = prev_entry.prefix
-                    if detached_prefix_out is not None:
-                        detached_prefix_out["prefix"] = prev_entry.prefix
-                else:
-                    self._detached_prefix_stats["misses"] += 1
-                    if cur_diff_verified_finite is False:
-                        self._detached_prefix_stats["non_finite_rejects"] += 1
-                        self._last_detached_prefix_cache.pop(state_id, None)
-                    else:
-                        capture_box: dict[str, Any] = (
-                            detached_prefix_out if detached_prefix_out is not None else {}
-                        )
-                        effective_prefix_out = capture_box
-                        store_ctx = {
-                            "sid": state_id,
-                            "prev_entry": prev_entry,
-                            "cur_diff_verified_finite": cur_diff_verified_finite,
-                            "config_key": full_config_key,
-                            "diff_primal": diff_primal,
-                            "aux_primal": aux_primal,
-                            "atoms_primal": atoms_primal,
-                            "ident_primal": ident_primal,
-                            "rng_dtype_str": rng_dtype_str,
-                            "rng_data": rng_data,
-                            "capture_box": capture_box,
-                        }
-
-        if (effective_prefix_in is not None or effective_prefix_out is not None) and self.use_canonical_vjp_forward:
-            out_diff, out_nondiff = compiled_fn(
-                diff,
-                aux,
-                atoms,
-                identity,
-                rng_key,
-                detached_prefix_in=effective_prefix_in,
-                detached_prefix_out=effective_prefix_out,
+        if not passthrough:
+            diff_p, c0 = _unwrap_concrete_pytree(diff)
+            aux_p, c1 = _unwrap_concrete_pytree(aux)
+            atoms_p, c2 = _unwrap_concrete_pytree(atoms)
+            ident_p, c3 = _unwrap_concrete_pytree(identity)
+            rng_p, c4 = _unwrap_concrete_pytree(rng_key)
+            passthrough = not (c0 and c1 and c2 and c3 and c4)
+        if passthrough:
+            return compiled_fn(
+                diff, aux, atoms, identity, rng_key,
+                detached_prefix_in=detached_prefix_in, detached_prefix_out=detached_prefix_out,
             )
-        else:
-            out_diff, out_nondiff = compiled_fn(diff, aux, atoms, identity, rng_key)
 
-        if store_ctx is not None:
-            sid_s = store_ctx["sid"]
-            prev_e: _CrossStepDetachedPrefixEntry | None = store_ctx["prev_entry"]
-            captured = store_ctx["capture_box"].get("prefix")
-            if captured is not None:
-                # Single fused device finiteness check across captured prefix + any unverified inputs
-                to_check: list[Any] = [captured[0], captured[1]]
-                if store_ctx["cur_diff_verified_finite"] is not True:
-                    to_check.append(store_ctx["diff_primal"])
-                for obj, prev_obj in (
-                    (store_ctx["aux_primal"], None if prev_e is None else prev_e.aux),
-                    (store_ctx["atoms_primal"], None if prev_e is None else prev_e.atoms),
-                    (store_ctx["ident_primal"], None if prev_e is None else prev_e.identity),
-                ):
-                    if prev_obj is not None and obj is prev_obj and _pytree_all_leaves_immutable_jax(obj):
-                        continue
-                    to_check.append(obj)
-                inputs_ok = _pytree_all_floating_leaves_finite(tuple(to_check))
-                if inputs_ok:
-                    self._last_detached_prefix_cache[sid_s] = _CrossStepDetachedPrefixEntry(
-                        config_key=store_ctx["config_key"],
-                        diff_primal=store_ctx["diff_primal"],
-                        aux=store_ctx["aux_primal"],
-                        atoms=store_ctx["atoms_primal"],
-                        identity=store_ctx["ident_primal"],
-                        rng_key_dtype=store_ctx["rng_dtype_str"],
-                        rng_key_data=store_ctx["rng_data"],
-                        prefix=captured,
-                    )
-                    self._detached_prefix_stats["stores"] += 1
-                else:
-                    self._detached_prefix_stats["non_finite_rejects"] += 1
-                    self._last_detached_prefix_cache.pop(sid_s, None)
+        rng_arr = rng_p if isinstance(rng_p, jax.Array) else jnp.asarray(rng_p)
+        rng_data_box: list[jax.Array] = []
 
-        return out_diff, out_nondiff
+        def _rng_data() -> jax.Array:
+            if not rng_data_box:
+                rng_data_box.append(
+                    jnp.asarray(jax.random.key_data(rng_arr))
+                    if jax.dtypes.issubdtype(rng_arr.dtype, jax.dtypes.prng_key)
+                    else rng_arr
+                )
+            return rng_data_box[0]
 
-    @staticmethod
-    def _hash_and_check_np_mapping(mapping: Mapping[str, np.ndarray]) -> tuple[str, bool]:
-        h = hashlib.sha256()
-        all_fin = True
-        for k in sorted(mapping):
-            arr = np.ascontiguousarray(mapping[k])
-            h.update(k.encode("utf-8"))
-            h.update(b"\x00")
-            h.update(str(arr.shape).encode("utf-8"))
-            h.update(str(arr.dtype).encode("utf-8"))
-            h.update(arr.view(np.uint8).tobytes())
-            if np.issubdtype(arr.dtype, np.floating) and not bool(np.all(np.isfinite(arr))):
-                all_fin = False
-        return h.hexdigest(), all_fin
+        config_key = (
+            compile_key, self.loaded_params.model_digest, self.loaded_params.weights_digest,
+            id(self.loaded_params), id(self.loaded_params.jax_params()), str(state_id),
+            str(topology_digest), str(atom_map_digest), str(identity_digest),
+            msa_selection_digest, str(rng_arr.dtype),
+        )
+        static_p = (aux_p, atoms_p, ident_p)
+        slot = ("jax", str(state_id))
+        with self._prefix_lock:
+            prev: _JaxPrefixEntry | None = cache.get(slot)
 
-    def _get_fast_cuda_aux_np(self, aux: StepFeaturesAux) -> tuple[dict[str, np.ndarray], str, bool]:
-        aid = id(aux)
-        hit = self._fast_cuda_aux_np_cache.get(aid)
-        if hit is not None and hit[0] is aux:
-            self._fast_cuda_aux_np_cache.move_to_end(aid)
-            return hit[1], hit[2], hit[3]
+        hit, cur_diff_fin = False, None
+        if prev is not None and prev.key == config_key and all(_is_live_jax_array(x) for x in prev.prefix):
+            cmp_c, cmp_p, extra = [], [], []
+            dr_ok = _match_pytree(diff_p, prev.diff, verified=prev.verified, cmp_cur=cmp_c, cmp_prev=cmp_p, extra=extra)
+            if dr_ok and not (_is_live_jax_array(rng_p) and rng_p is prev.rng_raw):
+                dr_ok = _match_pytree(_rng_data(), prev.rng_data, verified=prev.verified, cmp_cur=cmp_c, cmp_prev=cmp_p, extra=extra)
+            if dr_ok and cmp_c:
+                chk = np.asarray(_check_arrays_equal_and_finite(tuple(cmp_c), tuple(cmp_p), tuple(extra)))
+                dr_ok, cur_diff_fin = bool(chk[0]), bool(chk[1])
+                extra.clear()
+            if dr_ok:
+                sc, sp, se = [], [], list(extra)
+                if all(_match_pytree(c, p, verified=prev.verified, cmp_cur=sc, cmp_prev=sp, extra=se) for c, p in zip(static_p, prev.static)):
+                    if not prev.verified:
+                        se.extend(prev.prefix[:2])
+                    hit = True if (not sc and not se) else bool(np.asarray(_check_arrays_equal_and_finite(tuple(sc), tuple(sp), tuple(se)))[0])
+
+        if hit and prev is not None:
+            new_diff = diff_p if _all_immutable_leaves(diff_p) else prev.diff
+            new_static = tuple(c if _all_immutable_leaves(c) else p for c, p in zip(static_p, prev.static))
+            new_rng = rng_p if _is_live_jax_array(rng_p) else prev.rng_raw
+            if not prev.verified or new_diff is not prev.diff or any(c is not p for c, p in zip(new_static, prev.static)) or new_rng is not prev.rng_raw:
+                updated = dataclasses.replace(prev, diff=new_diff, static=new_static, rng_raw=new_rng, verified=True)
+            else:
+                updated = prev
+            with self._prefix_lock:
+                if cache.get(slot) is prev:
+                    if updated is not prev:
+                        cache[slot] = updated
+                    cache.move_to_end(slot)
+            if detached_prefix_out is not None:
+                detached_prefix_out["prefix"] = prev.prefix
+            return compiled_fn(diff, aux, atoms, identity, rng_key, detached_prefix_in=prev.prefix, detached_prefix_out=None)
+
+        # Drop stale prefix before recomputing so old and new pair tensors do not coexist.
+        with self._prefix_lock:
+            cache.pop(slot, None)
+        del prev
+        if cur_diff_fin is False:
+            return compiled_fn(diff, aux, atoms, identity, rng_key, detached_prefix_in=None, detached_prefix_out=detached_prefix_out)
+
+        capture_box = detached_prefix_out if detached_prefix_out is not None else {}
+        capture_box.pop("prefix", None)
+        out = compiled_fn(diff, aux, atoms, identity, rng_key, detached_prefix_in=None, detached_prefix_out=capture_box)
+        captured = capture_box.get("prefix")
+        if captured is not None and all(_is_live_jax_array(x) for x in captured):
+            entry = _JaxPrefixEntry(
+                key=config_key, diff=_freeze_tree(diff_p),
+                static=tuple(_freeze_tree(x) for x in static_p),
+                rng_raw=rng_p if _is_live_jax_array(rng_p) else None,
+                rng_data=_rng_data(), prefix=captured, verified=False,
+            )
+            maxsize = max(16, getattr(self, "_device_pack_cache_maxsize", 16))
+            with self._prefix_lock:
+                self._lru_put(cache, slot, entry, maxsize)
+        return out
+
+    def _cuda_aux(self, aux: StepFeaturesAux) -> dict[str, np.ndarray]:
         bond_cm = aux.bond_contact_matrix
         if bond_cm is None:
             bond_cm_np = self._compute_static_bond_contact_matrix_np(
@@ -3238,7 +2271,7 @@ class AF3Adapter:
                 bond_cm_np = np.zeros((int(aux.token_index.shape[0]), int(aux.token_index.shape[0])), dtype=np.float32)
         else:
             bond_cm_np = np.asarray(bond_cm, dtype=np.float32)
-        aux_np: dict[str, np.ndarray] = {
+        return {
             "residue_index": np.asarray(aux.residue_index, dtype=np.int32),
             "token_index": np.asarray(aux.token_index, dtype=np.int32),
             "token_mask": np.asarray(aux.token_mask, dtype=np.float32),
@@ -3253,19 +2286,10 @@ class AF3Adapter:
             "template_atom_mask": np.asarray(aux.template_atom_mask, dtype=np.float32),
             "bond_contact_matrix": np.ascontiguousarray(bond_cm_np, dtype=np.float32),
         }
-        digest, fin = self._hash_and_check_np_mapping(aux_np)
-        self._fast_cuda_aux_np_cache[aid] = (aux, aux_np, digest, fin)
-        if len(self._fast_cuda_aux_np_cache) > 8:
-            self._fast_cuda_aux_np_cache.popitem(last=False)
-        return aux_np, digest, fin
 
-    def _get_fast_cuda_atoms_np(self, atoms: AtomFeaturesNumeric) -> tuple[dict[str, np.ndarray], str, bool]:
-        aid = id(atoms)
-        hit = self._fast_cuda_atoms_np_cache.get(aid)
-        if hit is not None and hit[0] is atoms:
-            self._fast_cuda_atoms_np_cache.move_to_end(aid)
-            return hit[1], hit[2], hit[3]
-        atoms_np: dict[str, np.ndarray] = {
+    @staticmethod
+    def _cuda_atoms(atoms: AtomFeaturesNumeric) -> dict[str, np.ndarray]:
+        return {
             "ref_pos": np.asarray(atoms.ref_pos, dtype=np.float32),
             "ref_mask": np.asarray(atoms.ref_mask, dtype=np.float32),
             "ref_element": np.asarray(atoms.ref_element, dtype=np.int32),
@@ -3283,77 +2307,43 @@ class AF3Adapter:
             "tok2k_i": np.asarray(atoms.tokens_to_keys.gather_idxs, dtype=np.int32),
             "tok2k_m": np.asarray(atoms.tokens_to_keys.gather_mask, dtype=np.float32),
         }
-        digest, fin = self._hash_and_check_np_mapping(atoms_np)
-        self._fast_cuda_atoms_np_cache[aid] = (atoms, atoms_np, digest, fin)
-        if len(self._fast_cuda_atoms_np_cache) > 8:
-            self._fast_cuda_atoms_np_cache.popitem(last=False)
-        return atoms_np, digest, fin
 
-    def _get_fast_cuda_ident_np(self, identity: IdentityNumeric) -> tuple[dict[str, np.ndarray], str, bool]:
-        iid = id(identity)
-        hit = self._fast_cuda_ident_np_cache.get(iid)
-        if hit is not None and hit[0] is identity:
-            self._fast_cuda_ident_np_cache.move_to_end(iid)
-            return hit[1], hit[2], hit[3]
-        ident_np: dict[str, np.ndarray] = {
+    @staticmethod
+    def _cuda_identity(identity: IdentityNumeric) -> dict[str, np.ndarray]:
+        return {
             "asym_id": np.asarray(identity.asym_id, dtype=np.int32),
             "entity_id": np.asarray(identity.entity_id, dtype=np.int32),
             "sym_id": np.asarray(identity.sym_id, dtype=np.int32),
         }
-        digest, fin = self._hash_and_check_np_mapping(ident_np)
-        self._fast_cuda_ident_np_cache[iid] = (identity, ident_np, digest, fin)
-        if len(self._fast_cuda_ident_np_cache) > 8:
-            self._fast_cuda_ident_np_cache.popitem(last=False)
-        return ident_np, digest, fin
 
     def _record_fast_cuda_runtime_fallback(self, reason: str) -> None:
-        self._fast_cuda_runtime_fallback_calls = int(getattr(self, "_fast_cuda_runtime_fallback_calls", 0)) + 1
-        counts = getattr(self, "_fast_cuda_runtime_fallback_counts", None)
-        if counts is None:
-            counts = {}
-            self._fast_cuda_runtime_fallback_counts = counts
-        reasons = getattr(self, "_fast_cuda_runtime_fallback_reasons", None)
-        if reasons is None:
-            reasons = []
-            self._fast_cuda_runtime_fallback_reasons = reasons
-        if reason:
-            counts[reason] = int(counts.get(reason, 0)) + 1
-            if reason not in reasons:
-                reasons.append(reason)
+        self._fast_cuda_runtime_fallback_calls += 1
+        counts = self._fast_cuda_runtime_fallback_counts
+        counts[reason] = counts.get(reason, 0) + 1
 
     def fast_cuda_execution_stats(self) -> dict[str, Any]:
-        """Return truthful runtime counters for Fast CUDA vs per-call JAX fallbacks."""
-        counts = dict(getattr(self, "_fast_cuda_runtime_fallback_counts", {}) or {})
-        reasons = list(getattr(self, "_fast_cuda_runtime_fallback_reasons", ()))
-        for k in counts:
-            if k not in reasons:
-                reasons.append(k)
-        configured = bool(getattr(self, "fast_cuda_active", False))
-        req_impl = str(getattr(self, "implementation", "native"))
-        init_fb = getattr(self, "_cuda_init_fallback_reason", None)
-        rt = getattr(self, "_fast_cuda_runtime", None)
-        req_cgp = getattr(self, "cuda_grad_precision", None)
-        prof = getattr(self, "_cuda_profile", None)
-        if req_cgp is None and prof is not None:
-            req_cgp = str(getattr(prof.grad_precision, "name", "")).lower() or None
-        out: dict[str, Any] = {
-            "fast_cuda_configured": configured,
-            "requested_implementation": req_impl,
-            "requested_cuda_grad_precision": req_cgp,
-            "init_fallback_reason": init_fb,
-            "cuda_calls": int(getattr(self, "_fast_cuda_cuda_calls", 0)),
-            "runtime_jax_fallback_calls": int(getattr(self, "_fast_cuda_runtime_fallback_calls", 0)),
-            "runtime_fallback_reasons": reasons,
-            "runtime_fallback_counts": counts,
+        """Count actual library calls separately from configuration and per-call fallback."""
+        counts = self._fast_cuda_runtime_fallback_counts
+        out = {
+            "fast_cuda_configured": self.fast_cuda_active,
+            "requested_implementation": self.implementation,
+            "requested_cuda_grad_precision": self.cuda_grad_precision,
+            "init_fallback_reason": self._cuda_init_fallback_reason,
+            "cuda_calls": self._fast_cuda_cuda_calls,
+            "runtime_jax_fallback_calls": self._fast_cuda_runtime_fallback_calls,
+            "runtime_fallback_reasons": list(counts),
+            "runtime_fallback_counts": dict(counts),
         }
-        if rt is not None and hasattr(rt, "fwd_precision"):
-            out["cuda_prefix_precision"] = getattr(rt.fwd_precision, "name", str(rt.fwd_precision))
-            out["cuda_grad_precision"] = getattr(rt.grad_precision, "name", str(rt.grad_precision))
-            out["cuda_allow_graph"] = bool(getattr(rt, "allow_cuda_graph", True))
-            out["cuda_template_gradient"] = bool(getattr(rt, "template_gradient", True))
-        if rt is not None:
-            out["cuda_backward_calls"] = int(getattr(rt, "_backward_calls", 0))
-            out["cuda_template_backward_ran_calls"] = int(getattr(rt, "_template_backward_ran_calls", 0))
+        runtime = self._fast_cuda_runtime
+        if runtime is not None:
+            out.update(
+                cuda_prefix_precision=runtime.fwd_precision.name,
+                cuda_grad_precision=runtime.grad_precision.name,
+                cuda_allow_graph=runtime.allow_cuda_graph,
+                cuda_template_gradient=runtime.template_gradient,
+                cuda_backward_calls=runtime._backward_calls,
+                cuda_template_backward_ran_calls=runtime._template_backward_ran_calls,
+            )
         return out
 
     def _try_run_fast_cuda_prepacked(
@@ -3361,10 +2351,6 @@ class AF3Adapter:
         *,
         state_id: str,
         num_tokens: int,
-        topology_digest: str,
-        atom_map_digest: str,
-        identity_digest: str,
-        msa_selection_digest: str | None,
         msa_query_grad: bool,
         recycles: int,
         recycle_grad_mode: RecycleGradMode,
@@ -3404,11 +2390,11 @@ class AF3Adapter:
             self._record_fast_cuda_runtime_fallback("traced_non_concrete_static_inputs_unsupported_by_fast_cuda")
             return None
 
-        aux_np, aux_content_sha, aux_fin = self._get_fast_cuda_aux_np(aux_p)
+        aux_np, aux_key, aux_fin = self._cuda_static(aux_p, self._cuda_aux)
         # max_templates == 0 is supported natively via zero-contribution carrier ABI adaptation
         # (template_total_slots=1, single PackedTemplatePass(repeat=0)) inside cuda_runtime.
-        atoms_np, atoms_content_sha, atoms_fin = self._get_fast_cuda_atoms_np(atoms_p)
-        ident_np, ident_content_sha, ident_fin = self._get_fast_cuda_ident_np(ident_p)
+        atoms_np, atoms_key, atoms_fin = self._cuda_static(atoms_p, self._cuda_atoms)
+        ident_np, ident_key, ident_fin = self._cuda_static(ident_p, self._cuda_identity)
 
         if recycles > 0:
             diff_p, diff_conc = _unwrap_concrete_pytree(diff)
@@ -3445,32 +2431,6 @@ class AF3Adapter:
         nt = int(num_tokens)
         N = int(aux_np["token_mask"].shape[0])
         static_fin = bool(aux_fin and atoms_fin and ident_fin)
-        prefix_config_key = (
-            str(state_id),
-            str(topology_digest),
-            str(atom_map_digest),
-            str(identity_digest),
-            msa_selection_digest,
-            aux_content_sha,
-            atoms_content_sha,
-            ident_content_sha,
-            int(recycles),
-            str(recycle_grad_mode),
-            int(self.num_msa),
-            str(self.msa_sampling),
-            bool(msa_query_grad),
-            self.precision_policy.policy_digest,
-            self.loaded_params.model_digest,
-            self.loaded_params.weights_digest,
-            str(getattr(self, "implementation", "native")),
-            getattr(getattr(rt, "fwd_precision", None), "name", "FAST_FP8"),
-            getattr(getattr(rt, "grad_precision", None), "name", "BF16"),
-            bool(getattr(rt, "allow_cuda_graph", True)),
-            bool(getattr(rt, "template_gradient", True)),
-            id(self.loaded_params),
-        )
-        enable_cross_step = bool(self.enable_cross_step_detached_prefix_reuse and recycles > 0 and recycle_grad_mode == "last_only")
-        prefix_stats = self._detached_prefix_stats if enable_cross_step else None
         cuda_prefix_in = (
             detached_prefix_in
             if (
@@ -3479,6 +2439,23 @@ class AF3Adapter:
                 and isinstance(detached_prefix_in[0], np.ndarray)
             )
             else None
+        )
+        prefix_cache = getattr(self, "_detached_prefix_cache", None)
+        cross_step_cuda = (
+            detached_prefix_in is None
+            and prefix_cache is not None
+            and getattr(self, "compute_backend", "native") in ACCELERATED_COMPUTE_BACKENDS
+            and recycles > 0
+            and recycle_grad_mode == "last_only"
+        )
+        cuda_slot = ("cuda", str(state_id))
+        cuda_static_key = (
+            id(rt), aux_key, atoms_key, ident_key, int(recycles), int(self.num_msa),
+            str(self.msa_sampling), bool(msa_query_grad), self.precision_policy.policy_digest,
+            self.loaded_params.model_digest, self.loaded_params.weights_digest,
+            id(self.loaded_params), str(self.implementation), getattr(rt, "fwd_precision", None),
+            getattr(rt, "allow_cuda_graph", True), getattr(rt, "deterministic", True),
+            rng_arr.shape, rng_bytes,
         )
 
         ctx_box: list[Any] = []
@@ -3493,47 +2470,56 @@ class AF3Adapter:
                 and bool(np.all(np.isfinite(mq_f32)))
                 and bool(np.all(np.isfinite(pr_f32)))
             ):
-                if enable_cross_step:
-                    rt._prefix_cache.pop(state_id, None)
-                    self._detached_prefix_stats["non_finite_rejects"] += 1
+                if cross_step_cuda:
+                    with self._prefix_lock:
+                        prefix_cache.pop(cuda_slot, None)
                 ctx_box.clear()
                 ctx_box.append(("non_finite", aa_f32.shape, mq_f32.shape, pr_f32.shape))
                 return np.full((nt, nt, 64), np.nan, dtype=np.float32), -1
 
-            self._fast_cuda_cuda_calls = int(getattr(self, "_fast_cuda_cuda_calls", 0)) + 1
+            effective_prefix_in = cuda_prefix_in
+            cuda_key: tuple[Any, ...] | None = None
+            if cross_step_cuda:
+                with rt._lock:
+                    epoch = getattr(rt, "_cache_epoch", 0)
+                cuda_key = (
+                    epoch, cuda_static_key, aa_f32.shape, mq_f32.shape, pr_f32.shape,
+                    aa_f32.tobytes(), mq_f32.tobytes(), pr_f32.tobytes(),
+                )
+                with self._prefix_lock:
+                    hit = prefix_cache.get(cuda_slot)
+                    if hit is not None and hit[0] == cuda_key:
+                        prefix_cache.move_to_end(cuda_slot)
+                        effective_prefix_in = hit[1]
+                    else:
+                        prefix_cache.pop(cuda_slot, None)
+                hit = None
+
+            self._fast_cuda_cuda_calls += 1
             carrier, hyb = rt.get_or_build_carrier_and_hybrid(
-                aux_key=aux_content_sha,
-                atom_map_digest=atoms_content_sha,
-                identity_digest=ident_content_sha,
-                aux_np=aux_np,
-                atoms_np=atoms_np,
-                identity_np=ident_np,
-                aatype_f32=aa_f32,
-                msa_query_f32=mq_f32,
-                profile_f32=pr_f32,
-                num_msa=self.num_msa,
-                msa_sampling=self.msa_sampling,
-                msa_query_grad=bool(msa_query_grad),
-                rng_key=rng_p,
-                recycles=recycles,
+                aux_key=aux_key, atoms_key=atoms_key, identity_key=ident_key,
+                aux_np=aux_np, atoms_np=atoms_np, identity_np=ident_np,
+                aatype_f32=aa_f32, msa_query_f32=mq_f32, profile_f32=pr_f32,
+                num_msa=self.num_msa, msa_sampling=self.msa_sampling,
+                msa_query_grad=bool(msa_query_grad), rng_key=rng_p, recycles=recycles,
             )
-            pref_box: list[Any] | None = [] if detached_prefix_out is not None else None
             logits_full, gen, used_prev_host = rt.forward_and_save(
-                carrier,
-                hyb,
-                recycles=recycles,
-                state_id=str(state_id),
-                prefix_config_key=prefix_config_key,
-                diff_bytes=(aa_f32.tobytes(), mq_f32.tobytes(), pr_f32.tobytes()),
-                rng_bytes=rng_bytes,
-                rng_seed_u64=rng_seed_u64,
-                enable_cross_step_prefix=enable_cross_step,
-                prefix_stats=prefix_stats,
-                detached_prefix_in=cuda_prefix_in,
-                detached_prefix_out=pref_box,
+                carrier, hyb, recycles=recycles, rng_seed_u64=rng_seed_u64,
+                detached_prefix_in=effective_prefix_in,
             )
-            if detached_prefix_out is not None and pref_box:
-                detached_prefix_out["prefix"] = pref_box[0]
+            if cross_step_cuda and effective_prefix_in is None and cuda_key is not None and used_prev_host is not None:
+                hp, hs = used_prev_host
+                if bool(np.all(np.isfinite(hp))) and bool(np.all(np.isfinite(hs))):
+                    hp.flags.writeable = False
+                    hs.flags.writeable = False
+                    with rt._lock:
+                        same_epoch = getattr(rt, "_cache_epoch", 0) == cuda_key[0]
+                    if same_epoch:
+                        maxsize = max(16, getattr(self, "_device_pack_cache_maxsize", 16))
+                        with self._prefix_lock:
+                            self._lru_put(prefix_cache, cuda_slot, (cuda_key, (hp, hs)), maxsize)
+            if detached_prefix_out is not None and used_prev_host is not None:
+                detached_prefix_out["prefix"] = used_prev_host
             ctx_box.clear()
             ctx_box.append(("ok", gen, carrier, hyb, used_prev_host))
             return np.ascontiguousarray(logits_full[:nt, :nt, :], dtype=np.float32), int(gen)
@@ -3656,6 +2642,34 @@ class AF3Adapter:
             ),
         )
 
+    def _output_metadata(
+        self,
+        source: StateTopologyMap | StepFeaturesMeta,
+        atom_map_s: StepAtomMap,
+        identity_s: ModelIdentityFeatures,
+        *,
+        recycles: int,
+        recycle_grad_mode: RecycleGradMode,
+        declaration: DiffDeclaration,
+        return_aux_embeddings: bool,
+    ) -> ForwardOutputMeta:
+        return ForwardOutputMeta(
+            state_id=source.state_id,
+            recycle_count=int(recycles),
+            recycle_grad_mode=recycle_grad_mode,
+            model_digest=self.loaded_params.model_digest,
+            weights_digest=self.loaded_params.weights_digest,
+            topology_digest=source.topology_digest,
+            atom_map_digest=atom_map_s.atom_map_digest,
+            identity_digest=identity_s.identity_digest,
+            precision_policy_digest=self.precision_policy.policy_digest,
+            bin_endpoint_convention=DISTOGRAM_BIN_ENDPOINT_CONVENTION,
+            diff_declaration=declaration,
+            aux_skeleton=(
+                self._emb_aux_skeleton if return_aux_embeddings else self._empty_aux_skeleton
+            ),
+        )
+
     def _forward_prepacked_diff(
         self,
         *,
@@ -3676,61 +2690,70 @@ class AF3Adapter:
         detached_prefix_in: tuple[jax.Array, jax.Array, jax.Array] | None = None,
         detached_prefix_out: dict[str, Any] | None = None,
     ) -> tuple[ForwardOutputNumeric, ForwardOutputNonDiff, ForwardOutputMeta]:
-        """Run exact same compiled AF3 Trunk + Distogram using pre-packed device PyTrees."""
+        """Use the static shapes supplied by the accelerated engine."""
+        bg = static_s.background_msa
+        return self._run_packed(
+            diff=diff, aux=aux, atoms=atoms, identity=identity, source=topo_s,
+            token_bucket=static_s.token_bucket, num_tpl=static_s.templates.aatype.shape[0],
+            msa_bucket=bg.static_rows.shape[0], msa_sampling=bg.msa_sampling,
+            msa_selection_digest=bg.msa_selection_digest, msa_query_grad=msa_query_grad,
+            atom_map_s=atom_map_s, identity_s=identity_s, feats_diff_declaration=feats_diff_declaration,
+            recycles=recycles, recycle_grad_mode=recycle_grad_mode, rng_key=rng_key,
+            return_aux_embeddings=return_aux_embeddings, detached_prefix_in=detached_prefix_in,
+            detached_prefix_out=detached_prefix_out,
+        )
+
+    def _run_packed(
+        self,
+        *,
+        diff: StepFeaturesDiff,
+        aux: StepFeaturesAux,
+        atoms: AtomFeaturesNumeric,
+        identity: IdentityNumeric,
+        source: StateTopologyMap | StepFeaturesMeta,
+        token_bucket: int,
+        num_tpl: int,
+        msa_bucket: int,
+        msa_sampling: MsaSamplingMode,
+        msa_selection_digest: str | None,
+        msa_query_grad: bool,
+        atom_map_s: StepAtomMap,
+        identity_s: ModelIdentityFeatures,
+        feats_diff_declaration: DiffDeclaration,
+        recycles: int,
+        recycle_grad_mode: RecycleGradMode,
+        rng_key: Any,
+        return_aux_embeddings: bool,
+        detached_prefix_in=None,
+        detached_prefix_out=None,
+    ) -> tuple[ForwardOutputNumeric, ForwardOutputNonDiff, ForwardOutputMeta]:
+        """Route packed inputs through CUDA or JAX and attach the same output metadata."""
         if recycles < 0:
             raise ValueError(f"recycles must be >= 0, got {recycles}.")
-        if (
-            static_s.token_bucket != atom_map_s.token_bucket
-            or static_s.token_bucket != identity_s.token_bucket
-        ):
-            raise ValueError(
-                f"token_bucket mismatch: static={static_s.token_bucket}, "
-                f"atom_map={atom_map_s.token_bucket}, identity={identity_s.token_bucket}."
-            )
-        bg = static_s.background_msa
-        msa_bucket = int(bg.static_rows.shape[0])
+        if token_bucket != atom_map_s.token_bucket or token_bucket != identity_s.token_bucket:
+            raise ValueError("token_bucket mismatch between features, atom map and identity.")
+        if msa_sampling != self.msa_sampling:
+            raise ValueError(f"Expected msa_sampling={self.msa_sampling!r}, got {msa_sampling!r}.")
         if msa_bucket < self.num_msa:
-            raise ValueError(
-                f"msa_bucket={msa_bucket} is smaller than adapter num_msa={self.num_msa}; "
-                "official AF3 padding requires msa_bucket >= num_msa (no silent shortening)."
-            )
-        feats_msa_sampling = getattr(bg, "msa_sampling", "af3")
-        if feats_msa_sampling != self.msa_sampling:
-            raise ValueError(
-                f"BackgroundMsa.msa_sampling={feats_msa_sampling!r} disagrees with "
-                f"AF3Adapter.msa_sampling={self.msa_sampling!r}; refusing silent strategy mismatch."
-            )
-        if self.msa_sampling == "fixed":
-            if msa_bucket != self.num_msa:
-                raise ValueError(
-                    f"Fixed MSA features require msa_bucket==num_msa ({self.num_msa}), "
-                    f"got msa_bucket={msa_bucket}; pre-select fixed MSA rows for the exact budget."
-                )
-            sel_dig = getattr(bg, "msa_selection_digest", None)
-            if not isinstance(sel_dig, str) or not sel_dig.strip():
-                raise ValueError(
-                    "Fixed MSA features require a verified non-empty msa_selection_digest "
-                    "from static fixed-MSA preparation."
-                )
+            raise ValueError(f"msa_bucket={msa_bucket} is smaller than adapter num_msa={self.num_msa}.")
+        if msa_sampling == "fixed":
+            if msa_bucket != self.num_msa or not msa_selection_digest:
+                raise ValueError("Fixed MSA requires the exact row budget and a selection digest.")
 
         key = self._build_compile_key(
-            token_bucket=int(static_s.token_bucket),
+            token_bucket=int(token_bucket),
             atom_bucket=int(atom_map_s.atom_bucket),
             msa_bucket=int(msa_bucket),
-            num_tpl=int(static_s.templates.aatype.shape[0]),
-            num_tokens=int(topo_s.num_tokens),
+            num_tpl=int(num_tpl),
+            num_tokens=int(source.num_tokens),
             recycles=int(recycles),
             recycle_grad_mode=recycle_grad_mode,
             msa_query_grad=bool(msa_query_grad),
             return_aux_embeddings=bool(return_aux_embeddings),
         )
         fast_res = self._try_run_fast_cuda_prepacked(
-            state_id=topo_s.state_id,
-            num_tokens=int(topo_s.num_tokens),
-            topology_digest=topo_s.topology_digest,
-            atom_map_digest=atom_map_s.atom_map_digest,
-            identity_digest=identity_s.identity_digest,
-            msa_selection_digest=getattr(bg, "msa_selection_digest", None),
+            state_id=str(source.state_id),
+            num_tokens=int(source.num_tokens),
             msa_query_grad=bool(msa_query_grad),
             recycles=recycles,
             recycle_grad_mode=recycle_grad_mode,
@@ -3748,29 +2771,24 @@ class AF3Adapter:
         else:
             compiled_fn = self._get_or_compile(
                 key,
-                num_tokens=int(topo_s.num_tokens),
+                num_tokens=int(source.num_tokens),
                 recycles=recycles,
                 recycle_grad_mode=recycle_grad_mode,
                 msa_query_grad=bool(msa_query_grad),
                 return_aux_embeddings=return_aux_embeddings,
             )
-            out_diff, out_nondiff = self._run_compiled_with_optional_cross_step_prefix(
+            out_diff, out_nondiff = self._run_jax_compiled(
                 compiled_fn=compiled_fn,
                 compile_key=key,
-                state_id=topo_s.state_id,
-                topology_digest=topo_s.topology_digest,
+                state_id=str(source.state_id),
+                topology_digest=source.topology_digest,
                 atom_map_digest=atom_map_s.atom_map_digest,
                 identity_digest=identity_s.identity_digest,
-                msa_selection_digest=getattr(bg, "msa_selection_digest", None),
+                msa_selection_digest=msa_selection_digest,
                 recycles=recycles,
                 recycle_grad_mode=recycle_grad_mode,
-                diff=diff,
-                aux=aux,
-                atoms=atoms,
-                identity=identity,
-                rng_key=rng_key,
-                detached_prefix_in=detached_prefix_in,
-                detached_prefix_out=detached_prefix_out,
+                diff=diff, aux=aux, atoms=atoms, identity=identity, rng_key=rng_key,
+                detached_prefix_in=detached_prefix_in, detached_prefix_out=detached_prefix_out,
             )
 
         detached: list[str] = []
@@ -3784,21 +2802,12 @@ class AF3Adapter:
             else DiffDeclaration(diff_kind="analytic")
         )
         agg_decl = aggregate_diff_declarations([feats_diff_declaration, adapter_decl])
-        meta = ForwardOutputMeta(
-            state_id=topo_s.state_id,
-            recycle_count=int(recycles),
+        meta = self._output_metadata(
+            source, atom_map_s, identity_s,
+            recycles=recycles,
             recycle_grad_mode=recycle_grad_mode,
-            model_digest=self.loaded_params.model_digest,
-            weights_digest=self.loaded_params.weights_digest,
-            topology_digest=topo_s.topology_digest,
-            atom_map_digest=atom_map_s.atom_map_digest,
-            identity_digest=identity_s.identity_digest,
-            precision_policy_digest=self.precision_policy.policy_digest,
-            bin_endpoint_convention=DISTOGRAM_BIN_ENDPOINT_CONVENTION,
-            diff_declaration=agg_decl,
-            aux_skeleton=(
-                self._emb_aux_skeleton if return_aux_embeddings else self._empty_aux_skeleton
-            ),
+            declaration=agg_decl,
+            return_aux_embeddings=return_aux_embeddings,
         )
         return out_diff, out_nondiff, meta
 
@@ -3813,41 +2822,7 @@ class AF3Adapter:
         recycle_grad_mode: RecycleGradMode = "full",
         return_aux_embeddings: bool = False,
     ) -> StateForwardOutput:
-        """Run locked AF3 Trunk + Distogram forward pass (differentiable w.r.t. ``feats_s``)."""
-        if recycles < 0:
-            raise ValueError(f"recycles must be >= 0, got {recycles}.")
-        if feats_s.token_bucket != atom_map_s.token_bucket or feats_s.token_bucket != identity_s.token_bucket:
-            raise ValueError(
-                f"token_bucket mismatch: feats={feats_s.token_bucket}, "
-                f"atom_map={atom_map_s.token_bucket}, identity={identity_s.token_bucket}."
-            )
-        msa_bucket = int(feats_s.msa_static_rows.shape[0])
-        if msa_bucket < self.num_msa:
-            raise ValueError(
-                f"msa_bucket={msa_bucket} is smaller than adapter num_msa={self.num_msa}; "
-                "official AF3 padding requires msa_bucket >= num_msa (no silent shortening)."
-            )
-        feats_msa_sampling = getattr(feats_s, "msa_sampling", "af3")
-        if feats_msa_sampling != self.msa_sampling:
-            raise ValueError(
-                f"StateStepFeatures.msa_sampling={feats_msa_sampling!r} disagrees with "
-                f"AF3Adapter.msa_sampling={self.msa_sampling!r}; refusing silent strategy mismatch."
-            )
-        # O(1) shape + provenance verification only (contiguous layout is validated
-        # once during input preparation and initialization so forward never triggers host array scans).
-        if self.msa_sampling == "fixed":
-            if msa_bucket != self.num_msa:
-                raise ValueError(
-                    f"Fixed MSA features require msa_bucket==num_msa ({self.num_msa}), "
-                    f"got msa_bucket={msa_bucket}; pre-select fixed MSA rows for the exact budget."
-                )
-            sel_dig = getattr(feats_s, "msa_selection_digest", None)
-            if not isinstance(sel_dig, str) or not sel_dig.strip():
-                raise ValueError(
-                    "Fixed MSA features require a verified non-empty msa_selection_digest "
-                    "from static fixed-MSA preparation."
-                )
-
+        """Pack features before entering the shared backend dispatch."""
         if self.compute_backend in ACCELERATED_COMPUTE_BACKENDS:
             diff, aux, feats_meta, atoms, identity = self._pack_inputs_cached(
                 feats_s, atom_map_s, identity_s
@@ -3857,127 +2832,13 @@ class AF3Adapter:
             atoms = pack_atom_features(atom_map_s)
             identity = pack_identity(identity_s)
 
-        key = self._compile_key(
-            feats_s=feats_s,
-            atom_map_s=atom_map_s,
-            recycles=recycles,
-            recycle_grad_mode=recycle_grad_mode,
+        out_diff, out_nondiff, meta = self._run_packed(
+            diff=diff, aux=aux, atoms=atoms, identity=identity, source=feats_meta,
+            token_bucket=feats_s.token_bucket, num_tpl=feats_s.templates.aatype.shape[0],
+            msa_bucket=feats_s.msa_static_rows.shape[0], msa_sampling=feats_s.msa_sampling,
+            msa_selection_digest=feats_meta.msa_selection_digest, msa_query_grad=feats_meta.msa_query_grad,
+            atom_map_s=atom_map_s, identity_s=identity_s, feats_diff_declaration=feats_s.diff_declaration,
+            recycles=recycles, recycle_grad_mode=recycle_grad_mode, rng_key=rng_key,
             return_aux_embeddings=return_aux_embeddings,
-        )
-        fast_res = self._try_run_fast_cuda_prepacked(
-            state_id=feats_meta.state_id,
-            num_tokens=int(feats_meta.num_tokens),
-            topology_digest=feats_meta.topology_digest,
-            atom_map_digest=atom_map_s.atom_map_digest,
-            identity_digest=identity_s.identity_digest,
-            msa_selection_digest=feats_meta.msa_selection_digest,
-            msa_query_grad=bool(feats_meta.msa_query_grad),
-            recycles=recycles,
-            recycle_grad_mode=recycle_grad_mode,
-            return_aux_embeddings=return_aux_embeddings,
-            diff=diff,
-            aux=aux,
-            atoms=atoms,
-            identity=identity,
-            rng_key=rng_key,
-        )
-        if fast_res is not None:
-            out_diff, out_nondiff = fast_res
-        else:
-            compiled_fn = self._get_or_compile(
-                key,
-                num_tokens=feats_meta.num_tokens,
-                recycles=recycles,
-                recycle_grad_mode=recycle_grad_mode,
-                msa_query_grad=feats_meta.msa_query_grad,
-                return_aux_embeddings=return_aux_embeddings,
-            )
-            out_diff, out_nondiff = self._run_compiled_with_optional_cross_step_prefix(
-                compiled_fn=compiled_fn,
-                compile_key=key,
-                state_id=feats_meta.state_id,
-                topology_digest=feats_meta.topology_digest,
-                atom_map_digest=atom_map_s.atom_map_digest,
-                identity_digest=identity_s.identity_digest,
-                msa_selection_digest=feats_meta.msa_selection_digest,
-                recycles=recycles,
-                recycle_grad_mode=recycle_grad_mode,
-                diff=diff,
-                aux=aux,
-                atoms=atoms,
-                identity=identity,
-                rng_key=rng_key,
-            )
-
-        meta = ForwardOutputMeta(
-            state_id=feats_meta.state_id,
-            recycle_count=int(recycles),
-            recycle_grad_mode=recycle_grad_mode,
-            model_digest=self.loaded_params.model_digest,
-            weights_digest=self.loaded_params.weights_digest,
-            topology_digest=feats_meta.topology_digest,
-            atom_map_digest=atom_map_s.atom_map_digest,
-            identity_digest=identity_s.identity_digest,
-            precision_policy_digest=self.precision_policy.policy_digest,
-            bin_endpoint_convention=DISTOGRAM_BIN_ENDPOINT_CONVENTION,
-            diff_declaration=self._adapter_diff_declaration(
-                feats_s, recycles, recycle_grad_mode
-            ),
-            aux_skeleton=(
-                self._emb_aux_skeleton if return_aux_embeddings else self._empty_aux_skeleton
-            ),
-        )
-        return unpack_forward_output(out_diff, out_nondiff, meta)
-
-    def forward_legacy_plain(
-        self,
-        feats_s: StateStepFeatures,
-        atom_map_s: StepAtomMap,
-        identity_s: ModelIdentityFeatures,
-        recycles: int,
-        rng_key: Any,
-        *,
-        recycle_grad_mode: RecycleGradMode = "full",
-        return_aux_embeddings: bool = False,
-    ) -> StateForwardOutput:
-        """Read-only legacy plain-forward execution path retained strictly for comparison/reference."""
-        if recycles < 0:
-            raise ValueError(f"recycles must be >= 0, got {recycles}.")
-        diff, aux, feats_meta = pack_step_features(feats_s)
-        atoms = pack_atom_features(atom_map_s)
-        identity = pack_identity(identity_s)
-        key = self._compile_key(
-            feats_s=feats_s,
-            atom_map_s=atom_map_s,
-            recycles=recycles,
-            recycle_grad_mode=recycle_grad_mode,
-            return_aux_embeddings=return_aux_embeddings,
-        )
-        raw_fn = self._get_or_compile_legacy_plain(
-            key,
-            num_tokens=feats_meta.num_tokens,
-            recycles=recycles,
-            recycle_grad_mode=recycle_grad_mode,
-            msa_query_grad=feats_meta.msa_query_grad,
-            return_aux_embeddings=return_aux_embeddings,
-        )
-        out_diff, out_nondiff = raw_fn(diff, aux, atoms, identity, rng_key)
-        meta = ForwardOutputMeta(
-            state_id=feats_meta.state_id,
-            recycle_count=int(recycles),
-            recycle_grad_mode=recycle_grad_mode,
-            model_digest=self.loaded_params.model_digest,
-            weights_digest=self.loaded_params.weights_digest,
-            topology_digest=feats_meta.topology_digest,
-            atom_map_digest=atom_map_s.atom_map_digest,
-            identity_digest=identity_s.identity_digest,
-            precision_policy_digest=self.precision_policy.policy_digest,
-            bin_endpoint_convention=DISTOGRAM_BIN_ENDPOINT_CONVENTION,
-            diff_declaration=self._adapter_diff_declaration(
-                feats_s, recycles, recycle_grad_mode
-            ),
-            aux_skeleton=(
-                self._emb_aux_skeleton if return_aux_embeddings else self._empty_aux_skeleton
-            ),
         )
         return unpack_forward_output(out_diff, out_nondiff, meta)

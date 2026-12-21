@@ -4,7 +4,6 @@
 # Chromophore conversion: 9F22 entity 1 _entity_poly_seq pos 68 (auth_seq 66, CRO) is represented as its
 #   standard linear precursor TYG at 1-based positions 68..70 (0-based 67..69, length 241).
 # Chain B is a 15-aa random-start editable demo chain (9F22 DARPin chain B is not used).
-# Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
 [run]

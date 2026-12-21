@@ -10,15 +10,16 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from hallucination_lab.applications._common import (
+from .._chains import target_sites
+from .._common import (
+    loss_metadata,
     cfg_err,
     nonneg_float,
     nonneg_int,
     pos_float,
     pos_int,
-    unique_pos_ints,
 )
-from hallucination_lab.applications._distogram import (
+from .._distogram import (
     LN_64,
     binary_contact_nll,
     chains_to_token_mask_np,
@@ -31,15 +32,9 @@ from hallucination_lab.applications._distogram import (
     resolve_state_view,
     smallest_mean,
 )
-from hallucination_lab.applications.binder.defaults import (
-    BINDER_LOSS_COMPARABILITY_SCOPE,
-    BINDER_LOSS_ID,
-    BINDER_LOSS_VERSION,
-)
+from .defaults import LOSS_ID
 from hallucination_lab.contracts import (
-    DiffDeclaration,
     LossInput,
-    LossMetadata,
     LossOutput,
 )
 
@@ -74,33 +69,9 @@ def normalize_binder_loss_params(
     intra_seqsep: int = 9,
     loss_dtype: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    bind_cid = str(binder_chain_id).strip()
-    if not bind_cid:
-        raise cfg_err(_PHASE, "binder_chain_id", "binder_chain_id must be non-empty.")
-    if not isinstance(target_chain_ids, Sequence) or isinstance(target_chain_ids, (str, bytes)) or not target_chain_ids:
-        raise cfg_err(_PHASE, "target_chain_ids", "target_chain_ids must be a non-empty list of chain IDs.")
-    tgt_cids = [str(c).strip() for c in target_chain_ids]
-    if any(not c for c in tgt_cids) or len(set(tgt_cids)) != len(tgt_cids):
-        raise cfg_err(_PHASE, "target_chain_ids", "target_chain_ids must contain unique non-empty chain IDs.")
-    if bind_cid in tgt_cids:
-        raise cfg_err(_PHASE, "binder_chain_id", f"binder_chain_id {bind_cid!r} cannot also be in target_chain_ids.")
-
-    norm_hotspots: dict[str, list[int]] | None = None
-    if hotspot_residues_1based is not None:
-        if isinstance(hotspot_residues_1based, Mapping):
-            if hotspot_residues_1based:
-                norm_hotspots = {}
-                for cid, res in hotspot_residues_1based.items():
-                    cids = str(cid).strip()
-                    if cids not in tgt_cids:
-                        raise cfg_err(_PHASE, f"hotspot_residues_1based.{cids}", f"Hotspot chain {cids!r} not in target_chain_ids {tgt_cids}.")
-                    norm_hotspots[cids] = sorted(unique_pos_ints(res, f"hotspot_residues_1based.{cids}", _PHASE))
-        else:
-            if len(tgt_cids) != 1:
-                raise cfg_err(_PHASE, "hotspot_residues_1based", "Use {chain_id: [1-based residues]} for multi-chain targets.")
-            vals = unique_pos_ints(hotspot_residues_1based, "hotspot_residues_1based", _PHASE, allow_empty=True)
-            if vals:
-                norm_hotspots = {tgt_cids[0]: sorted(vals)}
+    bind_cid, tgt_cids, norm_hotspots = target_sites(
+        target_chain_ids, binder_chain_id, "binder_chain_id", hotspot_residues_1based, _PHASE,
+    )
 
     w_iface = nonneg_float(interface_contact_weight, "interface_contact_weight", _PHASE)
     w_fold = nonneg_float(binder_folding_weight, "binder_folding_weight", _PHASE)
@@ -127,7 +98,7 @@ def normalize_binder_loss_params(
         "intra_seqsep": nonneg_int(intra_seqsep, "intra_seqsep", _PHASE),
         "loss_dtype": loss_dtype,
     }
-    return dict(spec), dict(spec)
+    return spec, spec
 
 
 class BinderDesignLoss:
@@ -136,19 +107,7 @@ class BinderDesignLoss:
     def __init__(self, **kwargs: Any) -> None:
         _, spec = normalize_binder_loss_params(**kwargs)
         self._spec = spec
-        self._metadata = LossMetadata(
-            loss_id=BINDER_LOSS_ID,
-            loss_version=BINDER_LOSS_VERSION,
-            params=dict(kwargs),
-            term_descriptions=_TERM_DESCRIPTIONS,
-            direction="minimize",
-            comparability_scope=BINDER_LOSS_COMPARABILITY_SCOPE,
-            diff_declaration=DiffDeclaration(diff_kind="analytic"),
-        )
-
-    @property
-    def metadata(self) -> LossMetadata:
-        return self._metadata
+        self.metadata = loss_metadata(LOSS_ID, kwargs, _TERM_DESCRIPTIONS)
 
     def compute(self, loss_input: LossInput) -> LossOutput:
         import jax.numpy as jnp  # noqa: PLC0415
@@ -237,9 +196,5 @@ class BinderDesignLoss:
                 "binder_folding_nll": intra_nll,
                 "binder_entropy": binder_ent,
             },
-            metadata=self._metadata,
+            metadata=self.metadata,
         )
-
-
-def build_binder_loss(**params: Any) -> BinderDesignLoss:
-    return BinderDesignLoss(**params)

@@ -92,7 +92,6 @@ Activate .venv in the repository root and run `hl status runs/my-run --json` (or
 | TOML settings, inputs, or backend changed | Restore the original file/inputs, or start a fresh run without `--resume`. |
 | Another process still owns the run (`Liveness alive`) | Wait for the active process to finish. |
 | Run used an in-process Python callback | Resume requires importable `ExtensionRef` extensions; see [Python API](../reference/api.md). |
-| Engine `hallucination-lab` / batch errors (`INTEGRITY` exit `4`, `DESTINATION` exit `3`, `CONFIG` exit `2`) | Resume an engine batch in its original directory (do not move it), keep only one writer per batch directory, verify snapshot hashes, and keep expanded `task_id` names within 128 characters. See [CLI reference](../reference/cli.md). |
 
 ## Final and Best are identical
 
@@ -119,7 +118,7 @@ Set `JAX_PLATFORMS=cuda,cpu` so CUDA stays primary while CPU remains visible. Se
 ## GPU out-of-memory (OOM)
 
 - **Single runs**: Native JAX (`--backend native`) uses more GPU memory on larger complexes, even with `remat_pairformer = true` and `remat_recycle = true`. Use the default `auto` / `cuda` backend when available; see [Parameter reference](../reference/parameters.md).
-- **Mixed JAX and CUDA engine batches** (`hallucination-lab batch`): `batch` automatically sets `XLA_PYTHON_CLIENT_ALLOCATOR=platform` before `import jax` when unset so JAX releases GPU memory between tasks. If `jax` was already imported or another allocator is set, start a fresh process or set `XLA_PYTHON_CLIENT_ALLOCATOR=platform` beforehand, or run pure-CUDA and pure-JAX queues separately. See [CLI reference](../reference/cli.md).
+- **Sequential batches mixing JAX and CUDA** (`hl run` or a shared `ResidentRuntime`): set `XLA_PYTHON_CLIENT_PREALLOCATE=false` (or `XLA_PYTHON_CLIENT_ALLOCATOR=platform`) before starting Python so JAX releases GPU memory between tasks, or run CUDA and JAX tasks in separate commands. See [Python API](../reference/api.md).
 
 ## Same seed diverges across empty caches or backends
 
@@ -128,7 +127,9 @@ Set `JAX_PLATFORMS=cuda,cpu` so CUDA stays primary while CPU remains visible. Se
 
 ## Unsupported inputs
 
-Input configurations support the 20 standard unmodified amino acids, single-molecule `.sdf` files (molecular graph and stereochemistry only—no multi-record SDFs, disconnected fragments, 3D coordinates, or SD properties), `ccd:CODE`, `smiles:...`, `user_ccd`, and user-supplied MSAs and templates in full `version = 1` configs. See [Task configuration](inputs.md) and [Parameter reference](../reference/parameters.md).
+Input configurations support the 20 standard unmodified amino acids, single-molecule `.sdf` files, `ccd:CODE`, `smiles:...`, `user_ccd`, and user-supplied MSAs and templates in full `version = 1` configs. See [Task configuration](inputs.md) and [Parameter reference](../reference/parameters.md).
+
+Each `.sdf` file must contain a single record with one connected molecule. Only the molecular graph and stereochemistry are read; 3D coordinates and SD properties are ignored.
 
 ---
 

@@ -38,6 +38,7 @@ AF3_MSA_ONEHOT_DIM: Final[int] = 32
 AF3_AA_TO_INDEX: Final[dict[str, int]] = {
     aa: idx for idx, aa in enumerate(AA_ALPHABET_AF3)
 }
+_AA_ALPHABET_AF3_SET: Final[frozenset[str]] = frozenset(AA_ALPHABET_AF3)
 
 
 def validate_aa_alphabet(aa_alphabet: Sequence[str]) -> tuple[str, ...]:
@@ -47,9 +48,10 @@ def validate_aa_alphabet(aa_alphabet: Sequence[str]) -> tuple[str, ...]:
         raise ValueError(
             f"aa_alphabet must have length {AF3_NUM_STANDARD_AA}, got {len(result)}."
         )
-    if set(result) != set(AA_ALPHABET_AF3):
-        missing = sorted(set(AA_ALPHABET_AF3) - set(result))
-        extra = sorted(set(result) - set(AA_ALPHABET_AF3))
+    result_set = set(result)
+    if result_set != _AA_ALPHABET_AF3_SET:
+        missing = sorted(_AA_ALPHABET_AF3_SET - result_set)
+        extra = sorted(result_set - _AA_ALPHABET_AF3_SET)
         raise ValueError(
             f"aa_alphabet must be a bijection of the 20 standard amino acids; "
             f"missing={missing}, extra={extra}."
@@ -57,38 +59,35 @@ def validate_aa_alphabet(aa_alphabet: Sequence[str]) -> tuple[str, ...]:
     return result
 
 
-def compute_alphabet_digest(aa_alphabet: Sequence[str]) -> str:
-    """Compute canonical SHA-256 digest of an explicit 20-AA ordering."""
-    validated = validate_aa_alphabet(aa_alphabet)
-    payload = "".join(validated).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
+def _alphabet_digest(validated: tuple[str, ...]) -> str:
+    return hashlib.sha256("".join(validated).encode("utf-8")).hexdigest()
 
 
-AF3_ALPHABET_DIGEST: Final[str] = compute_alphabet_digest(AA_ALPHABET_AF3)
-
-
-def alphabet_to_af3_permutation(aa_alphabet: Sequence[str]) -> tuple[int, ...]:
-    """Return tuple ``perm`` where channel ``i`` in ``aa_alphabet`` maps to AF3 channel ``perm[i]``."""
-    validated = validate_aa_alphabet(aa_alphabet)
+def _alphabet_to_af3_permutation(validated: tuple[str, ...]) -> tuple[int, ...]:
     return tuple(AF3_AA_TO_INDEX[aa] for aa in validated)
 
 
-def af3_to_alphabet_permutation(aa_alphabet: Sequence[str]) -> tuple[int, ...]:
-    """Return tuple ``inv`` where AF3 channel ``j`` maps to channel ``inv[j]`` in ``aa_alphabet``."""
-    validated = validate_aa_alphabet(aa_alphabet)
+def _af3_to_alphabet_permutation(validated: tuple[str, ...]) -> tuple[int, ...]:
     index_map = {aa: idx for idx, aa in enumerate(validated)}
     return tuple(index_map[aa] for aa in AA_ALPHABET_AF3)
 
 
-def permutation_matrix_to_af3(aa_alphabet: Sequence[str]) -> tuple[tuple[float, ...], ...]:
-    """Return 20x20 row-stochastic permutation matrix P such that (x @ P)[af3_j] == x[i]."""
-    perm = alphabet_to_af3_permutation(aa_alphabet)
-    rows: list[tuple[float, ...]] = []
-    for af3_idx in perm:
-        row = [0.0] * AF3_NUM_STANDARD_AA
-        row[af3_idx] = 1.0
-        rows.append(tuple(row))
-    return tuple(rows)
+def compute_alphabet_digest(aa_alphabet: Sequence[str]) -> str:
+    """Compute canonical SHA-256 digest of an explicit 20-AA ordering."""
+    return _alphabet_digest(validate_aa_alphabet(aa_alphabet))
+
+
+AF3_ALPHABET_DIGEST: Final[str] = _alphabet_digest(AA_ALPHABET_AF3)
+
+
+def alphabet_to_af3_permutation(aa_alphabet: Sequence[str]) -> tuple[int, ...]:
+    """Return tuple ``perm`` where channel ``i`` in ``aa_alphabet`` maps to AF3 channel ``perm[i]``."""
+    return _alphabet_to_af3_permutation(validate_aa_alphabet(aa_alphabet))
+
+
+def af3_to_alphabet_permutation(aa_alphabet: Sequence[str]) -> tuple[int, ...]:
+    """Return tuple ``inv`` where AF3 channel ``j`` maps to channel ``inv[j]`` in ``aa_alphabet``."""
+    return _af3_to_alphabet_permutation(validate_aa_alphabet(aa_alphabet))
 
 
 def encode_sequence(sequence: str, aa_alphabet: Sequence[str] = AA_ALPHABET_AF3) -> tuple[int, ...]:

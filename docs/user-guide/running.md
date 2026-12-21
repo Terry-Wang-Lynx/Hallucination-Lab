@@ -21,7 +21,7 @@ Activate .venv in the repository root and run `hl check my-run.toml --json`. Rep
 | `run` | Will start a new run in a fresh `runs/<name>` (or auto-numbered) folder. |
 | `resume` | With `--resume`, will continue from the latest verified snapshot (`Resume from step <k>`). |
 | `restart` | With `--resume`, no snapshot was saved before stopping; will start a fresh attempt inside the same folder. |
-| `skip` | With `--resume`, the run is already `COMPLETED`. Running `hl run` with the same `--resume` writes any missing files without recomputing. |
+| `skip` | With `--resume`, the run is already `COMPLETED`. Running `hl run` with the same `--resume` writes a missing report or FASTA file without recomputing. |
 
 Without a GPU or model weights, `hl check` still validates inputs and exits `0`. Confirm readiness before running—for scripts or agents, run `hl check my-run.toml --json` and check that `ready` is `true` (otherwise read `message`). `hl run` exits before execution if anything is missing.
 
@@ -71,7 +71,7 @@ Activate .venv in the repository root and run `hl run my-run.toml --backend nati
 
 ## Run multiple tasks in order
 
-Pass several TOML files to `hl run` to execute them sequentially on one GPU.
+Pass several TOML files to `hl run` to execute them sequentially on one GPU. `hl run` automatically shares a single `ResidentRuntime` across the batch, reusing compatible model weights, CUDA runtime state, and compiled caches between tasks.
 
 ```bash
 hl run trial-a.toml trial-b.toml
@@ -136,7 +136,7 @@ If `action` is `skip`, run `hl status <dir> --json` and verify `report_path`
 and `sequences_path` match actual files there.
 If I only asked to check, report what you found and stop.
 Otherwise: for `skip`, stop once both files match, or run `hl run` with the
-same `--resume` arguments to publish missing files without recomputing. For
+same `--resume` arguments to regenerate the report and FASTA file without recomputing. For
 `resume` or `restart`, run `hl run` with the same `--resume` arguments only if
 `ready` is true (else report `message` and stop). Report final status, step
 progress, and verified file paths.
@@ -144,14 +144,14 @@ progress, and verified file paths.
 
 </details>
 
-- Resume matches saved runs by task, name, backend, source TOML path, and config/input digest. Editing inputs or settings breaks the match so incompatible runs are not mixed.
-- On `skip`, check `report.md` and `sequences.fasta` in the matched folder alongside `hl status`. If computation finished with missing files, run `hl run` with the same `--resume` to write them without recomputing.
+- Resume matches saved runs by task, name, backend, resolved configuration, prepared inputs, weights, and resumable extension references (stored in `task.json`). Editing inputs or settings breaks the match so incompatible runs are not mixed.
+- On `skip`, check `report.md` and `sequences.fasta` in the matched folder alongside `hl status`. If computation finished without a report or FASTA file, run `hl run` with the same `--resume` to write them without recomputing.
 - If multiple auto-numbered folders match the same task, pass `--resume runs/<name>-1` explicitly.
-- For a batch, omit `DIR` and do not list the same TOML file twice: completed tasks are skipped, incomplete or failed tasks resume or restart in place, and `NOT_STARTED` tasks run fresh. A new `runs/batch-N/batch_summary.json` is written while keeping earlier summaries intact.
+- For a batch, omit `DIR` and list each task file once. Each task looks for a matching run across batches. Completed runs are reused, unfinished runs resume or restart in place, and unmatched tasks start fresh. A new `runs/batch-N/batch_summary.json` is written while keeping earlier summaries intact.
 
 ## Check progress (`hl status`)
 
-`hl status` is strictly read-only. You can run it while a job is active—it reads confirmed records from `.internal/` without touching the model or GPU.
+`hl status` is strictly read-only. You can run it while a job is active—it reads `summary.json`, `history.json`, and the `.lock` file in the run directory (or `batch_summary.json` for a batch) without touching the model or GPU.
 
 ```bash
 hl status runs/my-run
@@ -161,14 +161,14 @@ hl status runs/batch
 **AI prompt · Check run or batch status**
 
 ```text
-Activate .venv in the repository root and run `hl status runs/my-run --json` (or the run/batch directory I specify) in read-only mode. For `hallucination-lab batch`, read `batch_status` and `tasks` directly in `batch_summary.json`. Report `status`, `liveness` (or each item in `tasks`), step progress, actual backend, and any error without modifying files or resubmitting.
+Activate .venv in the repository root and run `hl status runs/my-run --json` (or the run/batch directory I specify) in read-only mode. Report `status`, `liveness` (or each item in `tasks`), step progress, actual backend, and any error without modifying files or resubmitting.
 ```
 
-For a single run, `hl status` prints the status (`RUNNING`, `COMPLETED`, `INTERRUPTED`, `STOPPED`, `FAILED`), backend summary, step count (`Step k/N`), Final and Best steps and scores, output paths once published, and `Liveness` (`alive`, `ended`, `lost`, or `unconfirmed`). For an `hl run` batch folder, it prints the batch status, refreshes any active task, and shows per-task `Liveness` when available. Pass `--json` after `hl status` for structured output (`status`, `liveness`, or batch `tasks`). For `hallucination-lab batch`, read `batch_status` and `tasks` directly in `batch_summary.json`.
+For a single run, `hl status` prints the status (`RUNNING`, `COMPLETED`, `INTERRUPTED`, `STOPPED`, `FAILED`), backend summary, step count (`Step k/N`), Final and Best steps and scores, and output paths once published. While `status` is `RUNNING`, it also reports `Liveness` (`alive` if the writer still holds `.lock`, or `dead` if the process exited unexpectedly; omitted / `null` once finished). For an `hl run` batch folder, it prints the batch status, refreshes any active task, and shows per-task `Liveness` when available. Pass `--json` after `hl status` for structured output (`status`, `liveness`, or batch `tasks`).
 
-## Engine batch queues
+## Programmatic batches and runtime reuse
 
-For lower-level `version = 1` queues (`batch.toml`), multi-seed expansion (`--seeds`), custom extension bindings (`--bind-loss`, `--bind-optimizer`), or Python `ResidentRuntime` cache reuse via `hallucination-lab batch`, see [Engine examples](../../examples/engine/README.md), [CLI reference](../reference/cli.md), and [Python API](../reference/api.md).
+To run sequential tasks in Python with custom losses, optimizers, or `ExtensionRef` bindings while sharing weights, CUDA runtime state, and compiled caches, pass `runtime=ResidentRuntime()` to `task.run()` or `task.score()`. To request a checkpoint or graceful stop for an active saved run from Python, use `hl.checkpoint(path)` and `hl.stop(path)`. See [Python API](../reference/api.md) and [Engine examples](../../examples/engine/README.md).
 
 ---
 

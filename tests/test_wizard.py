@@ -60,7 +60,7 @@ def test_custom_task_matches_python_after_chdir(monkeypatch, tmp_path, task, ans
     monkeypatch.chdir(tmp_path / "elsewhere")
     actual = build_task(task, loaded.options, base_dir=loaded.base_dir, backend="native", adapter=object())
     expected = build_task(task, fields, base_dir=folder, backend="native", adapter=object())
-    assert actual == expected
+    assert actual[0].effective == expected[0].effective
 
 
 def test_flags_and_sdf_path_preserved(tmp_path, monkeypatch, capsys):

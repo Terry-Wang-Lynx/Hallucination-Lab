@@ -68,7 +68,7 @@ def _parse_cif_cb(text: str) -> dict[str, dict[int, tuple[str, tuple[float, floa
     return coords
 
 
-def _parse_pdb_cb(text: str) -> dict[str, dict[int, tuple[str, tuple[float, float, float]]]]:
+def _parse_pdb_cb(text: str, chains: set[str]) -> dict[str, dict[int, tuple[str, tuple[float, float, float]]]]:
     coords: dict[str, dict[int, tuple[str, tuple[float, float, float]]]] = {}
     seen_model = False
     seen_atom = False
@@ -93,11 +93,18 @@ def _parse_pdb_cb(text: str) -> dict[str, dict[int, tuple[str, tuple[float, floa
             continue
         ch = line[21].strip()
         res_s = line[22:26].strip()
-        if not ch or not res_s.lstrip("-").isdigit():
+        if not ch or ch not in chains or not res_s.lstrip("-").isdigit():
             continue
         seq_id = int(res_s)
         if seq_id < 1:
             continue
+        icode = line[26].strip()
+        if icode:
+            raise cfg_err(
+                _PHASE,
+                "reference_structure",
+                f"PDB insertion code is not supported on chain {ch!r} residue '{res_s}{icode}'. Use 1-based integer residue numbers.",
+            )
         aa1 = _AA3_TO_1.get(comp_id, "")
         xyz = (float(line[30:38]), float(line[38:46]), float(line[46:54]))
         coords.setdefault(ch, {})[seq_id] = (aa1, xyz)
@@ -122,12 +129,16 @@ def extract_reference_scaffold_pairs(
     if not p.is_file():
         raise cfg_err(_PHASE, "reference_structure", f"Reference structure file not found: {p}.")
     text = p.read_text(encoding="utf-8")
-    raw = _parse_cif_cb(text) if p.suffix.lower() in (".cif", ".mmcif") else _parse_pdb_cb(text)
+    source_ids = {cid: str((chain_map or {}).get(cid, cid)) for cid in protein_chains}
+    if p.suffix.lower() in (".cif", ".mmcif"):
+        raw = _parse_cif_cb(text)
+    else:
+        raw = _parse_pdb_cb(text, set(source_ids.values()))
 
     excl = {str(cid): set(int(r) for r in rs) for cid, rs in (excluded_residues_by_chain_1based or {}).items()}
     entries: list[tuple[str, int, tuple[float, float, float]]] = []
     for model_cid, seq in protein_chains.items():
-        src_cid = str((chain_map or {}).get(model_cid, model_cid))
+        src_cid = source_ids[model_cid]
         ch_coords = raw.get(src_cid)
         if not ch_coords:
             raise cfg_err(_PHASE, "reference_structure", f"Reference structure {p.name} missing protein chain {src_cid!r} (for model chain {model_cid!r}).")

@@ -28,13 +28,11 @@
 
 #include "common.cuh"
 #include "af3_weights.h"
-#include "msa_draw.h"
 #include "af3embed.cuh"
 #include "af3tmpl.cuh"
 
 #include "../forward/hl_trunk_forward.h"
 #include "../forward/hl_trunk_host.h"
-#include "../packing/hybrid_io.h"
 #include "hl_trunk_grad.h"
 #include "hl_trunk_grad_host.h"
 
@@ -223,7 +221,7 @@ __global__ void buildMsaSoftMaskK(const g::real* __restrict__ msa_mask,
   out[cell] = (design_mask[i] != 0 && row_on) ? static_cast<g::real>(1) : static_cast<g::real>(0);
 }
 
-// Soft-query MSA projection matching packing/hybrid_pack.py:331-344 (class 31 zero on soft cells).
+// Soft-query MSA projection (class 31 zero on soft cells).
 __global__ void softMsaEmbedK(const int32_t* __restrict__ rows,
                               const g::real* __restrict__ deletion,
                               const g::real* __restrict__ msa_soft_mask,
@@ -564,40 +562,10 @@ struct CarrierState {
   }
 };
 
-struct LoadedHybridOverlay {
-  bool loaded = false;
-  int32_t tokens = 0;
-  int32_t msa_rows = 0;
-  int32_t profile_mode = HL_TRUNK_PROFILE_QUERY_ONLY;
-  bool query_only_msa = true;
-  bool template_gradient = false;
-  std::vector<int32_t> h_design_mask;
-  std::vector<int32_t> h_design_tokens;
-  g::real* d_target_tok63 = nullptr;
-  g::real* d_msa_feat = nullptr;
-  g::real* d_msa_mask = nullptr;
-  g::real* d_msa_soft_mask = nullptr;
-  void release() {
-    freeDevPtr(d_target_tok63);
-    freeDevPtr(d_msa_feat);
-    freeDevPtr(d_msa_mask);
-    freeDevPtr(d_msa_soft_mask);
-    h_design_mask.clear();
-    h_design_tokens.clear();
-    loaded = false;
-    tokens = msa_rows = 0;
-  }
-};
-
 struct CachedAtomAct {
   g::real* dev = nullptr;
   int32_t tokens = 0;
 };
-
-inline bool fileExists(const std::string& path) {
-  std::ifstream f(path, std::ios::binary);
-  return static_cast<bool>(f);
-}
 
 inline void unloadAllModelSegments() {
   for (int seg = static_cast<int>(::M.segs.size()); seg-- > 0;) {
@@ -647,7 +615,6 @@ struct HlGradEngine {
   std::vector<g::af3::Pairformer> pf;
 
   CarrierState carrier;
-  LoadedHybridOverlay hybrid;
 
   hl_trunk::LruCache<CachedAtomAct> atom_cache{HL_GRAD_DEFAULT_ATOM_CACHE};
   g::real* d_atom_uncached = nullptr;
@@ -1113,7 +1080,6 @@ struct HlGradEngine {
     releaseScratch();
     g::ARENA.destroy();
     clearAtomCache();
-    hybrid.release();
     carrier.release();
     unloadAllModelSegments();
     freeDevPtr(weight_slab);
@@ -1201,7 +1167,7 @@ struct HlGradEngine {
     return HL_GRAD_OK;
   }
 
-  int32_t resolveAndStageSoft(const HlGradSoftInput* soft_in,
+  int32_t resolveAndStageSoft(const HlGradSoftInput* soft,
                               const g::real* atom_act,
                               int32_t& out_design_count,
                               int32_t& out_profile_mode,
@@ -1210,21 +1176,10 @@ struct HlGradEngine {
                               bool& out_dense_msa,
                               const g::real*& out_msa_mask,
                               const g::real*& out_msa_soft_mask) {
-    HlGradSoftInput default_soft;
-    const HlGradSoftInput* soft = soft_in;
-    if (!soft) {
-      if (!hybrid.loaded) {
-        return fail(HL_GRAD_ERR_INVALID_ARG, "soft input is null and no hybrid.* overlay is loaded");
-      }
-      hl_grad_soft_input_init(&default_soft);
-      default_soft.kind = HL_GRAD_SOFT_FROM_HYBRID_DIR;
-      default_soft.template_gradient = -1;
-      soft = &default_soft;
-    }
     const int32_t n = carrier.tokens;
     const int32_t S = carrier.msa_rows;
     std::string err;
-    if (!hl_grad::validateSoftInputDescriptor(soft, n, S, hybrid.loaded, err)) {
+    if (!hl_grad::validateSoftInputDescriptor(soft, n, S, err)) {
       return fail(HL_GRAD_ERR_INVALID_ARG, err);
     }
 
@@ -1252,49 +1207,7 @@ struct HlGradEngine {
     };
 
     std::vector<int32_t> h_mask, h_tokens;
-    if (soft->kind == HL_GRAD_SOFT_FROM_HYBRID_DIR) {
-      if (soft->design_mask_i32 || soft->design_mask_u8 || soft->design_tokens) {
-        std::vector<int32_t> tmp_i32, tmp_tok;
-        std::vector<uint8_t> tmp_u8;
-        int32_t rc = HL_GRAD_OK;
-        if (soft->design_mask_i32 &&
-            (rc = readSmallI32(soft->design_mask_i32, static_cast<size_t>(n), tmp_i32, "read design_mask_i32")) !=
-                HL_GRAD_OK) {
-          return rc;
-        }
-        if (soft->design_mask_u8 &&
-            (rc = readSmallU8(soft->design_mask_u8, static_cast<size_t>(n), tmp_u8, "read design_mask_u8")) !=
-                HL_GRAD_OK) {
-          return rc;
-        }
-        if (soft->design_tokens &&
-            (rc = readSmallI32(soft->design_tokens, static_cast<size_t>(std::max(0, soft->design_count)), tmp_tok,
-                               "read design_tokens")) != HL_GRAD_OK) {
-          return rc;
-        }
-        if (!hl_grad::resolveDesignMaskHost(n, soft->design_mask_i32 ? tmp_i32.data() : nullptr,
-                                             soft->design_mask_u8 ? tmp_u8.data() : nullptr,
-                                             soft->design_tokens ? tmp_tok.data() : nullptr, soft->design_count,
-                                             h_mask, h_tokens, err)) {
-          return fail(HL_GRAD_ERR_INVALID_ARG, err);
-        }
-        if (h_mask != hybrid.h_design_mask) {
-          return fail(HL_GRAD_ERR_INVALID_ARG, "caller design_mask/design_tokens disagree with loaded hybrid.designMask");
-        }
-      } else {
-        h_mask = hybrid.h_design_mask;
-        h_tokens = hybrid.h_design_tokens;
-      }
-      out_profile_mode = hybrid.profile_mode;
-      out_tie_profile = (soft->tie_profile_to_pseudo != 0);
-      if (out_tie_profile && out_profile_mode != HL_TRUNK_PROFILE_REPLACE) {
-        return fail(HL_GRAD_ERR_INVALID_ARG, "tie_profile_to_pseudo requires hybrid.profileMode == replace");
-      }
-      out_template_grad = soft->template_gradient < 0 ? hybrid.template_gradient : (soft->template_gradient != 0);
-      out_dense_msa = true;
-      out_msa_mask = hybrid.d_msa_mask;
-      out_msa_soft_mask = hybrid.d_msa_soft_mask;
-    } else {
+    {
       std::vector<int32_t> tmp_i32, tmp_tok;
       std::vector<uint8_t> tmp_u8;
       int32_t rc = HL_GRAD_OK;
@@ -1357,11 +1270,6 @@ struct HlGradEngine {
 
     const size_t tf_elems = static_cast<size_t>(n) * HL_GRAD_TARGET_FEAT_WIDTH;
     const size_t msa_cells = static_cast<size_t>(S) * static_cast<size_t>(n);
-    if (soft->kind == HL_GRAD_SOFT_FROM_HYBRID_DIR) {
-      denseTargetFeatK<<<g::blocks(tf_elems), 256, 0, g::STREAM>>>(hybrid.d_target_tok63, atom_act, d_tf, n);
-      TRY_CUDA(cudaPeekAtLastError(), "denseTargetFeatK");
-      return HL_GRAD_OK;
-    }
     if (soft->kind == HL_GRAD_SOFT_DENSE_HYBRID) {
       if ((rc = ensureBuf(d_target_tok_buf, target_tok_buf_cap, static_cast<size_t>(n) * HL_GRAD_TARGET_TOKEN_WIDTH,
                           "alloc target_token_feat")) != HL_GRAD_OK ||
@@ -1513,8 +1421,7 @@ struct HlGradEngine {
 
     const size_t msa_cells = static_cast<size_t>(S) * static_cast<size_t>(n);
     if (dense_msa) {
-      const g::real* msa_feat_ptr = (soft && soft->kind == HL_GRAD_SOFT_DENSE_HYBRID) ? d_msa_feat_buf : hybrid.d_msa_feat;
-      g::mm(msa_feat_ptr, te.msaW.w, msaAt(0), static_cast<int>(msa_cells), HL_GRAD_MSA_FEAT_WIDTH, msa_channels,
+      g::mm(d_msa_feat_buf, te.msaW.w, msaAt(0), static_cast<int>(msa_cells), HL_GRAD_MSA_FEAT_WIDTH, msa_channels,
             static_cast<g::real>(0));
       addTokenBroadcastK<<<g::blocks(msa_cells * static_cast<size_t>(msa_channels)), 256, 0, g::STREAM>>>(
           msaAt(0), saved_em.ft, msa_cells, n, msa_channels);
@@ -1861,7 +1768,6 @@ HL_GRAD_API int32_t hl_grad_probe_readiness(const HlGradEngine* engine, HlGradRe
   out->weights_frozen = frozen ? 1u : 0u;
   out->carrier_loaded = engine->carrier.loaded ? 1u : 0u;
   out->pseudo_beta_loaded = engine->carrier.has_pseudo_beta ? 1u : 0u;
-  out->hybrid_overlay_loaded = engine->hybrid.loaded ? 1u : 0u;
   out->saved_forward_valid = engine->saved_valid ? 1u : 0u;
   out->pair_channels = engine->pair_channels;
   out->single_channels = engine->single_channels;
@@ -1878,9 +1784,6 @@ HL_GRAD_API int32_t hl_grad_probe_readiness(const HlGradEngine* engine, HlGradRe
   out->dense = engine->carrier.dense;
   out->msa_rows = engine->carrier.msa_rows;
   out->pseudo_beta_valid_count = engine->carrier.pseudo_beta_valid_count;
-  out->hybrid_design_count = static_cast<int32_t>(engine->hybrid.h_design_tokens.size());
-  out->hybrid_profile_mode = engine->hybrid.loaded ? engine->hybrid.profile_mode : -1;
-  out->hybrid_template_gradient = engine->hybrid.template_gradient ? 1u : 0u;
   out->saved_template_gradient = engine->saved_template_grad ? 1u : 0u;
   out->saved_design_count = engine->saved_design_count;
   out->loaded_param_count = loaded_n;
@@ -1893,7 +1796,6 @@ HL_GRAD_API int32_t hl_grad_probe_readiness(const HlGradEngine* engine, HlGradRe
   if (frozen) out->ready_flags |= HL_GRAD_READY_FROZEN;
   if (engine->carrier.loaded) out->ready_flags |= HL_GRAD_READY_CARRIER;
   if (engine->carrier.has_pseudo_beta) out->ready_flags |= HL_GRAD_READY_PSEUDO_BETA;
-  if (engine->hybrid.loaded) out->ready_flags |= HL_GRAD_READY_HYBRID;
   if ((out->ready_flags & (HL_GRAD_READY_CUDA | HL_GRAD_READY_WEIGHTS | HL_GRAD_READY_FROZEN)) ==
       (HL_GRAD_READY_CUDA | HL_GRAD_READY_WEIGHTS | HL_GRAD_READY_FROZEN)) {
     out->ready_flags |= HL_GRAD_READY_PAIRFORMER;
@@ -1922,7 +1824,7 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
   std::ifstream mf(manifest_path);
   if (!mf) {
     return fail(HL_GRAD_ERR_BUNDLE,
-                "cannot open " + manifest_path + " (export an FP32 AF3 bundle with cuda/export_weights.py)");
+                "cannot open " + manifest_path + " (run python -m hallucination_lab.backends.cuda_weights export-weights)");
   }
   const std::string manifest_text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
   if (manifest_text.empty()) return fail(HL_GRAD_ERR_BUNDLE, manifest_path + " is empty");
@@ -2234,7 +2136,6 @@ HL_GRAD_API int32_t hl_grad_set_carrier(HlGradEngine* engine,
   if (rc != HL_GRAD_OK) return rc;
 
   engine->invalidateSaved();
-  engine->hybrid.release();
   engine->carrier.release();
 
   const int32_t n = carrier->tokens;
@@ -2256,12 +2157,10 @@ HL_GRAD_API int32_t hl_grad_set_carrier(HlGradEngine* engine,
   dst.msa_rows = S;
   dst.template_total_slots = carrier->template_total_slots;
   dst.has_bonds = (carrier->bond_matrix != nullptr);
-  if (carrier->has_atom_content_key != 0) {
-    dst.has_atom_key = true;
+  dst.has_atom_key = carrier->has_atom_content_key != 0;
+  if (dst.has_atom_key) {
+    dst.atom_key = {carrier->tokens, carrier->dense, carrier->subsets, carrier->queries, carrier->keys, {}};
     std::memcpy(dst.atom_key.digest.data(), carrier->atom_content_key, 32u);
-  } else if (space == HL_TRUNK_MEM_HOST) {
-    dst.has_atom_key = true;
-    dst.atom_key = hl_trunk::computeHostAtomCacheKey(*carrier);
   }
 
   if ((rc = engine->copyAllocI32(carrier->aatype, space, static_cast<size_t>(n), dst.d_aatype, "carrier aatype")) !=
@@ -2359,380 +2258,6 @@ HL_GRAD_API int32_t hl_grad_set_carrier(HlGradEngine* engine,
     return rc;
   }
   TRY_CUDA(cudaStreamSynchronize(g::STREAM), "sync set_carrier");
-  dst.loaded = true;
-  return HL_GRAD_OK;
-}
-
-HL_GRAD_API int32_t hl_grad_load_carrier_dir(HlGradEngine* engine,
-                                               const char* carrier_dir,
-                                               const char* hybrid_dir,
-                                               int32_t msa_cap_override) {
-  std::lock_guard<std::mutex> lock(g_api_mu);
-  g_last_error.clear();
-  if (!engine || engine != g_active_engine) return fail(HL_GRAD_ERR_STATE, "invalid engine handle");
-  if (!carrier_dir || !carrier_dir[0]) return fail(HL_GRAD_ERR_INVALID_ARG, "carrier_dir must be nonempty");
-  const std::string cdir(carrier_dir);
-  if (!fileExists(cdir + "/model.idx") || !fileExists(cdir + "/model.bin")) {
-    return fail(HL_GRAD_ERR_IO, "missing model.idx or model.bin in " + cdir);
-  }
-  const bool has_hdir = (hybrid_dir != nullptr && hybrid_dir[0] != '\0');
-  const std::string hdir = has_hdir ? std::string(hybrid_dir) : std::string();
-  if (has_hdir && (!fileExists(hdir + "/model.idx") || !fileExists(hdir + "/model.bin"))) {
-    return fail(HL_GRAD_ERR_IO, "missing model.idx or model.bin in " + hdir);
-  }
-
-  struct ModelCleanup {
-    ~ModelCleanup() { unloadAllModelSegments(); }
-  } cleanup;
-  unloadAllModelSegments();
-  try {
-    ::M.load(cdir);
-    if (has_hdir) ::M.load(hdir);
-  } catch (const std::exception& ex) {
-    return fail(HL_GRAD_ERR_IO, ex.what());
-  }
-
-  auto req = [](const char* k, std::string& e) -> bool {
-    if (!::M.has(k)) {
-      e = std::string("carrier dir missing entry: ") + k;
-      return false;
-    }
-    return true;
-  };
-  std::string err;
-  const char* required_keys[] = {
-      "batch.tokens",
-      "batch.dense",
-      "batch.subsets",
-      "batch.shape.queries",
-      "batch.shape.keys",
-      "batch.aatype",
-      "batch.profile",
-      "batch.deletionMean",
-      "batch.seqMask",
-      "batch.features.residueIndex",
-      "batch.features.tokenIndex",
-      "batch.features.asymId",
-      "batch.features.entityId",
-      "batch.features.symId",
-      "batch.refPos",
-      "batch.refMask",
-      "batch.refElement",
-      "batch.refCharge",
-      "batch.refAtomNameChars",
-      "batch.refSpaceUid",
-      "batch.tokenAtomsToQueries.indices",
-      "batch.tokenAtomsToQueries.mask",
-      "batch.queriesToKeys.indices",
-      "batch.queriesToKeys.mask",
-      "batch.queriesToTokenAtoms.indices",
-      "batch.queriesToTokenAtoms.mask",
-      "batch.tokensToQueries.indices",
-      "batch.tokensToQueries.mask",
-      "batch.tokensToKeys.indices",
-      "batch.tokensToKeys.mask",
-      "template.passes",
-      "template.templates",
-  };
-  for (const char* k : required_keys) {
-    if (!req(k, err)) return fail(HL_GRAD_ERR_IO, err);
-  }
-
-  const int32_t n = static_cast<int32_t>(::M.meta("batch.tokens"));
-  const int32_t d = static_cast<int32_t>(::M.meta("batch.dense"));
-  if (n <= 0 || d <= 0) return fail(HL_GRAD_ERR_INVALID_ARG, "invalid batch.tokens or batch.dense");
-
-  const bool bind_hybrid = has_hdir || ::M.has("hybrid.schemaVersion");
-  hl_packing::HybridView hv{};
-  if (bind_hybrid) {
-    try {
-      hv = hl_packing::HybridView::bind(
-          [](const char* k) { return ::M.has(k); },
-          [](const char* k) { return ::M.meta(k); },
-          [](const char* k) { return ::M.f(k); },
-          [](const char* k) { return ::M.i(k); },
-          [](const char* k) { return ::M.len(k); });
-    } catch (const std::exception& ex) {
-      return fail(HL_GRAD_ERR_IO, ex.what());
-    }
-    if (hv.tokens != n) {
-      return fail(HL_GRAD_ERR_INVALID_ARG,
-                  "hybrid.tokens (" + std::to_string(hv.tokens) + ") != batch.tokens (" + std::to_string(n) + ")");
-    }
-  }
-
-  lf::MsaPoolView pool{};
-  int32_t pool_rows = 0;
-  if (::M.has("batch.msaPacked")) {
-    pool.packed = ::M.i("batch.msaPacked");
-    pool_rows = static_cast<int32_t>(::M.len("batch.msaPacked") / static_cast<size_t>(n));
-  } else if (::M.has("batch.msa") && ::M.has("batch.deletionMatrix") && ::M.has("batch.msaMask")) {
-    pool.codes = ::M.i("batch.msa");
-    pool.deletion = ::M.f("batch.deletionMatrix");
-    pool.mask = ::M.f("batch.msaMask");
-    pool_rows = static_cast<int32_t>(::M.len("batch.msa") / static_cast<size_t>(n));
-  } else {
-    return fail(HL_GRAD_ERR_IO, "carrier dir missing batch.msaPacked and unpacked batch.{msa,deletionMatrix,msaMask}");
-  }
-  const int32_t cap = msa_cap_override > 0 ? msa_cap_override : engine->msa_cap;
-  std::vector<int32_t> row_ids;
-  if (bind_hybrid) {
-    if (hv.msaRows <= 0 || hv.msaRows > cap) {
-      return fail(HL_GRAD_ERR_INVALID_ARG, "hybrid.msaRows out of range [1, msa_cap]");
-    }
-    row_ids.assign(hv.msaRowIndices, hv.msaRowIndices + hv.msaRows);
-    for (int32_t r : row_ids) {
-      if (r < 0 || r >= pool_rows) {
-        return fail(HL_GRAD_ERR_INVALID_ARG, "hybrid.msaRowIndices entry out of carrier MSA pool range");
-      }
-    }
-  } else {
-    const int32_t S = std::min(pool_rows, cap);
-    if (S <= 0) return fail(HL_GRAD_ERR_INVALID_ARG, "carrier MSA pool is empty");
-    row_ids.resize(static_cast<size_t>(S));
-    for (int32_t r = 0; r < S; ++r) row_ids[static_cast<size_t>(r)] = r;
-  }
-  const int32_t S = static_cast<int32_t>(row_ids.size());
-  std::vector<int32_t> msa_codes(static_cast<size_t>(S) * static_cast<size_t>(n));
-  std::vector<float> msa_del(static_cast<size_t>(S) * static_cast<size_t>(n));
-  std::vector<float> msa_mask(static_cast<size_t>(S) * static_cast<size_t>(n));
-  for (int32_t r = 0; r < S; ++r) {
-    lf::unpackMsaRow(pool, static_cast<size_t>(row_ids[static_cast<size_t>(r)]), static_cast<size_t>(n),
-                     msa_codes.data() + static_cast<size_t>(r) * static_cast<size_t>(n),
-                     msa_del.data() + static_cast<size_t>(r) * static_cast<size_t>(n),
-                     msa_mask.data() + static_cast<size_t>(r) * static_cast<size_t>(n));
-  }
-
-  const int32_t tmpl_passes = static_cast<int32_t>(::M.meta("template.passes"));
-  if (tmpl_passes <= 0) return fail(HL_GRAD_ERR_INVALID_ARG, "template.passes must be >= 1");
-  std::vector<HlTrunkTemplatePass> tps(static_cast<size_t>(tmpl_passes));
-  for (int32_t k = 0; k < tmpl_passes; ++k) {
-    const std::string pre = "template." + std::to_string(k) + ".";
-    std::memset(&tps[static_cast<size_t>(k)], 0, sizeof(HlTrunkTemplatePass));
-    tps[static_cast<size_t>(k)].repeat = static_cast<int32_t>(::M.meta(pre + "repeat"));
-    tps[static_cast<size_t>(k)].aatype = ::M.i(pre + "aatype");
-    if (::M.has(pre + "distogramBin")) {
-      tps[static_cast<size_t>(k)].has_geometry = 1;
-      tps[static_cast<size_t>(k)].distogram_bins =
-          ::M.has(pre + "distogramBins") ? static_cast<int32_t>(::M.meta(pre + "distogramBins")) : engine->template_bins;
-      tps[static_cast<size_t>(k)].distogram_bin = ::M.i(pre + "distogramBin");
-      tps[static_cast<size_t>(k)].pseudo_beta_mask_2d = ::M.f(pre + "pseudoBetaMask2d");
-      tps[static_cast<size_t>(k)].unit_vector = ::M.f(pre + "unitVector");
-      tps[static_cast<size_t>(k)].backbone_mask_2d = ::M.f(pre + "backboneMask2d");
-    }
-  }
-
-  HlTrunkCarrier c;
-  hl_trunk_carrier_init(&c);
-  c.memory_space = HL_TRUNK_MEM_HOST;
-  c.tokens = n;
-  c.dense = d;
-  c.subsets = static_cast<int32_t>(::M.meta("batch.subsets"));
-  c.queries = static_cast<int32_t>(::M.meta("batch.shape.queries"));
-  c.keys = static_cast<int32_t>(::M.meta("batch.shape.keys"));
-  c.msa_rows = S;
-  c.template_total_slots = static_cast<int32_t>(::M.meta("template.templates"));
-  c.template_pass_count = tmpl_passes;
-  c.aatype = ::M.i("batch.aatype");
-  c.profile = ::M.f("batch.profile");
-  c.deletion_mean = ::M.f("batch.deletionMean");
-  c.msa_rows_data = msa_codes.data();
-  c.deletion_matrix = msa_del.data();
-  c.msa_mask = msa_mask.data();
-  c.residue_index = ::M.i("batch.features.residueIndex");
-  c.token_index = ::M.i("batch.features.tokenIndex");
-  c.asym_id = ::M.i("batch.features.asymId");
-  c.entity_id = ::M.i("batch.features.entityId");
-  c.sym_id = ::M.i("batch.features.symId");
-  c.seq_mask = ::M.f("batch.seqMask");
-  c.bond_matrix = ::M.has("batch.bondMatrix") ? ::M.f("batch.bondMatrix") : nullptr;
-  c.ref_pos = ::M.f("batch.refPos");
-  c.ref_mask = ::M.f("batch.refMask");
-  c.ref_element = ::M.i("batch.refElement");
-  c.ref_charge = ::M.f("batch.refCharge");
-  c.ref_atom_name_chars = ::M.i("batch.refAtomNameChars");
-  c.ref_space_uid = ::M.i("batch.refSpaceUid");
-  c.token_atoms_to_queries = {::M.i("batch.tokenAtomsToQueries.indices"), ::M.f("batch.tokenAtomsToQueries.mask")};
-  c.queries_to_keys = {::M.i("batch.queriesToKeys.indices"), ::M.f("batch.queriesToKeys.mask")};
-  c.queries_to_token_atoms = {::M.i("batch.queriesToTokenAtoms.indices"), ::M.f("batch.queriesToTokenAtoms.mask")};
-  c.tokens_to_queries = {::M.i("batch.tokensToQueries.indices"), ::M.f("batch.tokensToQueries.mask")};
-  c.tokens_to_keys = {::M.i("batch.tokensToKeys.indices"), ::M.f("batch.tokensToKeys.mask")};
-  c.template_passes = tps.data();
-
-  HlGradCarrierAux aux;
-  hl_grad_carrier_aux_init(&aux);
-  aux.memory_space = HL_TRUNK_MEM_HOST;
-  if (::M.has("batch.tokenAtomsToPseudoBeta.indices") && ::M.has("batch.tokenAtomsToPseudoBeta.mask")) {
-    aux.has_pseudo_beta = 1;
-    aux.token_atoms_to_pseudo_beta = {::M.i("batch.tokenAtomsToPseudoBeta.indices"),
-                                      ::M.f("batch.tokenAtomsToPseudoBeta.mask")};
-  }
-  aux.is_ligand = ::M.has("batch.isLigand") ? ::M.i("batch.isLigand") : nullptr;
-  aux.is_dna = ::M.has("batch.isDna") ? ::M.i("batch.isDna") : nullptr;
-  aux.is_rna = ::M.has("batch.isRna") ? ::M.i("batch.isRna") : nullptr;
-  aux.is_modified = ::M.has("batch.isModified") ? ::M.i("batch.isModified") : nullptr;
-
-  if (!hl_trunk::validateCarrier(&c, cap, err)) return fail(HL_GRAD_ERR_INVALID_ARG, err);
-  std::vector<int32_t> pb_slots;
-  int32_t pb_valid = 0;
-  if (!hl_grad::validateCarrierAux(&aux, n, d, pb_slots, pb_valid, err)) {
-    return fail(HL_GRAD_ERR_INVALID_ARG, err);
-  }
-
-  TRY_CUDA(cudaSetDevice(engine->device_id), "cudaSetDevice");
-  int32_t rc = engine->bindStream(nullptr);
-  if (rc != HL_GRAD_OK) return rc;
-
-  engine->invalidateSaved();
-  engine->hybrid.release();
-  engine->carrier.release();
-
-  const size_t atoms = static_cast<size_t>(n) * static_cast<size_t>(d);
-  const size_t q_rows = static_cast<size_t>(c.subsets) * static_cast<size_t>(c.queries);
-  const size_t k_rows = static_cast<size_t>(c.subsets) * static_cast<size_t>(c.keys);
-  const size_t pairs = static_cast<size_t>(n) * static_cast<size_t>(n);
-  const size_t msa_cells = static_cast<size_t>(S) * static_cast<size_t>(n);
-  auto& dst = engine->carrier;
-  dst.tokens = n;
-  dst.dense = d;
-  dst.subsets = c.subsets;
-  dst.queries = c.queries;
-  dst.keys = c.keys;
-  dst.msa_rows = S;
-  dst.template_total_slots = c.template_total_slots;
-  dst.has_bonds = (c.bond_matrix != nullptr);
-  dst.has_atom_key = true;
-  dst.atom_key = hl_trunk::computeHostAtomCacheKey(c);
-
-  if ((rc = engine->copyAllocI32(c.aatype, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dst.d_aatype, "dir aatype")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocI32(c.residue_index, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dst.d_ri, "dir ri")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocI32(c.token_index, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dst.d_ti, "dir ti")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocI32(c.asym_id, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dst.d_asym, "dir asym")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocI32(c.entity_id, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dst.d_ent, "dir ent")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocI32(c.sym_id, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dst.d_sym, "dir sym")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocI32(c.msa_rows_data, HL_TRUNK_MEM_HOST, msa_cells, dst.d_msa_rows, "dir msa")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocI32(c.ref_element, HL_TRUNK_MEM_HOST, atoms, dst.d_ref_elem, "dir ref_elem")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocI32(c.ref_atom_name_chars, HL_TRUNK_MEM_HOST, atoms * 4u, dst.d_ref_name,
-                                 "dir ref_name")) != HL_GRAD_OK ||
-      (rc = engine->copyAllocReal(c.profile, HL_TRUNK_MEM_HOST, static_cast<size_t>(n) * 31u, dst.d_profile,
-                                  "dir profile")) != HL_GRAD_OK ||
-      (rc = engine->copyAllocReal(c.deletion_mean, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dst.d_del_mean,
-                                  "dir del_mean")) != HL_GRAD_OK ||
-      (rc = engine->copyAllocReal(c.seq_mask, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dst.d_seq_mask,
-                                  "dir seq_mask")) != HL_GRAD_OK ||
-      (rc = engine->copyAllocReal(c.deletion_matrix, HL_TRUNK_MEM_HOST, msa_cells, dst.d_deletion, "dir deletion")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocReal(c.msa_mask, HL_TRUNK_MEM_HOST, msa_cells, dst.d_msa_mask, "dir msa_mask")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocReal(c.ref_pos, HL_TRUNK_MEM_HOST, atoms * 3u, dst.d_ref_pos, "dir ref_pos")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocReal(c.ref_mask, HL_TRUNK_MEM_HOST, atoms, dst.d_ref_mask, "dir ref_mask")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocReal(c.ref_charge, HL_TRUNK_MEM_HOST, atoms, dst.d_ref_charge, "dir ref_charge")) !=
-          HL_GRAD_OK ||
-      (rc = engine->copyAllocGather(c.token_atoms_to_queries, HL_TRUNK_MEM_HOST, static_cast<int32_t>(q_rows), dst.t2q,
-                                    "dir t2q")) != HL_GRAD_OK ||
-      (rc = engine->copyAllocGather(c.queries_to_keys, HL_TRUNK_MEM_HOST, static_cast<int32_t>(k_rows), dst.q2k,
-                                    "dir q2k")) != HL_GRAD_OK ||
-      (rc = engine->copyAllocGather(c.queries_to_token_atoms, HL_TRUNK_MEM_HOST, static_cast<int32_t>(atoms), dst.q2t,
-                                    "dir q2t")) != HL_GRAD_OK ||
-      (rc = engine->copyAllocGather(c.tokens_to_queries, HL_TRUNK_MEM_HOST, static_cast<int32_t>(q_rows), dst.tq,
-                                    "dir tq")) != HL_GRAD_OK ||
-      (rc = engine->copyAllocGather(c.tokens_to_keys, HL_TRUNK_MEM_HOST, static_cast<int32_t>(k_rows), dst.tk,
-                                    "dir tk")) != HL_GRAD_OK) {
-    dst.release();
-    return rc;
-  }
-  TRY_CUDA(cudaMalloc(&dst.d_uid, std::max<size_t>(atoms, 1u) * sizeof(g::real)), "alloc dir uid");
-  if ((rc = engine->copyI32ToReal(c.ref_space_uid, HL_TRUNK_MEM_HOST, dst.d_uid, atoms)) != HL_GRAD_OK) {
-    dst.release();
-    return rc;
-  }
-  if (dst.has_bonds &&
-      (rc = engine->copyAllocReal(c.bond_matrix, HL_TRUNK_MEM_HOST, pairs, dst.d_bonds, "dir bonds")) != HL_GRAD_OK) {
-    dst.release();
-    return rc;
-  }
-  TRY_CUDA(cudaMalloc(&dst.d_pair_mask, std::max<size_t>(pairs, 1u) * sizeof(g::real)), "alloc dir pair_mask");
-  makePairMaskK<<<g::blocks(pairs), 256, 0, g::STREAM>>>(dst.d_seq_mask, dst.d_pair_mask, n);
-  TRY_CUDA(cudaPeekAtLastError(), "makePairMaskK");
-
-  dst.tmpl_owned.resize(static_cast<size_t>(tmpl_passes));
-  dst.tmpl_slots.resize(static_cast<size_t>(tmpl_passes));
-  for (int32_t k = 0; k < tmpl_passes; ++k) {
-    const HlTrunkTemplatePass& src_tp = tps[static_cast<size_t>(k)];
-    DevTmplSlot& dt = dst.tmpl_owned[static_cast<size_t>(k)];
-    dt.repeat = static_cast<g::real>(src_tp.repeat);
-    dt.has_geom = (src_tp.has_geometry != 0);
-    if ((rc = engine->copyAllocI32(src_tp.aatype, HL_TRUNK_MEM_HOST, static_cast<size_t>(n), dt.aatype,
-                                   "dir tmpl aatype")) != HL_GRAD_OK ||
-        (dt.has_geom &&
-         ((rc = engine->copyAllocI32(src_tp.distogram_bin, HL_TRUNK_MEM_HOST, pairs, dt.bin, "dir tmpl bin")) !=
-              HL_GRAD_OK ||
-          (rc = engine->copyAllocReal(src_tp.pseudo_beta_mask_2d, HL_TRUNK_MEM_HOST, pairs, dt.pb, "dir tmpl pb")) !=
-              HL_GRAD_OK ||
-          (rc = engine->copyAllocReal(src_tp.unit_vector, HL_TRUNK_MEM_HOST, pairs * 3u, dt.uv, "dir tmpl uv")) !=
-              HL_GRAD_OK ||
-          (rc = engine->copyAllocReal(src_tp.backbone_mask_2d, HL_TRUNK_MEM_HOST, pairs, dt.bb, "dir tmpl bb")) !=
-              HL_GRAD_OK))) {
-      dst.release();
-      return rc;
-    }
-    dst.tmpl_slots[static_cast<size_t>(k)] = dt.view();
-  }
-  if ((rc = engine->populateHostAux(&aux, n, d, c.seq_mask, HL_TRUNK_MEM_HOST)) != HL_GRAD_OK) {
-    dst.release();
-    return rc;
-  }
-
-  if (bind_hybrid) {
-    std::vector<int32_t> h_mask, h_toks;
-    if (!hl_grad::resolveDesignMaskHost(n, hv.designMask, nullptr, hv.designTokens, hv.designCount, h_mask, h_toks,
-                                         err)) {
-      dst.release();
-      return fail(HL_GRAD_ERR_INVALID_ARG, err);
-    }
-    if (!hl_grad::checkDesignChemistryHost(h_mask, dst.h_seq_mask.data(),
-                                            dst.h_is_ligand.empty() ? nullptr : dst.h_is_ligand.data(),
-                                            dst.h_is_dna.empty() ? nullptr : dst.h_is_dna.data(),
-                                            dst.h_is_rna.empty() ? nullptr : dst.h_is_rna.data(),
-                                            dst.h_is_modified.empty() ? nullptr : dst.h_is_modified.data(), err)) {
-      dst.release();
-      return fail(HL_GRAD_ERR_CHEMISTRY_GUARD, err);
-    }
-    auto& ho = engine->hybrid;
-    ho.tokens = hv.tokens;
-    ho.msa_rows = hv.msaRows;
-    ho.profile_mode = static_cast<int32_t>(hv.profileMode);
-    ho.query_only_msa = hv.queryOnlyMsa;
-    ho.template_gradient = hv.templateGradient;
-    ho.h_design_mask = std::move(h_mask);
-    ho.h_design_tokens = std::move(h_toks);
-    if ((rc = engine->copyAllocReal(hv.targetTokenFeat, HL_TRUNK_MEM_HOST,
-                                    static_cast<size_t>(n) * HL_GRAD_TARGET_TOKEN_WIDTH, ho.d_target_tok63,
-                                    "hybrid targetTokenFeat")) != HL_GRAD_OK ||
-        (rc = engine->copyAllocReal(hv.msaFeat, HL_TRUNK_MEM_HOST, msa_cells * HL_GRAD_MSA_FEAT_WIDTH, ho.d_msa_feat,
-                                    "hybrid msaFeat")) != HL_GRAD_OK ||
-        (rc = engine->copyAllocReal(hv.msaMask, HL_TRUNK_MEM_HOST, msa_cells, ho.d_msa_mask, "hybrid msaMask")) !=
-            HL_GRAD_OK ||
-        (rc = engine->copyAllocReal(hv.msaSoftMask, HL_TRUNK_MEM_HOST, msa_cells, ho.d_msa_soft_mask,
-                                    "hybrid msaSoftMask")) != HL_GRAD_OK) {
-      ho.release();
-      dst.release();
-      return rc;
-    }
-    ho.loaded = true;
-  }
-
-  TRY_CUDA(cudaStreamSynchronize(g::STREAM), "sync load_carrier_dir");
   dst.loaded = true;
   return HL_GRAD_OK;
 }

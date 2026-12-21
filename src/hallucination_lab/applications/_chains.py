@@ -1,18 +1,12 @@
-"""Shared protein chain-group expansion, editability, and multi-var init helpers.
+"""Chain inputs, editable positions and shared variables for the task builders."""
 
-Pure standard library at import time (NumPy is imported lazily only inside
-``_common.build_wt_noisy_init_vars`` when ``init_mode=wt_noisy``).
-"""
-
-from __future__ import annotations
-
+from importlib import resources
 import copy
 from pathlib import Path
 from typing import Any, Final, Mapping, Sequence
 
 from hallucination_lab.applications._common import (
     AF3_AA_SET,
-    build_wt_noisy_init_vars,
     cfg_err,
     pos_int,
     unique_pos_ints,
@@ -31,18 +25,10 @@ def extract_protein_chain_length(ch: Mapping[str, Any]) -> int | None:
 
 
 def _parse_1based_pos_key(raw_key: Any, field: str, phase: str) -> int:
-    if isinstance(raw_key, bool):
-        raise cfg_err(phase, field, f"Invalid 1-based residue key {raw_key!r} in {field}.")
-    if isinstance(raw_key, int):
-        if raw_key < 1:
-            raise cfg_err(phase, field, f"1-based residue index must be >= 1 in {field}, got {raw_key!r}.")
-        return raw_key
-    if isinstance(raw_key, str) and raw_key.isascii() and raw_key.isdigit():
-        val = int(raw_key)
-        if val < 1:
-            raise cfg_err(phase, field, f"1-based residue index must be >= 1 in {field}, got {raw_key!r}.")
-        return val
-    raise cfg_err(phase, field, f"Invalid 1-based residue key {raw_key!r} in {field}.")
+    pos = _parse_nonneg_int_key(raw_key)
+    if not pos:
+        raise cfg_err(phase, field, f"Expected a 1-based residue index, got {raw_key!r}.")
+    return pos
 
 
 def resolve_chain_editability(
@@ -541,102 +527,257 @@ def expand_protein_chain_groups(
     return chains, design_vars, bindings, wt_seqs_by_var
 
 
-def apply_multivar_problem_init(
-    problem: dict[str, Any],
+def normalize_protein_chain_specs(
+    raw_chains: Sequence[Mapping[str, Any]],
     *,
-    init_mode: str,
-    ov_prob: Mapping[str, Any],
-    design_vars: Mapping[str, int],
-    wt_seqs_by_var: Mapping[str, str],
-    seed: int,
-    init_std: float,
-    wt_logit_bonus: float,
-    noise_std: float,
+    field: str,
     phase: str,
-) -> None:
-    """Populate multi-variable problem init fields while honoring overrides.problem safely."""
-    has_ov_mode = "init_mode" in ov_prob
-    has_iv = "init_vars" in ov_prob and ov_prob["init_vars"] is not None
-    has_ivp = "init_vars_path" in ov_prob and ov_prob["init_vars_path"] is not None
-    has_iseq = "init_sequences" in ov_prob and ov_prob["init_sequences"] is not None
-    has_explicit_ov = has_iv or has_ivp
+    default_templates_empty: bool = False,
+) -> list[dict[str, Any]]:
+    """Normalize custom protein chain mappings while preserving engine chain fields."""
+    if not isinstance(raw_chains, Sequence) or isinstance(raw_chains, (str, bytes)) or not raw_chains:
+        raise cfg_err(phase, field, f"{field} must be a non-empty list of chain dicts.")
+    chains: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, raw in enumerate(raw_chains):
+        if not isinstance(raw, Mapping):
+            raise cfg_err(phase, f"{field}[{idx}]", f"Each entry in {field} must be a mapping.")
+        doc = copy.deepcopy(dict(raw))
+        if "kind" in doc:
+            if doc["kind"] != "protein":
+                raise cfg_err(
+                    phase,
+                    f"{field}[{idx}].kind",
+                    f"{field}[{idx}].kind must be 'protein', got {doc['kind']!r}.",
+                )
+        else:
+            doc["kind"] = "protein"
 
-    if has_iv and has_ivp:
-        raise cfg_err(phase, "problem.init_vars", "Cannot specify both problem.init_vars and problem.init_vars_path.")
-    if has_explicit_ov and has_iseq:
-        raise cfg_err(
-            phase,
-            "problem.init_mode",
-            "Conflicting problem overrides: cannot combine problem.init_vars/init_vars_path with problem.init_sequences.",
-        )
+        raw_cid = doc.get("chain_id")
+        if not isinstance(raw_cid, str) or not raw_cid.strip():
+            raise cfg_err(phase, f"{field}[{idx}].chain_id", f"{field}[{idx}] requires non-empty chain_id.")
+        cid = raw_cid.strip()
+        if cid in seen_ids:
+            raise cfg_err(phase, f"{field}[{idx}].chain_id", f"Duplicate chain_id {cid!r} in {field}.")
+        seen_ids.add(cid)
+        doc["chain_id"] = cid
 
-    all_have_wt = all(vid in wt_seqs_by_var for vid in design_vars)
+        doc["sequence"] = validate_aa_sequence(doc.get("sequence"), f"{field}[{idx}].sequence", phase)
 
-    if has_ov_mode:
-        ov_mode = ov_prob["init_mode"]
-        if ov_mode == "sequence" and has_explicit_ov:
-            raise cfg_err(
-                phase,
-                "problem.init_mode",
-                "Conflicting problem overrides: problem.init_mode=sequence cannot be combined with init_vars/init_vars_path.",
-            )
-        if ov_mode == "explicit" and has_iseq:
-            raise cfg_err(
-                phase,
-                "problem.init_mode",
-                "Conflicting problem overrides: problem.init_mode=explicit cannot be combined with init_sequences.",
-            )
-        if ov_mode == "random" and (has_explicit_ov or has_iseq):
-            raise cfg_err(
-                phase,
-                "problem.init_mode",
-                "Conflicting problem overrides: problem.init_mode=random cannot be combined with init_vars/init_vars_path/init_sequences.",
-            )
-        problem["init_mode"] = ov_mode
-        if ov_mode == "random" and "init_std" not in ov_prob:
-            problem["init_std"] = float(init_std)
-        elif ov_mode == "sequence" and not has_iseq and all_have_wt:
-            problem["init_sequences"] = {vid: wt_seqs_by_var[vid] for vid in design_vars}
-        return
+        for path_k in ("unpaired_msa_path", "paired_msa_path"):
+            if path_k in doc and isinstance(doc[path_k], Path):
+                doc[path_k] = str(doc[path_k].expanduser())
 
-    if has_explicit_ov:
-        problem["init_mode"] = "explicit"
-        return
-    if has_iseq:
-        problem["init_mode"] = "sequence"
-        return
+        if "unpaired_msa" not in doc and doc.get("unpaired_msa_path") is None:
+            doc["unpaired_msa"] = ""
+        if "paired_msa" not in doc and doc.get("paired_msa_path") is None:
+            doc["paired_msa"] = ""
+        if default_templates_empty and "templates" not in doc:
+            doc["templates"] = []
 
-    if init_mode == "wt_noisy":
-        if not all_have_wt:
-            missing = [vid for vid in design_vars if vid not in wt_seqs_by_var]
-            raise cfg_err(
-                phase,
-                "init_mode",
-                f"init_mode=wt_noisy requires starting sequences for all designable groups; missing: {missing}.",
-            )
-        problem["init_mode"] = "explicit"
-        problem["init_vars"] = {
-            vid: build_wt_noisy_init_vars(
-                wt_seqs_by_var[vid],
-                seed=seed + idx,
-                wt_logit_bonus=wt_logit_bonus,
-                noise_std=noise_std,
-                phase=phase,
-            )
-            for idx, vid in enumerate(design_vars)
-        }
-    elif init_mode == "sequence":
-        if not all_have_wt:
-            missing = [vid for vid in design_vars if vid not in wt_seqs_by_var]
-            raise cfg_err(
-                phase,
-                "init_mode",
-                f"init_mode=sequence requires starting sequences for all designable groups; missing: {missing}.",
-            )
-        problem["init_mode"] = "sequence"
-        problem["init_sequences"] = {vid: wt_seqs_by_var[vid] for vid in design_vars}
-    elif init_mode == "random":
-        problem["init_mode"] = "random"
-        problem["init_std"] = float(init_std)
+        chains.append(doc)
+    return chains
+
+
+def build_ligand_chain(
+    ligand: Mapping[str, Any],
+    *,
+    default_chain_id: str,
+    field: str,
+    phase: str,
+) -> dict[str, Any]:
+    if not isinstance(ligand, Mapping):
+        raise cfg_err(phase, field, f"{field} must be a mapping.")
+    lig = copy.deepcopy(dict(ligand))
+    kind = str(lig.pop("ligand_kind", lig.pop("kind", "")))
+    if kind not in ("ccd", "smiles", "user_ccd"):
+        raise cfg_err(phase, f"{field}.kind", f"Ligand kind must be ccd, smiles, or user_ccd, got {kind!r}.")
+    chain_id = str(lig.pop("chain_id", default_chain_id)).strip()
+    if not chain_id:
+        raise cfg_err(phase, f"{field}.chain_id", f"{field}.chain_id must be non-empty.")
+    # The engine validates each user CCD on its ligand before merging definitions.
+    user_mmcif = lig.get("user_ccd_mmcif")
+    user_path = lig.get("user_ccd_path")
+    if isinstance(user_path, Path):
+        lig["user_ccd_path"] = str(user_path.expanduser())
+    if kind == "user_ccd" and user_mmcif is not None and user_path is not None:
+        raise cfg_err(phase, field, f"{field} cannot set both user_ccd_mmcif and user_ccd_path.")
+    chain: dict[str, Any] = {
+        "kind": "ligand",
+        "chain_id": chain_id,
+        "ligand_kind": kind,
+    }
+    chain.update(lig)
+    return chain
+
+
+def normalize_target_chains(
+    *,
+    phase: str,
+    package: str,
+    preset_data: dict[str, Any] | None,
+    target_chains: Sequence[Mapping[str, Any]] | None,
+    target_sequence: str | None,
+    target_chain_id: str | None,
+    target_unpaired_msa: str | None,
+    target_unpaired_msa_path: str | Path | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    if target_chains is not None and target_sequence is not None:
+        raise cfg_err(phase, "target_chains", "Pass either target_chains or target_sequence, not both.")
+    if target_chains is not None:
+        return normalize_protein_chain_specs(target_chains, field="target_chains", phase=phase), True
+
+    if target_sequence is not None:
+        seq = validate_aa_sequence(target_sequence, "target_sequence", phase)
+        cid = str(target_chain_id or "A").strip()
+        if not cid:
+            raise cfg_err(phase, "target_chain_id", "target_chain_id must be non-empty.")
+        doc = {"kind": "protein", "chain_id": cid, "sequence": seq, "paired_msa": ""}
+        if target_unpaired_msa_path is not None:
+            doc["unpaired_msa_path"] = str(Path(target_unpaired_msa_path).expanduser())
+        else:
+            doc["unpaired_msa"] = "" if target_unpaired_msa is None else str(target_unpaired_msa)
+        return [doc], True
+
+    if preset_data is None:
+        raise cfg_err(phase, "target_sequence", "Provide target_sequence or target_chains when preset is None.")
+    tgt = preset_data["target"]
+    cid = str(target_chain_id or tgt["chain_id"])
+    doc = {
+        "kind": "protein",
+        "chain_id": cid,
+        "business_entity_id": tgt["business_entity_id"],
+        "sequence": tgt["sequence"],
+        "paired_msa": "",
+    }
+    if target_unpaired_msa_path is not None:
+        doc["unpaired_msa_path"] = str(Path(target_unpaired_msa_path).expanduser())
+    elif target_unpaired_msa is not None:
+        doc["unpaired_msa"] = str(target_unpaired_msa)
     else:
-        problem["init_mode"] = init_mode
+        doc["unpaired_msa"] = resources.files(f"{package}.data").joinpath(tgt["unpaired_msa_file"]).read_text(encoding="utf-8")
+    return [doc], False
+
+
+def normalize_hotspots(
+    phase: str,
+    raw: Mapping[str, Sequence[int]] | Sequence[int] | None,
+    target_chains: Sequence[Mapping[str, Any]],
+) -> dict[str, list[int]] | None:
+    if raw is None:
+        return None
+    lens = {str(c["chain_id"]): len(str(c["sequence"])) for c in target_chains}
+    if isinstance(raw, Mapping):
+        if not raw:
+            return None
+        out: dict[str, list[int]] = {}
+        for cid, idxs in raw.items():
+            cids = str(cid)
+            if cids not in lens:
+                raise cfg_err(phase, f"hotspot_residues_1based.{cids}", f"Hotspot chain {cids!r} not in target chains {sorted(lens)}.")
+            vals = unique_pos_ints(idxs, f"hotspot_residues_1based.{cids}", phase)
+            if max(vals) > lens[cids]:
+                raise cfg_err(phase, f"hotspot_residues_1based.{cids}", f"Hotspot index exceeds target chain {cids!r} length {lens[cids]}.")
+            out[cids] = vals
+        return out
+    if len(target_chains) != 1:
+        raise cfg_err(phase, "hotspot_residues_1based", "Use {chain_id: [1-based residues]} for multi-chain targets.")
+    cid = str(target_chains[0]["chain_id"])
+    vals = unique_pos_ints(raw, "hotspot_residues_1based", phase)
+    if max(vals) > lens[cid]:
+        raise cfg_err(phase, "hotspot_residues_1based", f"Hotspot index exceeds target chain {cid!r} length {lens[cid]}.")
+    return {cid: vals}
+
+
+def single_chain(
+    phase, *, preset, changed, var_id, chain_id, chain_field, length, sequence,
+    editable, fixed, unpaired_msa, unpaired_msa_path, paired_msa, paired_msa_path, templates,
+):
+    """Use the same chain, binding and initial-sequence representation as grouped inputs."""
+    if length is not None and sequence is not None:
+        raise cfg_err(phase, "length", "Pass either length or sequence.")
+    if not isinstance(var_id, str) or not var_id.strip():
+        raise cfg_err(phase, "var_id", "var_id must be a non-empty string.")
+    var_id = var_id.strip()
+    if sequence is not None:
+        sequence = validate_aa_sequence(sequence, "sequence", phase)
+        length = len(sequence)
+    elif length is not None:
+        length = pos_int(length, "length", phase)
+    elif preset:
+        length = preset["length"]
+    else:
+        raise cfg_err(phase, "length", "Provide length or sequence when preset is None.")
+    if chain_id is None:
+        chain_id = preset["chain_id"] if preset else "A"
+    if not isinstance(chain_id, str) or not chain_id.strip():
+        raise cfg_err(phase, chain_field, f"{chain_field} must be a non-empty string.")
+    chain_id = chain_id.strip()
+    sites, fixed_0b = resolve_chain_editability(
+        eff_len=length, eff_seq=sequence, editable_residues_1based=editable,
+        fixed_residues_1based=fixed, phase=phase,
+    )
+    chain = {
+        "kind": "protein",
+        "chain_id": chain_id,
+        "business_entity_id": preset["business_entity_id"] if preset and not changed else var_id,
+        "copy_index": 1,
+        "templates": normalize_templates_list(templates, field="templates", phase=phase),
+    }
+    for field, text, path in (
+        ("unpaired_msa", unpaired_msa, unpaired_msa_path),
+        ("paired_msa", paired_msa, paired_msa_path),
+    ):
+        if path is None:
+            chain[field] = "" if text is None else str(text)
+        elif text is not None:
+            raise cfg_err(phase, field, f"Pass either {field} or {field}_path.")
+        else:
+            chain[f"{field}_path"] = str(Path(path).expanduser())
+
+    positions = [r - 1 for r in sites]
+    binding = {
+        "var_id": var_id,
+        "var_indices": list(range(len(sites))),
+        "chain_id": chain_id,
+        "residue_indices": positions,
+    }
+    starting = {}
+    if sequence is not None:
+        chain["sequence"] = sequence
+        starting[var_id] = "".join(sequence[r] for r in positions)
+    else:
+        chain["length"] = length
+        if fixed_0b:
+            chain["fixed_residues"] = fixed_0b
+    return [chain], {var_id: len(sites)}, [binding], starting
+
+
+def target_sites(targets, designed, field, hotspots, phase):
+    """Validate target IDs and optional site selections for either interface loss."""
+    designed = str(designed).strip()
+    if not designed:
+        raise cfg_err(phase, field, f"{field} must be non-empty.")
+    if not isinstance(targets, Sequence) or isinstance(targets, (str, bytes)) or not targets:
+        raise cfg_err(phase, "target_chain_ids", "target_chain_ids must be a non-empty list of chain IDs.")
+    ids = [str(c).strip() for c in targets]
+    if not all(ids) or len(set(ids)) != len(ids):
+        raise cfg_err(phase, "target_chain_ids", "target_chain_ids must contain unique non-empty chain IDs.")
+    if designed in ids:
+        raise cfg_err(phase, field, f"{field} {designed!r} cannot also be in target_chain_ids.")
+
+    key = "hotspot_residues_1based"
+    sites = {}
+    if isinstance(hotspots, Mapping):
+        for raw_cid, residues in hotspots.items():
+            cid = str(raw_cid).strip()
+            if cid not in ids:
+                raise cfg_err(phase, f"{key}.{cid}", f"Hotspot chain {cid!r} not in target_chain_ids {ids}.")
+            sites[cid] = sorted(unique_pos_ints(residues, f"{key}.{cid}", phase))
+    elif hotspots is not None:
+        if len(ids) != 1:
+            raise cfg_err(phase, key, "Use {chain_id: [1-based residues]} for multi-chain targets.")
+        values = unique_pos_ints(hotspots, key, phase, allow_empty=True)
+        if values:
+            sites[ids[0]] = sorted(values)
+    return designed, ids, sites or None

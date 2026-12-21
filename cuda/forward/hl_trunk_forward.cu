@@ -5,8 +5,6 @@
 // 11f29c46747a7c20627436b85bf5c46a70245545 (read-only; no upstream files edited).
 // Compile together with $COLABFOLD_CUDA_SOURCE/af3/src/fp8pair.cu via build.sh.
 
-#include <unistd.h>
-
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -69,12 +67,7 @@ inline cudaMemcpyKind copyKindToDevice(int32_t space) {
   return space == HL_TRUNK_MEM_DEVICE ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice;
 }
 
-inline cudaMemcpyKind copyKindFromDevice(int32_t space) {
-  return space == HL_TRUNK_MEM_DEVICE ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost;
-}
-
 // target_feat: [hybrid_aatype(31) | hybrid_profile(31) | deletion_mean(1) | atom_token_act(384)]
-// Matches hallucination_lab/backends/_af3/features.py:inject_soft_sequence.
 __global__ void hlSoftTargetFeatK(const int32_t* __restrict__ aatype,
                                    const float* __restrict__ profile,
                                    const float* __restrict__ del_mean,
@@ -319,7 +312,6 @@ struct HlTrunkEngine {
   int32_t* d_bad_flag = nullptr;
 
   bool has_carrier = false;
-  bool in_memory_carrier = false;
   int carrier_seg = -1;
   hl_trunk::CarrierLayoutSig layout_sig;
   hl_trunk::SlabPlan slab_plan;
@@ -338,8 +330,6 @@ struct HlTrunkEngine {
 
   Trunk trunk{};
   bool trunk_ready = false;
-  bool trunk_is_dir = false;
-  bool dir_msa_dirty = false;
   uint64_t trunk_alloc_gen = 0;
 
   float* d_pseudo = nullptr;
@@ -417,15 +407,13 @@ struct HlTrunkEngine {
 
   void releaseTrunk() {
     if (trunk_ready) {
-      if (!trunk_is_dir && trunk.prevPair) {
+      if (trunk.prevPair) {
         lfFree(trunk.prevPair);
         trunk.prevPair = nullptr;
         ++MEM_GEN;
       }
       freeTrunk(trunk);
       trunk_ready = false;
-      trunk_is_dir = false;
-      dir_msa_dirty = false;
       ++trunk_alloc_gen;
     }
     has_last_view = false;
@@ -442,7 +430,6 @@ struct HlTrunkEngine {
       ++carrier_alloc_gen;
     }
     has_carrier = false;
-    in_memory_carrier = false;
     carrier_seg = -1;
     layout_sig = {};
     slab_plan = {};
@@ -504,7 +491,7 @@ struct HlTrunkEngine {
     const bool want_p16 = fast && info.precision != HL_TRUNK_PREC_FP16_PAIR32 && pair16Eligible(probe);
     const size_t pairs = static_cast<size_t>(tokens) * tokens;
     const bool want_in_place = shortPair(pairs, info.pair_channels);
-    if (trunk_ready && !trunk_is_dir && trunk.n == tokens && trunk.S == msa_rows && trunk.p16 == want_p16 &&
+    if (trunk_ready && trunk.n == tokens && trunk.S == msa_rows && trunk.p16 == want_p16 &&
         trunk.inPlaceRecycle == want_in_place) {
       trunk.seqMask = const_cast<float*>(Fdev("batch.seqMask"));
       outerMaskK<<<blocks(pairs), 256, 0, STREAM>>>(trunk.seqMask, trunk.pairMask, tokens);
@@ -557,7 +544,6 @@ struct HlTrunkEngine {
     TRY_CUDA(cudaPeekAtLastError(), "outerMaskK");
     trunk = t;
     trunk_ready = true;
-    trunk_is_dir = false;
     ++trunk_alloc_gen;
     return HL_TRUNK_OK;
   }
@@ -781,7 +767,7 @@ HL_TRUNK_API int32_t hl_trunk_create(const HlTrunkConfig* config, HlTrunkEngine*
   std::ifstream mf(manifest_path);
   if (!mf) {
     return fail(HL_TRUNK_ERR_BUNDLE,
-                "cannot open " + manifest_path + " (export an FP32 AF3 bundle with cuda/export_weights.py)");
+                "cannot open " + manifest_path + " (run python -m hallucination_lab.backends.cuda_weights export-weights)");
   }
   std::string manifest_text((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
   if (manifest_text.empty()) {
@@ -986,7 +972,7 @@ HL_TRUNK_API int32_t hl_trunk_set_carrier(HlTrunkEngine* engine, const HlTrunkCa
   engine->bindStream(carrier->stream);
 
   const hl_trunk::CarrierLayoutSig sig = hl_trunk::layoutSigOf(*carrier);
-  const bool reuse_slab = engine->has_carrier && engine->in_memory_carrier && (engine->layout_sig == sig);
+  const bool reuse_slab = engine->has_carrier && (engine->layout_sig == sig);
   if (!reuse_slab) {
     engine->unloadCarrier();
     hl_trunk::SlabPlan plan = hl_trunk::buildCarrierSlabPlan(sig);
@@ -1010,7 +996,6 @@ HL_TRUNK_API int32_t hl_trunk_set_carrier(HlTrunkEngine* engine, const HlTrunkCa
       engine->slot_offsets[slot.name] = slot.word_offset;
     }
     engine->has_carrier = true;
-    engine->in_memory_carrier = true;
     ++engine->carrier_alloc_gen;
   }
 
@@ -1133,15 +1118,10 @@ HL_TRUNK_API int32_t hl_trunk_set_carrier(HlTrunkEngine* engine, const HlTrunkCa
   }
   engine->carrier_mask_all_ones = all_ones;
 
-  if (carrier->has_atom_content_key != 0) {
+  engine->has_atom_key = carrier->has_atom_content_key != 0;
+  if (engine->has_atom_key) {
     engine->atom_key = {carrier->tokens, carrier->dense, carrier->subsets, carrier->queries, carrier->keys, {}};
     std::memcpy(engine->atom_key.digest.data(), carrier->atom_content_key, 32);
-    engine->has_atom_key = true;
-  } else if (carrier->memory_space == HL_TRUNK_MEM_HOST && engine->atom_cache.capacity() > 0) {
-    engine->atom_key = hl_trunk::computeHostAtomCacheKey(*carrier);
-    engine->has_atom_key = true;
-  } else {
-    engine->has_atom_key = false;
   }
 
   engine->has_last_view = false;
@@ -1155,115 +1135,6 @@ HL_TRUNK_API int32_t hl_trunk_set_carrier(HlTrunkEngine* engine, const HlTrunkCa
   return HL_TRUNK_OK;
 }
 
-HL_TRUNK_API int32_t hl_trunk_load_carrier_dir(HlTrunkEngine* engine, const char* model_dir,
-                                                 int32_t msa_cap_override) {
-  std::lock_guard<std::mutex> lock(g_api_mu);
-  g_last_error.clear();
-  if (!engine || engine != g_active_engine) return fail(HL_TRUNK_ERR_STATE, "invalid engine handle");
-  if (engine->info.precision == HL_TRUNK_PREC_FP16_PAIR32) {
-    return fail(HL_TRUNK_ERR_INVALID_ARG, "FP16_PAIR32 requires the in-memory carrier API");
-  }
-  if (!model_dir || !model_dir[0]) return fail(HL_TRUNK_ERR_INVALID_ARG, "model_dir must be nonempty");
-  const std::string dir(model_dir);
-  if (access((dir + "/model.idx").c_str(), R_OK) != 0 || access((dir + "/model.bin").c_str(), R_OK) != 0) {
-    return fail(HL_TRUNK_ERR_IO, "missing readable model.idx / model.bin in " + dir);
-  }
-  const int cap = msa_cap_override > 0 ? msa_cap_override : engine->msa_cap;
-  if (cap <= 0 || cap > engine->msa_cap) {
-    return fail(HL_TRUNK_ERR_INVALID_ARG, "msa_cap_override must be in [1, engine msa_cap]");
-  }
-
-  TRY_CUDA(cudaSetDevice(engine->info.device_id), "cudaSetDevice");
-  engine->bindStream(nullptr);
-  engine->unloadCarrier();
-
-  const int seg_id = static_cast<int>(M.segs.size());
-  M.load(dir);
-  engine->carrier_seg = seg_id;
-  engine->has_carrier = true;
-  engine->in_memory_carrier = false;
-  ++engine->carrier_alloc_gen;
-
-  const char* required_keys[] = {
-      "batch.tokens", "batch.sequences", "batch.shape.tokens", "batch.shape.dense", "batch.shape.subsets",
-      "batch.shape.queries", "batch.shape.keys", "batch.aatype", "batch.profile", "batch.deletionMean",
-      "batch.seqMask", "batch.features.residueIndex", "batch.features.tokenIndex", "batch.features.asymId",
-      "batch.features.entityId", "batch.features.symId", "batch.refPos", "batch.refMask", "batch.refElement",
-      "batch.refCharge", "batch.refAtomNameChars", "batch.refSpaceUid", "batch.tokenAtomsToQueries.indices",
-      "batch.tokenAtomsToQueries.mask", "batch.queriesToKeys.indices", "batch.queriesToKeys.mask",
-      "batch.queriesToTokenAtoms.indices", "batch.queriesToTokenAtoms.mask", "batch.tokensToQueries.indices",
-      "batch.tokensToQueries.mask", "batch.tokensToKeys.indices", "batch.tokensToKeys.mask", "template.passes",
-      "template.templates"};
-  for (const char* k : required_keys) {
-    if (!M.has(k)) {
-      engine->unloadCarrier();
-      return fail(HL_TRUNK_ERR_IO, "carrier dir missing required entry: " + std::string(k));
-    }
-  }
-  if (!M.has("batch.msaPacked") &&
-      !(M.has("batch.msa") && M.has("batch.deletionMatrix") && M.has("batch.msaMask"))) {
-    engine->unloadCarrier();
-    return fail(HL_TRUNK_ERR_IO, "carrier dir missing MSA entries (batch.msaPacked or batch.msa/deletionMatrix/msaMask)");
-  }
-
-  const float* sm = M.f("batch.seqMask");
-  const size_t n = M.len("batch.seqMask");
-  bool all_ones = true;
-  for (size_t i = 0; i < n; ++i) {
-    if (!(sm[i] > 0.f)) {
-      all_ones = false;
-      break;
-    }
-  }
-  engine->carrier_mask_all_ones = all_ones;
-
-  const int tpasses = static_cast<int>(M.meta("template.passes"));
-  engine->carrier_template_total_slots = static_cast<int>(M.meta("template.templates"));
-  engine->carrier_template_repeats.resize(static_cast<size_t>(tpasses));
-  engine->carrier_template_has_geom.resize(static_cast<size_t>(tpasses));
-  for (int k = 0; k < tpasses; ++k) {
-    const std::string pre = "template." + std::to_string(k) + ".";
-    engine->carrier_template_repeats[static_cast<size_t>(k)] = static_cast<int>(M.meta(pre + "repeat"));
-    engine->carrier_template_has_geom[static_cast<size_t>(k)] = M.has(pre + "distogramBin") ? 1u : 0u;
-  }
-
-  // Content-hash host atom tensors so directory reloads also benefit safely from atom_cache.
-  if (engine->atom_cache.capacity() > 0) {
-    HlTrunkCarrier view{};
-    view.tokens = static_cast<int32_t>(M.meta("batch.shape.tokens"));
-    view.dense = static_cast<int32_t>(M.meta("batch.shape.dense"));
-    view.subsets = static_cast<int32_t>(M.meta("batch.shape.subsets"));
-    view.queries = static_cast<int32_t>(M.meta("batch.shape.queries"));
-    view.keys = static_cast<int32_t>(M.meta("batch.shape.keys"));
-    view.ref_pos = M.f("batch.refPos");
-    view.ref_mask = M.f("batch.refMask");
-    view.ref_element = M.i("batch.refElement");
-    view.ref_charge = M.f("batch.refCharge");
-    view.ref_atom_name_chars = M.i("batch.refAtomNameChars");
-    view.ref_space_uid = M.i("batch.refSpaceUid");
-    view.token_atoms_to_queries = {M.i("batch.tokenAtomsToQueries.indices"), M.f("batch.tokenAtomsToQueries.mask")};
-    view.queries_to_keys = {M.i("batch.queriesToKeys.indices"), M.f("batch.queriesToKeys.mask")};
-    view.queries_to_token_atoms = {M.i("batch.queriesToTokenAtoms.indices"), M.f("batch.queriesToTokenAtoms.mask")};
-    view.tokens_to_queries = {M.i("batch.tokensToQueries.indices"), M.f("batch.tokensToQueries.mask")};
-    view.tokens_to_keys = {M.i("batch.tokensToKeys.indices"), M.f("batch.tokensToKeys.mask")};
-    engine->atom_key = hl_trunk::computeHostAtomCacheKey(view);
-    engine->has_atom_key = true;
-  } else {
-    engine->has_atom_key = false;
-  }
-
-  M.upload(seg_id);
-  SHORT_PAIR_OWN = 0;
-  MSA_DRAW = "prefix";
-  std::vector<float> zero_tf(n * static_cast<size_t>(engine->info.target_feat_width), 0.f);
-  engine->trunk = makeTrunk(zero_tf.data(), cap, engine->fast, nullptr);
-  engine->trunk_ready = true;
-  engine->trunk_is_dir = true;
-  ++engine->trunk_alloc_gen;
-  TRY_CUDA(cudaStreamSynchronize(STREAM), "sync directory carrier upload");
-  return HL_TRUNK_OK;
-}
-
 HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
                                     const HlTrunkSoftSeq* soft_seq,
                                     const HlTrunkRunOptions* options,
@@ -1273,7 +1144,7 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
   g_last_error.clear();
   if (!engine || engine != g_active_engine) return fail(HL_TRUNK_ERR_STATE, "invalid engine handle");
   if (!engine->has_carrier || !engine->trunk_ready) {
-    return fail(HL_TRUNK_ERR_STATE, "no carrier loaded; call hl_trunk_set_carrier or hl_trunk_load_carrier_dir first");
+    return fail(HL_TRUNK_ERR_STATE, "no carrier loaded; call hl_trunk_set_carrier first");
   }
   HlTrunkRunOptions opts{};
   if (options) opts = *options;
@@ -1281,7 +1152,7 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
 
   std::string err;
   if (!hl_trunk::validateSoftSeq(soft_seq, engine->trunk.n, err) ||
-      !hl_trunk::validateRunOptions(opts, engine->in_memory_carrier, err) ||
+      !hl_trunk::validateRunOptions(opts, err) ||
       !hl_trunk::validateOutputs(outputs, err)) {
     return fail(HL_TRUNK_ERR_INVALID_ARG, err);
   }
@@ -1303,37 +1174,6 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
   const size_t single_elems = static_cast<size_t>(n) * static_cast<size_t>(Cs);
   const size_t tf_elems = static_cast<size_t>(n) * static_cast<size_t>(t.F);
   const size_t disto_elems = pairs * static_cast<size_t>(bins);
-
-  // Configure per-pass MSA drawing for directory carriers with pool depth P > S.
-  if (engine->trunk_is_dir) {
-    const char* mode_str = opts.msa_draw_mode == HL_TRUNK_MSA_SLOT ? "slot"
-                         : opts.msa_draw_mode == HL_TRUNK_MSA_PASS ? "pass"
-                                                                    : "prefix";
-    t.drawMode = mode_str;
-    t.drawSeed = opts.msa_seed;
-    const bool want_drawn = (t.P > t.S) && M.has("batch.numMsa") && (opts.msa_draw_mode != HL_TRUNK_MSA_PREFIX);
-    t.drawn = want_drawn;
-    t.slot = want_drawn && (opts.msa_draw_mode == HL_TRUNK_MSA_SLOT);
-    if (t.slot && t.slotOcc.empty()) {
-      lf::MsaPoolView pool{};
-      if (M.has("batch.msaPacked")) {
-        pool.packed = M.i("batch.msaPacked");
-      } else {
-        pool.codes = M.i("batch.msa");
-        pool.deletion = M.f("batch.deletionMatrix");
-        pool.mask = M.f("batch.msaMask");
-      }
-      t.slotChains = lf::msaChainIndex(M.i("batch.features.asymId"), static_cast<size_t>(n), t.slotChain);
-      t.slotOcc = lf::msaChainOccupancy(pool, t.P, static_cast<size_t>(n), t.slotChain, t.slotChains);
-      t.slotShuffle = true;
-    }
-    if (!want_drawn && engine->dir_msa_dirty) {
-      std::vector<int> first(static_cast<size_t>(t.S));
-      for (int k = 0; k < t.S; ++k) first[static_cast<size_t>(k)] = k;
-      fillMsaRows(t, first);
-      engine->dir_msa_dirty = false;
-    }
-  }
 
   // Stage optional soft sequence override into persistent fixed-address device buffers.
   SoftDeviceView soft_dev{};
@@ -1493,10 +1333,6 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
 
   for (int pass = 0; pass <= last_pass; ++pass) {
     t.pass = pass;
-    if (t.drawn) {
-      drawMsa(t);
-      engine->dir_msa_dirty = true;
-    }
     if (pass == last_pass && need_saved_prev && t.inPlaceRecycle) {
       int32_t rc = snapshotPrev(pass == 0 ? init_pair_dst : t.pair, pass == 0 ? t.prevSingle : t.single);
       if (rc != HL_TRUNK_OK) return rc;
@@ -1508,7 +1344,7 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
       }
       continue;
     }
-    const bool graph_eligible = (opts.allow_cuda_graph != 0) && !tight && !t.drawn && (last_pass >= 1);
+    const bool graph_eligible = (opts.allow_cuda_graph != 0) && !tight && (last_pass >= 1);
     if (!graph_eligible) {
       SCRATCH_ASKED.clear();
       recyclePass();

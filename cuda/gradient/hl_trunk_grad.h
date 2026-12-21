@@ -62,8 +62,7 @@ typedef enum HlGradPrecision {
 } HlGradPrecision;
 
 typedef enum HlGradSoftKind {
-  HL_GRAD_SOFT_FROM_HYBRID_DIR = 0,  // use hybrid.* overlay loaded by hl_grad_load_carrier_dir
-  HL_GRAD_SOFT_DENSE_HYBRID = 1,     // caller-supplied hybrid.{targetTokenFeat,msaFeat,msaMask,msaSoftMask}
+  HL_GRAD_SOFT_DENSE_HYBRID = 1,     // caller-supplied target_token_feat / msa_feat / msa_mask / msa_soft_mask
   HL_GRAD_SOFT_RAW_SEQ = 2           // pseudo_seq [N, 31] or compact pseudo20 [K, 20] (+ optional profile_seq)
 } HlGradSoftKind;
 
@@ -73,7 +72,7 @@ typedef enum HlGradReadyBits {
   HL_GRAD_READY_FROZEN = 1u << 2,
   HL_GRAD_READY_CARRIER = 1u << 3,
   HL_GRAD_READY_PSEUDO_BETA = 1u << 4,
-  HL_GRAD_READY_HYBRID = 1u << 5,
+  // bit 5 reserved
   HL_GRAD_READY_PAIRFORMER = 1u << 6,
   HL_GRAD_READY_FULL_VJP = 1u << 7,
   HL_GRAD_READY_BACKWARD = 1u << 8
@@ -97,7 +96,7 @@ typedef struct HlGradConfig {
 
 // Optional official AF3 Cbeta/representative atom indexing and carrier protection
 // flags omitted from HlTrunkCarrier. When memory_space == DEVICE, host bounds
-// checks are skipped; directory loads populate and validate all present fields.
+// checks are skipped.
 typedef struct HlGradCarrierAux {
   uint32_t struct_size;
   int32_t memory_space;  // HlTrunkMemorySpace for optional arrays below
@@ -130,21 +129,21 @@ typedef struct HlGradPrevState {
 // All provided tensor buffers reside in memory_space.
 typedef struct HlGradSoftInput {
   uint32_t struct_size;
-  int32_t memory_space;        // HlTrunkMemorySpace (ignored for FROM_HYBRID_DIR when design_tokens is NULL)
+  int32_t memory_space;        // HlTrunkMemorySpace
   int32_t kind;                // HlGradSoftKind
-  int32_t tokens;              // must equal active carrier tokens (0 allowed for FROM_HYBRID_DIR)
-  int32_t msa_rows;            // must equal active carrier msa_rows (0 allowed for RAW_SEQ / FROM_HYBRID_DIR)
+  int32_t tokens;              // must equal active carrier tokens
+  int32_t msa_rows;            // must equal active carrier msa_rows (0 allowed for RAW_SEQ)
   int32_t profile_mode;        // HlTrunkProfileMode (0=native, 1=replace, 2=query_only)
   int32_t query_only_msa;      // -1 defaults to (profile_mode == QUERY_ONLY); 0 = row 0 only; 1 = msa_mask > 0
-  int8_t template_gradient;    // -1 defaults to hybrid.templateGradient (FROM_HYBRID_DIR) else 0; 0 skips; 1 runs backward
-  uint8_t tie_profile_to_pseudo; // REPLACE mode only: 0 matches hybrid_pack partials; 1 folds d_profile into d_pseudo
+  int8_t template_gradient;    // -1 or 0 skips template backward; 1 runs backward
+  uint8_t tie_profile_to_pseudo; // REPLACE mode only: 0 emits separate d_profile; 1 folds d_profile into d_pseudo
   uint8_t reserved[2];
   int32_t design_count;        // K >= 0; required when pseudo20 or design_tokens is non-NULL
 
   // One or both of design_mask_i32 [N] / design_mask_u8 [N] / design_tokens [K]:
   // - design_tokens defines the row order of pseudo20 [K, 20] and grad_pseudo20 [K, 20].
   // - When design_tokens is NULL, rows follow ascending indices where design_mask != 0.
-  const int32_t* design_mask_i32;  // optional [N] (0/1, matching packing/hybrid_io.h)
+  const int32_t* design_mask_i32;  // optional [N] (0/1)
   const uint8_t* design_mask_u8;   // optional [N] (0/1, matching HlTrunkSoftSeq)
   const int32_t* design_tokens;    // optional [K] unique indices in [0, N)
 
@@ -153,7 +152,7 @@ typedef struct HlGradSoftInput {
   const float* pseudo20;           // [K, 20] float32 (zero-padded to width 31; row r writes design_tokens[r])
   const float* profile_seq;        // optional [N, 31] float32 (only valid when profile_mode == REPLACE)
 
-  // Used when kind == HL_GRAD_SOFT_DENSE_HYBRID (matches packing/hybrid_pack.py tensors):
+  // Used when kind == HL_GRAD_SOFT_DENSE_HYBRID:
   const float* target_token_feat;  // [N, 63] float32
   const float* msa_feat;           // [S, N, 34] float32
   const float* msa_mask;           // [S, N] float32 (optional: NULL reuses active carrier msa_mask)
@@ -200,7 +199,7 @@ typedef struct HlGradReadiness {
   uint8_t weights_frozen;        // 1 iff loaded_param_count > 0 && nonzero_weight_grad_ptrs == 0
   uint8_t carrier_loaded;
   uint8_t pseudo_beta_loaded;
-  uint8_t hybrid_overlay_loaded;
+  uint8_t hybrid_overlay_loaded; // reserved (0)
   uint8_t saved_forward_valid;
   int32_t pair_channels;
   int32_t single_channels;
@@ -217,9 +216,9 @@ typedef struct HlGradReadiness {
   int32_t dense;
   int32_t msa_rows;
   int32_t pseudo_beta_valid_count;
-  int32_t hybrid_design_count;
-  int32_t hybrid_profile_mode;
-  uint8_t hybrid_template_gradient;
+  int32_t hybrid_design_count;   // reserved (0)
+  int32_t hybrid_profile_mode;   // reserved (-1)
+  uint8_t hybrid_template_gradient; // reserved (0)
   uint8_t saved_template_gradient;
   uint8_t reserved[2];
   int32_t saved_design_count;
@@ -366,13 +365,6 @@ HL_GRAD_API int32_t hl_grad_set_carrier(HlGradEngine* engine,
                                           const HlTrunkCarrier* carrier,
                                           const HlGradCarrierAux* aux);
 
-// hybrid_dir may be NULL. If carrier_dir itself is a combined directory containing
-// `hybrid.schemaVersion`, that overlay is bound automatically when hybrid_dir is NULL.
-HL_GRAD_API int32_t hl_grad_load_carrier_dir(HlGradEngine* engine,
-                                               const char* carrier_dir,
-                                               const char* hybrid_dir,
-                                               int32_t msa_cap_override);
-
 // Copy the active carrier's official token_atoms_to_pseudo_beta Cbeta/atom mapping
 // (any output pointer may be NULL; out_atom_slots receives idx[t] - t * dense or -1).
 HL_GRAD_API int32_t hl_grad_get_pseudo_beta(const HlGradEngine* engine,
@@ -382,7 +374,6 @@ HL_GRAD_API int32_t hl_grad_get_pseudo_beta(const HlGradEngine* engine,
                                               float* out_mask);
 
 // Phase 1: execute final-recycle forward pass with checkpointed block inputs saved.
-// soft may be NULL when a hybrid.* overlay was loaded by hl_grad_load_carrier_dir.
 HL_GRAD_API int32_t hl_grad_forward_save(HlGradEngine* engine,
                                            const HlGradPrevState* prev,
                                            const HlGradSoftInput* soft,

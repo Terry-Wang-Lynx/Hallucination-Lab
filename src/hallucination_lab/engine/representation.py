@@ -15,6 +15,7 @@ controls whether gradients flow through the MSA query and profile channels.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Mapping
 
 import jax
@@ -23,20 +24,15 @@ import numpy as np
 
 from hallucination_lab.contracts import (
     BiasPlacement,
-    BoolArray,
     DesignSpace,
     DesignVars,
-    Diagnostic,
     DiffDeclaration,
     DiscreteCandidate,
     ErrorCode,
-    FloatArray,
-    HallucinationLabError,
     HardDecision,
     RepresentationProtocol,
     ScheduleState,
     SeqChannelSource,
-    SeqRepMode,
     SeqRepresentation,
     SeqRepresentationParams,
     StateId,
@@ -44,6 +40,7 @@ from hallucination_lab.contracts import (
     StateTopologyMap,
     VarId,
 )
+from hallucination_lab.contracts.base import make_error
 from hallucination_lab.engine.alphabet import (
     AA_ALPHABET_AF3,
     AF3_ALPHABET_DIGEST,
@@ -56,6 +53,9 @@ from hallucination_lab.engine.pytree import (
     validate_design_vars,
 )
 
+_projection_error = partial(make_error, ErrorCode.CONTRACT, "representation.project_hard")
+_representation_error = partial(make_error, ErrorCode.CONTRACT, "representation.apply")
+
 
 def _masked_softmax(logits: jax.Array, mask: jax.Array | None) -> jax.Array:
     """Numerically safe masked softmax with exact 0.0 probs and exact 0.0 grads on False entries.
@@ -65,9 +65,7 @@ def _masked_softmax(logits: jax.Array, mask: jax.Array | None) -> jax.Array:
     if mask is None:
         return jax.nn.softmax(logits, axis=-1)
     neg_inf = jnp.asarray(-jnp.inf, dtype=logits.dtype)
-    row_max = jax.lax.stop_gradient(
-        jnp.max(jnp.where(mask, logits, neg_inf), axis=-1, keepdims=True)
-    )
+    row_max = jax.lax.stop_gradient(jnp.max(jnp.where(mask, logits, neg_inf), axis=-1, keepdims=True))
     zero = jnp.zeros((), dtype=logits.dtype)
     shifted = jnp.where(mask, logits - row_max, zero)
     unnorm = jnp.where(mask, jnp.exp(shifted), zero)
@@ -117,14 +115,12 @@ def _compute_scaled_logits(
         z_base = ax / tau_arr
         z = z_base if bias is None else (z_base + bias)
     else:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONFIG,
-                phase="representation",
-                field="bias_placement",
-                impact="Unsupported bias_placement mode.",
-                message=f"bias_placement must be 'pre_temp' or 'post_temp', got {bias_placement!r}.",
-            )
+        raise make_error(
+            ErrorCode.CONFIG,
+            "representation",
+            "bias_placement",
+            f"bias_placement must be 'pre_temp' or 'post_temp', got {bias_placement!r}.",
+            impact="Unsupported bias_placement mode.",
         )
     return u, z
 
@@ -231,173 +227,38 @@ def _materialize_discrete_candidate(
     for var_id in sorted(design_space.vars.keys()):
         ids = var_hard_aa_ids[var_id]
         if len(ids) != design_space.vars[var_id]:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="representation.project_hard",
-                    field=f"var_hard_aa_ids.{var_id}",
-                    impact="Projected hard sequence length disagrees with DesignSpace.",
-                    message=f"Expected length {design_space.vars[var_id]} for {var_id!r}, got {len(ids)}.",
-                )
+            raise _projection_error(
+                f"var_hard_aa_ids.{var_id}",
+                f"Expected length {design_space.vars[var_id]} for {var_id!r}, got {len(ids)}.",
+                impact="Projected hard sequence length disagrees with DesignSpace.",
             )
         var_seqs[var_id] = decode_sequence(ids, design_space.aa_alphabet)
 
     state_chain_seqs: dict[StateId, dict[str, str]] = {}
     ligand_digests: dict[StateId, dict[str, str]] = {}
 
-    if set(state_statics.keys()) != set(topology_maps.keys()):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="representation.project_hard",
-                field="states",
-                impact="state_statics and topology_maps have mismatched state IDs.",
-                message=(
-                    f"state_statics={sorted(state_statics.keys())} != "
-                    f"topology_maps={sorted(topology_maps.keys())}."
-                ),
-            )
-        )
-
-    for sid in sorted(topology_maps.keys()):
-        topo_s = topology_maps[sid]
-        static_s = state_statics[sid]
-        fixed_aa_np = np.asarray(static_s.fixed_protein_aa, dtype=np.int64)
-        if fixed_aa_np.shape != (topo_s.num_residues,):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="representation.project_hard",
-                    field=f"states.{sid}.fixed_protein_aa",
-                    impact="fixed_protein_aa length disagrees with StateTopologyMap.num_residues.",
-                    message=(
-                        f"state {sid!r}: fixed_protein_aa shape {fixed_aa_np.shape} != "
-                        f"({topo_s.num_residues},)."
-                    ),
-                )
-            )
-        state_aa = fixed_aa_np.copy()
-        chain_by_id = {c.chain_id: c for c in topo_s.chains}
-        bound_global: set[int] = set()
-
-        for binding in topo_s.design_bindings:
-            if binding.chain_id not in chain_by_id:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONTRACT,
-                        phase="representation.project_hard",
-                        field=f"states.{sid}.design_bindings",
-                        impact="DesignBinding references unknown chain_id.",
-                        message=f"Unknown chain_id {binding.chain_id!r} in state {sid!r}.",
-                    )
-                )
-            chain = chain_by_id[binding.chain_id]
-            if chain.kind != "protein" or chain.residue_span is None:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONTRACT,
-                        phase="representation.project_hard",
-                        field=f"states.{sid}.design_bindings",
-                        impact="DesignBinding cannot target non-protein ligand chain.",
-                        message=f"Chain {binding.chain_id!r} in state {sid!r} is not a protein chain.",
-                    )
-                )
-            span_start, span_end = chain.residue_span
-            chain_len = span_end - span_start
-            if binding.var_id not in var_hard_aa_ids:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONTRACT,
-                        phase="representation.project_hard",
-                        field=f"states.{sid}.design_bindings",
-                        impact="DesignBinding references unknown var_id.",
-                        message=f"Unknown var_id {binding.var_id!r} in state {sid!r}.",
-                    )
-                )
-            var_ids_tuple = var_hard_aa_ids[binding.var_id]
-            var_len = len(var_ids_tuple)
-
-            for var_idx, local_r in zip(binding.var_indices, binding.residue_indices):
-                if not (0 <= var_idx < var_len):
-                    raise HallucinationLabError(
-                        Diagnostic(
-                            code=ErrorCode.CONTRACT,
-                            phase="representation.project_hard",
-                            field=f"states.{sid}.design_bindings",
-                            impact="var_index out of bounds.",
-                            message=f"var_idx={var_idx} out of [0, {var_len}) for var {binding.var_id!r}.",
-                        )
-                    )
-                if not (0 <= local_r < chain_len):
-                    raise HallucinationLabError(
-                        Diagnostic(
-                            code=ErrorCode.CONTRACT,
-                            phase="representation.project_hard",
-                            field=f"states.{sid}.design_bindings",
-                            impact="Chain-local residue index out of chain bounds.",
-                            message=(
-                                f"Chain-local residue_index={local_r} out of [0, {chain_len}) "
-                                f"for chain {binding.chain_id!r} in state {sid!r}."
-                            ),
-                        )
-                    )
-                global_r = span_start + local_r
-                if global_r in bound_global:
-                    raise HallucinationLabError(
-                        Diagnostic(
-                            code=ErrorCode.CONTRACT,
-                            phase="representation.project_hard",
-                            field=f"states.{sid}.design_bindings",
-                            impact="Target residue bound multiple times violates uniqueness invariant.",
-                            message=(
-                                f"Duplicate binding to state-global residue {global_r} "
-                                f"(chain {binding.chain_id!r}, local {local_r}) in state {sid!r}."
-                            ),
-                        )
-                    )
-                if fixed_aa_np[global_r] != -1:
-                    raise HallucinationLabError(
-                        Diagnostic(
-                            code=ErrorCode.CONTRACT,
-                            phase="representation.project_hard",
-                            field=f"states.{sid}.design_bindings",
-                            impact="DesignBinding encroaches into fixed protein residue.",
-                            message=(
-                                f"Target residue {global_r} (chain {binding.chain_id!r}, local {local_r}) "
-                                f"in state {sid!r} is fixed (fixed_protein_aa={int(fixed_aa_np[global_r])})."
-                            ),
-                        )
-                    )
-                bound_global.add(global_r)
-                state_aa[global_r] = var_ids_tuple[var_idx]
-
-        unbound_editable = np.where(state_aa == -1)[0]
-        if unbound_editable.size > 0:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="representation.project_hard",
-                    field=f"states.{sid}.design_bindings",
-                    impact="Editable residue left unbound (dangling -1 sentinel).",
-                    message=f"Unbound editable residues in state {sid!r}: {unbound_editable.tolist()}.",
-                )
-            )
-
-        chain_seqs: dict[str, str] = {}
-        lig_digs: dict[str, str] = {}
-        for chain in topo_s.chains:
-            if chain.kind == "protein":
-                assert chain.residue_span is not None
-                s0, s1 = chain.residue_span
-                chain_seqs[chain.chain_id] = decode_sequence(
-                    [int(x) for x in state_aa[s0:s1]],
-                    design_space.aa_alphabet,
-                )
-            else:
-                assert chain.ligand_spec is not None
-                lig_digs[chain.chain_id] = chain.ligand_spec.verify_digest()
-        state_chain_seqs[sid] = chain_seqs
-        ligand_digests[sid] = lig_digs
+    for sid, topology in topology_maps.items():
+        # The input layer has validated chain spans and source indices.
+        state_aa = np.asarray(state_statics[sid].fixed_protein_aa, dtype=np.int64).copy()
+        starts = {c.chain_id: c.residue_span[0] for c in topology.chains if c.kind == "protein"}
+        for binding in topology.design_bindings:
+            start = starts[binding.chain_id]
+            ids = var_hard_aa_ids[binding.var_id]
+            for index, local in zip(binding.var_indices, binding.residue_indices, strict=True):
+                pos = start + local
+                if state_aa[pos] != -1:
+                    raise _projection_error(sid, f"Duplicate or fixed residue {pos}.")
+                state_aa[pos] = ids[index]
+        if np.any(state_aa < 0):
+            raise _projection_error(sid, "Unbound editable residues.")
+        state_chain_seqs[sid] = {
+            c.chain_id: decode_sequence(state_aa[slice(*c.residue_span)].tolist(), design_space.aa_alphabet)
+            for c in topology.chains
+            if c.kind == "protein"
+        }
+        ligand_digests[sid] = {
+            c.chain_id: c.ligand_spec.ligand_digest for c in topology.chains if c.kind == "ligand"
+        }
 
     return DiscreteCandidate(
         var_seqs=var_seqs,
@@ -424,28 +285,20 @@ class SequenceRepresentation(RepresentationProtocol):
         for vid in sorted(design_vars.keys()):
             shape = getattr(design_vars[vid], "shape", None)
             if shape is None or len(shape) != 2 or shape[1] != AF3_NUM_STANDARD_AA:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONTRACT,
-                        phase="representation.apply",
-                        field=f"design_vars.{vid}",
-                        impact="DesignVars leaf must have shape (L_v, 20).",
-                        message=f"design_vars[{vid!r}] has invalid shape {shape!r}.",
-                    )
+                raise _representation_error(
+                    f"design_vars.{vid}",
+                    f"design_vars[{vid!r}] has invalid shape {shape!r}.",
+                    impact="DesignVars leaf must have shape (L_v, 20).",
                 )
             var_lengths[vid] = int(shape[0])
         if set(var_lengths.keys()) != set(hard_decision.var_hard_aa_ids.keys()):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="representation.apply",
-                    field="hard_decision",
-                    impact="HardDecision keys disagree with DesignVars.",
-                    message=(
-                        f"hard_decision keys {sorted(hard_decision.var_hard_aa_ids.keys())} != "
-                        f"design_vars keys {sorted(var_lengths.keys())}."
-                    ),
-                )
+            raise _representation_error(
+                "hard_decision",
+                (
+                    f"hard_decision keys {sorted(hard_decision.var_hard_aa_ids.keys())} != "
+                    f"design_vars keys {sorted(var_lengths.keys())}."
+                ),
+                impact="HardDecision keys disagree with DesignVars.",
             )
         return DesignSpace(
             vars=var_lengths,
@@ -461,21 +314,16 @@ class SequenceRepresentation(RepresentationProtocol):
         topology_maps: Mapping[StateId, StateTopologyMap],
         sched_state: ScheduleState,
         rep_key: Any,
-        rng_key_digest: str,
     ) -> HardDecision:
         """Compute unique pre-trace discrete decision ``H_k`` ONCE at logical state point ``k``."""
         del rep_key  # Deterministic projection; shared rep_key accepted for interface parity.
         try:
             validated_vars = validate_design_vars(design_vars, design_space)
         except ValueError as exc:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="representation.project_hard",
-                    field="design_vars",
-                    impact="Invalid DesignVars for discrete projection.",
-                    message=str(exc),
-                )
+            raise _projection_error(
+                "design_vars",
+                str(exc),
+                impact="Invalid DesignVars for discrete projection.",
             ) from exc
 
         rep_params = sched_state.rep_params
@@ -484,14 +332,10 @@ class SequenceRepresentation(RepresentationProtocol):
             bias_map = normalize_aa_bias(rep_params.aa_bias, design_space, first_dtype)
             mask_map = normalize_allowed_aa_mask(rep_params.allowed_aa_mask, design_space)
         except ValueError as exc:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="representation.project_hard",
-                    field="rep_params",
-                    impact="Invalid aa_bias or allowed_aa_mask specification.",
-                    message=str(exc),
-                )
+            raise _projection_error(
+                "rep_params",
+                str(exc),
+                impact="Invalid aa_bias or allowed_aa_mask specification.",
             ) from exc
 
         var_hard_aa_ids: dict[VarId, tuple[int, ...]] = {}
@@ -512,14 +356,12 @@ class SequenceRepresentation(RepresentationProtocol):
             if m is not None:
                 finite = finite | ~m
             if not bool(jnp.all(jnp.isfinite(x) & finite)):
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.EXECUTION,
-                        phase="representation.project_hard",
-                        field=f"design_vars.{vid}",
-                        impact="Non-finite values cannot be projected to a discrete candidate.",
-                        message=f"design_vars[{vid!r}] or its allowed scaled logits contain NaN or Inf.",
-                    )
+                raise make_error(
+                    ErrorCode.EXECUTION,
+                    "representation.project_hard",
+                    f"design_vars.{vid}",
+                    f"design_vars[{vid!r}] or its allowed scaled logits contain NaN or Inf.",
+                    impact="Non-finite values cannot be projected to a discrete candidate.",
                 )
             if rep_params.discrete_projection_mode == "logits_argmax":
                 neg_inf = jnp.asarray(-jnp.inf, dtype=x.dtype)
@@ -531,14 +373,12 @@ class SequenceRepresentation(RepresentationProtocol):
                 score = probs if m is None else jnp.where(m, probs, neg_one)
                 hard_ids = jnp.argmax(score, axis=-1)
             else:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONFIG,
-                        phase="representation.project_hard",
-                        field="discrete_projection_mode",
-                        impact="Unknown discrete projection mode.",
-                        message=f"Unsupported discrete_projection_mode: {rep_params.discrete_projection_mode!r}.",
-                    )
+                raise make_error(
+                    ErrorCode.CONFIG,
+                    "representation.project_hard",
+                    "discrete_projection_mode",
+                    f"Unsupported discrete_projection_mode: {rep_params.discrete_projection_mode!r}.",
+                    impact="Unknown discrete projection mode.",
                 )
             ids_tuple = tuple(int(v) for v in np.asarray(hard_ids).tolist())
             var_hard_aa_ids[vid] = ids_tuple
@@ -554,8 +394,6 @@ class SequenceRepresentation(RepresentationProtocol):
             var_hard_aa_ids=var_hard_aa_ids,
             discrete_candidate=candidate,
             projection_mode=rep_params.discrete_projection_mode,
-            schedule_digest=sched_state.schedule_digest,
-            rng_key_digest=rng_key_digest,
         )
 
     def apply(
@@ -572,31 +410,14 @@ class SequenceRepresentation(RepresentationProtocol):
         ``msa_query_grad`` / ``profile_grad`` stop-gradient on exported channels.
         """
         del rep_key  # Accepted for deterministic/stochastic parity.
-        try:
-            hard_decision.verify_digest()
-        except ValueError as exc:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase="representation.apply",
-                    field="hard_decision",
-                    impact="HardDecision digest verification failed.",
-                    message=str(exc),
-                )
-            ) from exc
-
         space = self._resolve_space_for_shapes(design_vars, hard_decision)
         try:
             validated_vars = validate_design_vars(design_vars, space)
         except ValueError as exc:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="representation.apply",
-                    field="design_vars",
-                    impact="DesignVars disagree with DesignSpace shapes/dtypes.",
-                    message=str(exc),
-                )
+            raise _representation_error(
+                "design_vars",
+                str(exc),
+                impact="DesignVars disagree with DesignSpace shapes/dtypes.",
             ) from exc
 
         rep_params = sched_state.rep_params
@@ -605,28 +426,20 @@ class SequenceRepresentation(RepresentationProtocol):
             bias_map = normalize_aa_bias(rep_params.aa_bias, space, first_dtype)
             mask_map = normalize_allowed_aa_mask(rep_params.allowed_aa_mask, space)
         except ValueError as exc:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="representation.apply",
-                    field="rep_params",
-                    impact="Invalid aa_bias or allowed_aa_mask specification.",
-                    message=str(exc),
-                )
+            raise _representation_error(
+                "rep_params",
+                str(exc),
+                impact="Invalid aa_bias or allowed_aa_mask specification.",
             ) from exc
 
         hard_ids_map: dict[VarId, jax.Array] = {}
         for vid in sorted(space.vars):
             ids_tuple = hard_decision.var_hard_aa_ids[vid]
             if len(ids_tuple) != space.vars[vid]:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONTRACT,
-                        phase="representation.apply",
-                        field=f"hard_decision.var_hard_aa_ids.{vid}",
-                        impact="HardDecision length disagrees with DesignVars.",
-                        message=f"Expected length {space.vars[vid]} for {vid!r}, got {len(ids_tuple)}.",
-                    )
+                raise _representation_error(
+                    f"hard_decision.var_hard_aa_ids.{vid}",
+                    f"Expected length {space.vars[vid]} for {vid!r}, got {len(ids_tuple)}.",
+                    impact="HardDecision length disagrees with DesignVars.",
                 )
             hard_ids_map[vid] = jnp.asarray(ids_tuple, dtype=jnp.int32)
 
@@ -701,14 +514,12 @@ class SequenceRepresentation(RepresentationProtocol):
             elif rep_params.ste_backend == "none":
                 hard_oh = hard_stop
             else:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONFIG,
-                        phase="representation.apply",
-                        field="ste_backend",
-                        impact="Unsupported ste_backend.",
-                        message=f"ste_backend must be 'softmax', 'identity', or 'none', got {rep_params.ste_backend!r}.",
-                    )
+                raise make_error(
+                    ErrorCode.CONFIG,
+                    "representation.apply",
+                    "ste_backend",
+                    f"ste_backend must be 'softmax', 'identity', or 'none', got {rep_params.ste_backend!r}.",
+                    impact="Unsupported ste_backend.",
                 )
             hard_oh_map[vid] = hard_oh
 
@@ -742,9 +553,7 @@ class SequenceRepresentation(RepresentationProtocol):
                 msa_q_raw if rep_params.msa_query_grad else jax.lax.stop_gradient(msa_q_raw)
             )
             prof_raw = sources[rep_params.profile_source]
-            profile_seq_map[vid] = (
-                prof_raw if rep_params.profile_grad else jax.lax.stop_gradient(prof_raw)
-            )
+            profile_seq_map[vid] = prof_raw if rep_params.profile_grad else jax.lax.stop_gradient(prof_raw)
 
         diff_decl = _build_active_diff_declaration(rep_params)
         return SeqRepresentation(
@@ -761,99 +570,4 @@ class SequenceRepresentation(RepresentationProtocol):
         )
 
 
-# ---------------------------------------------------------------------------
 # Reference-compatible SeqRepresentationParams presets (frozen commits cited)
-# ---------------------------------------------------------------------------
-
-def colabdesign_rep_params(
-    *,
-    mode: SeqRepMode = "soft",
-    alpha: float = 2.0,
-    temperature: float = 1.0,
-    soft_weight: float = 1.0,
-    hard_weight: float = 0.0,
-    pssm_hard: bool = False,
-    aa_bias: FloatArray | Mapping[VarId, FloatArray] | None = None,
-    allowed_aa_mask: Mapping[VarId, BoolArray] | None = None,
-) -> SeqRepresentationParams:
-    """Representation preset matching ``ColabDesign@8fd167d`` (``shared/model.py:194-223``, ``af/model.py:158-167``)."""
-    return SeqRepresentationParams(
-        mode=mode,
-        alpha=alpha,
-        temperature=temperature,
-        soft_weight=soft_weight,
-        hard_weight=hard_weight,
-        bias_placement="pre_temp",
-        discrete_projection_mode="probs_argmax",
-        ste_backend="softmax",
-        logits_mask_zero=True,
-        token_seq_source="pseudo",
-        msa_query_source="pseudo",
-        profile_source="hard_ste" if pssm_hard else "pseudo",
-        msa_query_grad=True,
-        profile_grad=True,
-        aa_bias=aa_bias,
-        allowed_aa_mask=allowed_aa_mask,
-    )
-
-
-def bindcraft2_rep_params(
-    *,
-    mode: SeqRepMode = "soft",
-    alpha: float = 2.0,
-    temperature: float = 1.0,
-    soft_weight: float = 1.0,
-    hard_weight: float = 0.0,
-    aa_bias: FloatArray | Mapping[VarId, FloatArray] | None = None,
-    allowed_aa_mask: Mapping[VarId, BoolArray] | None = None,
-) -> SeqRepresentationParams:
-    """Representation preset matching ``BindCraft2@b972681`` (``sequence_optimization.py:38-52``, ``af2.py:98-103,191``)."""
-    return SeqRepresentationParams(
-        mode=mode,
-        alpha=alpha,
-        temperature=temperature,
-        soft_weight=soft_weight,
-        hard_weight=hard_weight,
-        bias_placement="post_temp",
-        discrete_projection_mode="probs_argmax",
-        ste_backend="softmax",
-        logits_mask_zero=True,
-        token_seq_source="pseudo",
-        msa_query_source="pseudo",
-        profile_source="hard_ste",
-        msa_query_grad=True,
-        profile_grad=True,
-        aa_bias=aa_bias,
-        allowed_aa_mask=allowed_aa_mask,
-    )
-
-
-def switchcraft_rep_params(
-    *,
-    mode: SeqRepMode = "soft",
-    alpha: float = 2.0,
-    temperature: float = 1.0,
-    soft_weight: float = 1.0,
-    hard_weight: float = 0.0,
-    aa_bias: FloatArray | Mapping[VarId, FloatArray] | None = None,
-    allowed_aa_mask: Mapping[VarId, BoolArray] | None = None,
-) -> SeqRepresentationParams:
-    """Representation preset matching ``switchcraft@67ffc0d`` (``designer.py:229-270``)."""
-    return SeqRepresentationParams(
-        mode=mode,
-        alpha=alpha,
-        temperature=temperature,
-        soft_weight=soft_weight,
-        hard_weight=hard_weight,
-        bias_placement="pre_temp",
-        discrete_projection_mode="probs_argmax",
-        ste_backend="softmax",
-        logits_mask_zero=True,
-        token_seq_source="pseudo",
-        msa_query_source="pseudo",
-        profile_source="pseudo",
-        msa_query_grad=False,
-        profile_grad=False,
-        aa_bias=aa_bias,
-        allowed_aa_mask=allowed_aa_mask,
-    )

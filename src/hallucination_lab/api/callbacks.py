@@ -6,7 +6,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from hallucination_lab.api.extensions import _resolve_extensions
 from hallucination_lab.contracts import (
     EvalDirection,
     ExtensionBindings,
@@ -21,6 +20,7 @@ from hallucination_lab.contracts import (
     StateForwardOutput,
     StateSeqBinding,
     aggregate_diff_declarations,
+    canonical_typed_json_equal,
     thaw_json_value,
 )
 from hallucination_lab.engine.loss import CallbackMetadata, compute_loss, validate_loss_protocol
@@ -52,13 +52,27 @@ def _loss_config(meta: LossMetadata) -> dict:
     }
 
 
+def _optimizer_config(meta: OptimizerMetadata) -> dict:
+    return {
+        "id": meta.optimizer_id,
+        "version": meta.optimizer_version,
+        "params": thaw_json_value(meta.params),
+        "state_version": meta.state_version,
+        "restore_compatibility": meta.restore_compatibility,
+    }
+
+
 class _CallbackLoss:
     def __init__(self, fn: Callable, dtype: str, direction: EvalDirection):
         self.fn = fn
         self.dtype = dtype
         self.metadata = CallbackMetadata(
-            loss_id=_name(fn), loss_version="1", params={}, term_descriptions={},
-            direction=direction, comparability_scope="run",
+            loss_id=_name(fn),
+            loss_version="1",
+            params={},
+            term_descriptions={},
+            direction=direction,
+            comparability_scope="run",
         )
 
     def compute(self, loss_input: LossInput) -> LossOutput:
@@ -100,10 +114,12 @@ class _SumLoss:
             raise ValueError("loss and extra_loss must both minimize their scores.")
         self.base, self.extra, self.dtype = base, extra, dtype
         self.metadata = CallbackMetadata(
-            loss_id="hallucination_lab.sum", loss_version="1",
+            loss_id="hallucination_lab.sum",
+            loss_version="1",
             params={"loss": _loss_config(a), "extra_loss": _loss_config(b)},
             term_descriptions={**a.term_descriptions, **b.term_descriptions},
-            direction="minimize", comparability_scope="run",
+            direction="minimize",
+            comparability_scope="run",
             diff_declaration=aggregate_diff_declarations([a.diff_declaration, b.diff_declaration]),
         )
 
@@ -121,7 +137,9 @@ class _SumLoss:
         terms = {**base.terms, **added}
         self.metadata = self.metadata.with_terms(terms)
         return LossOutput(
-            total_loss=base.total_loss + extra.total_loss, terms=terms, metadata=self.metadata,
+            total_loss=base.total_loss + extra.total_loss,
+            terms=terms,
+            metadata=self.metadata,
         )
 
 
@@ -139,8 +157,11 @@ class _Optimizer:
         ):
             raise TypeError("Implement both serialize_state and deserialize_state or omit both.")
         self.metadata = OptimizerMetadata(
-            optimizer_id=_name(optimizer), optimizer_version="1", state_version=1,
-            params={}, restore_compatibility="in_process",
+            optimizer_id=_name(optimizer),
+            optimizer_version="1",
+            state_version=1,
+            params={},
+            restore_compatibility="in_process",
         )
 
     def _state(self, step, payload):
@@ -148,7 +169,8 @@ class _Optimizer:
             optimizer_id=self.metadata.optimizer_id,
             optimizer_version=self.metadata.optimizer_version,
             state_version=self.metadata.state_version,
-            step=step, payload=payload,
+            step=step,
+            payload=payload,
         )
 
     def init(self, design_vars, design_space, precision_policy):
@@ -171,8 +193,13 @@ class _Optimizer:
 
 
 def bind_callbacks(
-    config: dict, bindings: ExtensionBindings, *,
-    loss=None, extra_loss=None, eval_loss=None, optimizer=None,
+    config: dict,
+    bindings: ExtensionBindings,
+    *,
+    loss=None,
+    extra_loss=None,
+    eval_loss=None,
+    optimizer=None,
 ) -> tuple[dict, ExtensionBindings]:
     """Keep explicit import references intact so saved runs can resolve them on resume.
 
@@ -199,11 +226,9 @@ def bind_callbacks(
     if extra_loss is not None:
         if isinstance(opt, refs):
             # Resolve a configured factory once, before composing the two losses.
-            opt, *_ = _resolve_extensions(
-                effective_cfg={"loss": cfg["loss"]}, inputs={},
-                bindings=ExtensionBindings(opt_loss=opt),
-                need_opt_loss=True, need_optimizer=False,
-            )
+            opt = instantiate(opt, cfg["loss"])
+        if isinstance(extra_loss, refs):
+            extra_loss = instantiate(extra_loss, {})
         opt = _SumLoss(opt, as_loss(extra_loss), dtype)
 
     evaluate = bindings.eval_loss if eval_loss is None else eval_loss
@@ -227,12 +252,79 @@ def bind_callbacks(
         meta = optimizer.metadata
         if not isinstance(meta, OptimizerMetadata):
             raise TypeError("An OptimizerProtocol instance must expose OptimizerMetadata.")
-        cfg["optimizer"] = {
-            "id": meta.optimizer_id,
-            "version": meta.optimizer_version,
-            "params": thaw_json_value(meta.params),
-            "state_version": meta.state_version,
-            "restore_compatibility": meta.restore_compatibility,
-        }
+        cfg["optimizer"] = _optimizer_config(meta)
 
     return cfg, ExtensionBindings(opt_loss=opt, eval_loss=evaluate, optimizer=optimizer)
+
+
+def instantiate(provider, section):
+    """Only explicit Python arguments may refer to importable factories."""
+    from importlib import import_module
+
+    if isinstance(provider, str):
+        provider = ExtensionRef(provider)
+    if provider is None:
+        return None
+    target = provider
+    if isinstance(provider, ExtensionRef):
+        target = import_module(provider.module_name)
+        for part in provider.spec.split(":")[1].split("."):
+            target = getattr(target, part)
+        if isinstance(target, type) or not (hasattr(target, "compute") or hasattr(target, "step")):
+            target = target(**section.get("params", {}))
+    metadata = target.metadata
+    declared = _loss_config(metadata) if hasattr(target, "compute") else _optimizer_config(metadata)
+    if isinstance(provider, ExtensionRef):
+        # Factories may supply defaults, but must honor every explicit option.
+        for name, value in section.get("params", {}).items():
+            if name not in declared["params"] or not canonical_typed_json_equal(declared["params"][name], value):
+                raise ValueError(f"{provider.spec} does not match configured params.{name}.")
+    for key in declared.keys() - {"params"}:
+        if section.get(key) is not None and declared[key] != section[key]:
+            raise ValueError(
+                f"{type(target).__name__} declares {key}={declared[key]!r}, expected {section[key]!r}."
+            )
+    return target
+
+
+def bind_task(config, options):
+    """Choose built-ins or explicit providers once, before entering the loop."""
+    from .task_config import application, builtin
+
+    def default(section):
+        task = builtin(section)
+        return application(task).build_loss(**section.get("params", {})) if task else None
+
+    bindings = ExtensionBindings(
+        opt_loss=None if options.get("loss") is not None else default(config.get("loss")),
+        eval_loss=None
+        if options.get("eval_loss") is not None
+        else default(config.get("eval", {}).get("loss")),
+    )
+    return bind_callbacks(config, bindings, **options)
+
+
+def components(config, bindings, *, score_only=False):
+    evaluation = config["eval"].get("loss")
+    evaluate = instantiate(bindings.eval_loss, evaluation or config["loss"])
+    if score_only and evaluate is not None:
+        return None, evaluate, None
+    opt = instantiate(bindings.opt_loss, config["loss"])
+    if opt is None or (evaluation and evaluate is None):
+        raise ValueError("Supply the configured loss implementation in Python.")
+    if score_only:
+        return opt, opt, None
+
+    from ..engine.optimizer import AdamOptimizer, SGDOptimizer, validate_optimizer_protocol
+
+    spec = config["optimizer"]
+    optimizer = instantiate(bindings.optimizer, spec)
+    if optimizer is None:
+        factory = {"hallucination_lab.sgd": SGDOptimizer, "hallucination_lab.adam": AdamOptimizer}.get(
+            spec["id"]
+        )
+        if factory is None:
+            raise ValueError(f"Supply optimizer={spec['id']!r} as a Python extension.")
+        optimizer = instantiate(factory(**spec.get("params", {})), spec)
+    validate_optimizer_protocol(optimizer)
+    return opt, opt if evaluate is None else evaluate, optimizer

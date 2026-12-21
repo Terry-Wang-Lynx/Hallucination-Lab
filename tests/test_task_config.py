@@ -6,24 +6,21 @@ import pytest
 
 import hallucination_lab as hl
 from hallucination_lab import environment
-from hallucination_lab.api.task import _memory_config
+from hallucination_lab.config import resolve_config
 from hallucination_lab.api.task_config import build_task, read_task
 from hallucination_lab.applications import denovo
-from hallucination_lab.config import RunConfig, resolve_run_config
-from hallucination_lab.contracts import PrecisionPolicy, build_execution_backend_preview, thaw_json_value
-from hallucination_lab.results.run import finish_run
-from hallucination_lab.storage import atomic_write_json
+from hallucination_lab.contracts import build_execution_backend_preview
 
 
 @pytest.fixture(autouse=True)
 def no_local_resources(monkeypatch):
     monkeypatch.setenv("HL_WEIGHTS_PATH", "")
-    monkeypatch.setattr(environment, "cuda_available", lambda *_: False)
+    monkeypatch.setattr(environment, "probe", lambda *_: environment.Resources(None, None, None, False))
 
 
 def _config(options, backend="auto"):
     config, _, choice = build_task("denovo", options, base_dir=Path.cwd(), backend=backend)
-    return hl.resolve_config(config=config).effective, choice
+    return config.effective, choice
 
 
 def test_frozen_file_and_python_use_the_same_builder(tmp_path):
@@ -34,12 +31,18 @@ def test_frozen_file_and_python_use_the_same_builder(tmp_path):
     assert loaded.task == inline.task and loaded.name == inline.name
     assert loaded.backend == inline.backend and loaded.base_dir == inline.base_dir
     assert loaded.options == inline.options and loaded.source == path
-    cfg, provider, chosen = build_task(loaded.task, loaded.options, base_dir=loaded.base_dir, backend=loaded.backend)
-    assert provider == denovo.default_extensions()
+    cfg, provider, chosen = build_task(
+        loaded.task, loaded.options, base_dir=loaded.base_dir, backend=loaded.backend
+    )
+    assert provider.opt_loss.metadata.loss_id == denovo.LOSS_ID
+    cfg = cfg.effective
     assert chosen == "native"
-    expected = denovo.build_denovo_config(length=120, state_id="main")
+    expected = denovo.build_config(length=120, state_id="main")
+    expected = resolve_config(config=expected).effective
     assert cfg["problem"] == expected["problem"] and cfg["loss"] == expected["loss"]
-    assert _config({"input": "example", "state_id": "custom"})[0]["problem"]["states"][0]["state_id"] == "custom"
+    assert (
+        _config({"input": "example", "state_id": "custom"})[0]["problem"]["states"][0]["state_id"] == "custom"
+    )
 
 
 def test_full_engine_toml_preserves_explicit_state_and_implementation(repo_root):
@@ -57,7 +60,7 @@ def test_full_engine_toml_preserves_explicit_state_and_implementation(repo_root)
 def test_backend_selection_follows_resolved_engine_plan(monkeypatch):
     with pytest.raises(ValueError, match="CUDA components"):
         _config({}, "cuda")
-    monkeypatch.setattr(environment, "cuda_available", lambda *_: True)
+    monkeypatch.setattr(environment, "probe", lambda *_: environment.Resources(None, (580, "89"), "single", True))
     effective, chosen = _config({})
     assert chosen == "cuda" and effective["model"]["implementation"] == "balanced_cuda"
     assert build_execution_backend_preview(effective)["planned_backend"] == "hl_cuda_r10"
@@ -72,11 +75,19 @@ def test_backend_selection_follows_resolved_engine_plan(monkeypatch):
         _config(unsupported, "cuda")
 
 
+def test_auto_preview_reports_config_fallback_without_usable_weights(tmp_path, monkeypatch):
+    monkeypatch.setenv("HL_WEIGHTS_PATH", str(tmp_path))
+    task = hl.Task("denovo", length=20, overrides={"run": {"return_aux_embeddings": True}})
+    plan = task.check()
+    assert not plan["ready"] and plan["backend"] == "native"
+    assert "return_aux_embeddings" in plan["execution_preview"]["config_fallback_reason"]
+
+
 def test_relative_inputs_and_weights_use_the_config_parent(tmp_path, monkeypatch):
     monkeypatch.setenv("HL_WEIGHTS_PATH", str(tmp_path / "local.bin"))
     options = {"length": 25, "unpaired_msa_path": "data/input.a3m"}
     config, _, _ = build_task("denovo", options, base_dir=tmp_path, backend="native")
-    effective = hl.resolve_config(config=config, base_dir=tmp_path).effective
+    effective = config.effective
     assert effective["model"]["weights_path"] == str(tmp_path / "local.bin")
     chain = effective["problem"]["states"][0]["chains"][0]
     assert chain["unpaired_msa_path"] == str(tmp_path / "data/input.a3m")
@@ -98,16 +109,15 @@ def test_bad_fields_and_syntax_have_repair_hints(tmp_path):
         hl.load(path)
 
 
-
 def test_supplied_adapter_does_not_request_installed_gpu_or_weights(tmp_path, monkeypatch):
     def unexpected():
         pytest.fail("injected adapter must not probe host resources")
 
-    monkeypatch.setattr(environment, "cuda_available", unexpected)
+    monkeypatch.setattr(environment, "probe", unexpected)
     monkeypatch.setattr(environment, "weights_path", unexpected)
     cfg, _, chosen = build_task("denovo", {}, base_dir=tmp_path, backend="auto", adapter=object())
     assert chosen == "native"
-    assert "weights_path" not in cfg["model"]
+    assert cfg.effective["model"].get("weights_path") is None
 
 
 @pytest.mark.parametrize("model", ["compressed", "sharded"])
@@ -117,48 +127,58 @@ def test_cuda_probe_uses_selected_weights_and_model(tmp_path, monkeypatch, model
 
     def available(model_path=None, model_name=None):
         calls.append((model_path, model_name))
-        return model_name not in {"compressed", "sharded"}
+        return environment.Resources(model_path, (580, "89"), model_name, False)
 
-    monkeypatch.setattr(environment, "cuda_available", available)
+    monkeypatch.setattr(environment, "probe", available)
     options = {"model": {"weights_path": "alternative", "model_name": model}}
     config, _, backend = build_task("denovo", options, base_dir=tmp_path, backend="auto")
     assert calls == [(str(tmp_path / "alternative"), model)]
-    assert backend == config["model"]["implementation"] == "native"
+    assert backend == config.effective["model"]["implementation"] == "native"
     with pytest.raises(ValueError, match="uncompressed"):
         build_task("denovo", options, base_dir=tmp_path, backend="cuda")
 
 
-@pytest.mark.parametrize("compute_backend", ["pr2_m1", "pr2_m2"])
+@pytest.mark.parametrize("backend", ["cached", "cached_remat"])
 @pytest.mark.parametrize("precision", [{}, {"matmul_precision": "highest"}])
-def test_implicit_native_survives_memory_and_repeated_export(tmp_path, build_complete_run, compute_backend, precision):
-    options = {"model": {"compute_backend": compute_backend}, "overrides": {"precision": precision}}
-    initial, _, backend = build_task("denovo", options, base_dir=tmp_path, backend="auto")
-    original = hl.resolve_config(config=initial, base_dir=tmp_path)
-    assert backend == "native" and original.precision_policy == PrecisionPolicy(**precision)
-    memory, _ = resolve_run_config(_memory_config(original))
-    assert memory.precision_policy == original.precision_policy
-    assert memory.implementation == backend and memory.compute_backend == compute_backend
+def test_low_level_backend_round_trip(backend, precision, tmp_path):
+    from hallucination_lab.results import _export_config
+    from hallucination_lab.contracts import thaw_json_value
 
-    info = dict(task="denovo", name="sample", backend=backend)
-    internal = tmp_path / ".internal" / "000001"
-    internal.parent.mkdir()
-    atomic_write_json(internal.parent / "task.json", dict(**info, attempt=1, run_id="sample"))
-    build_complete_run(internal, run_id="sample")
-    current = original
+    options = {"model": {"compute_backend": backend}, "precision": precision}
+    with pytest.raises(hl.HallucinationLabError, match="Explicit native"):
+        build_task("denovo", options, base_dir=tmp_path, backend="native")
+    cfg, _, impl = build_task("denovo", options, base_dir=tmp_path, backend="auto")
+    assert impl == "native"
     for _ in range(2):
-        result = finish_run(tmp_path, **info, internal_dir=internal, config=thaw_json_value(current.effective))
-        loaded = hl.load(result.config_path)
-        cfg, _, selected = build_task(loaded.task, loaded.options, base_dir=loaded.base_dir, backend=loaded.backend)
-        current = hl.resolve_config(config=cfg, base_dir=loaded.base_dir)
-        assert selected == "native" and current.config_digest == original.config_digest
-        assert current.sources["precision.tier"] == current.sources["model.implementation"] == "default"
+        data = _export_config(thaw_json_value(cfg.effective), "denovo", "sample", impl)
+        task = hl.Task(**data)
+        new, _, impl = build_task(task.task, task.options, base_dir=tmp_path, backend=task.backend)
+        assert new.effective == cfg.effective
+        cfg = new
 
 
-@pytest.mark.parametrize("compute_backend", ["pr2_m1", "pr2_m2"])
-def test_explicit_native_still_conflicts_with_accelerated_backend(compute_backend):
-    with pytest.raises(hl.HallucinationLabError, match="Explicit precision_tier"):
-        _config({"model": {"compute_backend": compute_backend}}, "native")
-    with pytest.raises(hl.HallucinationLabError, match="Explicit precision_tier"):
-        RunConfig(precision_policy=PrecisionPolicy(tier="native"), compute_backend=compute_backend)
-    with pytest.raises(hl.HallucinationLabError, match="Explicit precision_tier"):
-        RunConfig(implementation="native", compute_backend=compute_backend)
+def test_switch_backend_from_exported_config(tmp_path, monkeypatch):
+    from hallucination_lab.contracts import thaw_json_value
+    from hallucination_lab.results import _export_config
+
+    monkeypatch.setattr(environment, "probe", lambda *_: environment.Resources(None, (580, "89"), "single", True))
+    cfg, chosen = _config({}, "native")
+    for backend, grad in [("cuda", "tf32"), ("fast", "bf16"), ("native", None)]:
+        task = hl.Task(**_export_config(thaw_json_value(cfg), "denovo", "demo", chosen))
+        new, _, chosen = build_task(task.task, task.options, base_dir=tmp_path, backend=backend)
+        cfg = new.effective
+        assert chosen == backend and cfg["model"]["cuda_grad_precision"] == grad
+
+
+def test_multistate_sequence_labels_must_be_unique(tmp_path):
+    from copy import deepcopy
+    from conftest import make_compact_config_dict
+
+    config = make_compact_config_dict()
+    states = config["problem"]["states"]
+    states.append(deepcopy(states[0]))
+    for state, (name, chain) in zip(states, [("a", "b:c"), ("a:b", "c")]):
+        state["state_id"] = name
+        state["chains"][0]["chain_id"] = state["design_bindings"][0]["chain_id"] = chain
+    with pytest.raises(hl.HallucinationLabError, match="ambiguous state:chain"):
+        resolve_config(config=config, base_dir=tmp_path, operation="run")

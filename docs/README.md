@@ -27,11 +27,11 @@ Each guide covers a runnable example, input fields, and outputs. [Compare tasks]
 - **[Running tasks](user-guide/running.md)** — Backends, batches, resuming, and live status.
 - **[Read results](user-guide/results.md)** — Output files, sequences, Final, and Best.
 - **[FAQ](user-guide/faq.md)** — Common setup, path, and run errors.
-- **[CLI reference](reference/cli.md)** — `hl` and `hallucination-lab` commands, options, and exit codes.
+- **[CLI reference](reference/cli.md)** — `hl` commands, options, and exit codes.
 
 ## Reference and development
 
-- **[Python API](reference/api.md)** — Load tasks, preview plans, run in memory, and open saved runs.
+- **[Python API](reference/api.md)** — Load tasks, preview plans, run or score in memory, and open or export saved runs.
 - **[Parameters](reference/parameters.md)** — Full configuration fields and defaults.
 - **[Architecture](developer-guide/architecture.md)** — Execution flow, backends, and module boundaries.
 - **[Mathematical definitions](developer-guide/math.md)** — Tensor axes, distance bins, gradients, and ranking rules.

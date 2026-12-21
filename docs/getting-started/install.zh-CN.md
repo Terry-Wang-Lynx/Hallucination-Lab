@@ -52,8 +52,8 @@ hl doctor
 | 状态 | 下一步 |
 | --- | --- |
 | `Ready` | 继续阅读[快速开始](quickstart.zh-CN.md)。 |
-| `Check only` | 依赖和权重正常，但当前看不到 GPU。可以先用 `hl check` 校验配置，再到 GPU 节点复检。 |
-| `Missing` | 按提示补齐依赖或修正路径（`HL_AF3_ENV`、`HL_WEIGHTS_PATH`），再重跑 `bash install.sh`。未配齐前仍可做静态 `hl check`（不能运行设计）。 |
+| `Check only` | 当前看不到 NVIDIA GPU，或驱动版本过旧、不满足 CUDA 12 要求（需要 525 或更高版本）。请查看 `message`。可先用 `hl check FILE` 检查输入，再到满足条件的 GPU 节点重新运行 `hl doctor`。 |
+| `Missing` | 按 `message` 中的提示补齐依赖或修正路径，再重新运行 `bash install.sh`。仍可用 `hl check FILE` 检查输入。 |
 
 ## 附加说明
 

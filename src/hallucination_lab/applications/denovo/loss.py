@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from hallucination_lab.applications._chains import extract_protein_chain_length
-from hallucination_lab.applications._common import (
+from .._checks import loss_state, protein_lengths
+from .._common import (
+    loss_metadata,
     AF3_DISTOGRAM_EDGES_A,
     cfg_err,
     contract_err,
@@ -20,9 +21,8 @@ from hallucination_lab.applications._common import (
     nonneg_int,
     pos_float,
     pos_int,
-    prefix_loss_param_field,
 )
-from hallucination_lab.applications._distogram import (
+from .._distogram import (
     binary_contact_nll,
     build_helix_region_keys,
     compute_chain_folding_terms,
@@ -35,38 +35,14 @@ from hallucination_lab.applications._distogram import (
     resolve_state_view,
     validate_helix_regions_against_chain_lengths,
 )
-from hallucination_lab.applications.denovo.defaults import (
-    DENOVO_LOSS_COMPARABILITY_SCOPE,
-    DENOVO_LOSS_ID,
-    DENOVO_LOSS_VERSION,
-)
+from .defaults import LOSS_ID
 from hallucination_lab.contracts import (
-    DiffDeclaration,
-    ErrorCode,
-    HallucinationLabError,
     LossInput,
-    LossMetadata,
     LossOutput,
-    SCHEMA_VERSION,
 )
 
 _PHASE = "denovo.loss.config"
 _COMP_PHASE = "denovo.loss.compute"
-
-_DENOVO_LOSS_PARAM_KEYS: frozenset[str] = frozenset({
-    "state_id",
-    "chain_id",
-    "intra_contact_weight",
-    "intra_entropy_weight",
-    "intra_cutoff_A",
-    "intra_top_k",
-    "intra_seqsep",
-    "helix_bias",
-    "helix_bias_regions",
-    "helix_cutoff_A",
-    "loss_dtype",
-})
-
 
 def _build_term_descriptions(
     chain_id: str,
@@ -153,7 +129,7 @@ def normalize_denovo_loss_params(
         "helix_cutoff_A": norm_hcut,
         "loss_dtype": loss_dtype,
     }
-    return dict(spec), dict(spec)
+    return spec, spec
 
 
 class DenovoDesignLoss:
@@ -169,19 +145,7 @@ class DenovoDesignLoss:
             helix_bias_regions=spec["helix_bias_regions"],
             region_keys=self._region_keys,
         )
-        self._metadata = LossMetadata(
-            loss_id=DENOVO_LOSS_ID,
-            loss_version=DENOVO_LOSS_VERSION,
-            params=dict(kwargs),
-            term_descriptions=term_descs,
-            direction="minimize",
-            comparability_scope=DENOVO_LOSS_COMPARABILITY_SCOPE,
-            diff_declaration=DiffDeclaration(diff_kind="analytic"),
-        )
-
-    @property
-    def metadata(self) -> LossMetadata:
-        return self._metadata
+        self.metadata = loss_metadata(LOSS_ID, kwargs, term_descs)
 
     def compute(self, loss_input: LossInput) -> LossOutput:
         import jax.numpy as jnp  # noqa: PLC0415
@@ -249,125 +213,27 @@ class DenovoDesignLoss:
             **per_chain_terms,
             **helix_terms,
         }
-        return LossOutput(total_loss=total, terms=terms, metadata=self._metadata)
+        return LossOutput(total_loss=total, terms=terms, metadata=self.metadata)
 
 
-
-
-def _validate_single_denovo_loss_section(
-    merged_cfg: Mapping[str, Any],
-    loss_tbl: Any,
-    *,
-    section_prefix: str,
-    phase: str,
-    params_override: Mapping[str, Any] | None = None,
-) -> None:
-    if params_override is None:
-        if not isinstance(loss_tbl, Mapping) or loss_tbl.get("id") != DENOVO_LOSS_ID:
-            return
-        params = loss_tbl.get("params")
-    else:
-        params = params_override
-    if not isinstance(params, Mapping):
-        raise cfg_err(phase, f"{section_prefix}.params", f"{section_prefix}.params must be a mapping.")
-
-    unknown_keys = sorted(str(k) for k in params.keys() if str(k) not in _DENOVO_LOSS_PARAM_KEYS)
-    if unknown_keys:
-        raise cfg_err(
-            phase,
-            f"{section_prefix}.params.{unknown_keys[0]}",
-            f"Unknown De novo loss parameter(s): {unknown_keys}.",
-        )
-
-    try:
-        _, norm_spec = normalize_denovo_loss_params(**{str(k): v for k, v in params.items()})
-    except HallucinationLabError as exc:
-        if exc.diagnostic.code == ErrorCode.CONFIG:
-            raise cfg_err(
-                phase,
-                prefix_loss_param_field(section_prefix, exc.diagnostic.field),
-                exc.diagnostic.message,
-            ) from exc
-        raise
-
-    problem = merged_cfg.get("problem")
-    if not isinstance(problem, Mapping):
+def validate_config(config: Mapping[str, Any], loss=None) -> None:
+    """Check the active loss on the merged problem."""
+    if config["loss"].get("id") != LOSS_ID:
         return
-    states = problem.get("states")
-    if not isinstance(states, Sequence) or isinstance(states, (str, bytes)) or not states:
-        return
-    if not all(isinstance(s, Mapping) for s in states):
-        return
-
-    req_sid = norm_spec["state_id"]
-    selected_state: Mapping[str, Any] | None = None
-    if req_sid is None:
-        if len(states) != 1:
-            raise cfg_err(
-                phase,
-                f"{section_prefix}.params.state_id",
-                f"Multiple states present; set {section_prefix}.params.state_id explicitly.",
-            )
-        selected_state = states[0]
-        eff_sid = str(selected_state.get("state_id") or "state[0]")
-    else:
-        available_sids: list[str] = []
-        for s in states:
-            sid = s.get("state_id")
-            if isinstance(sid, str):
-                available_sids.append(sid)
-                if sid == req_sid:
-                    selected_state = s
-        if selected_state is None:
-            raise cfg_err(
-                phase,
-                f"{section_prefix}.params.state_id",
-                f"Unknown state_id {req_sid!r} in {section_prefix}.params.state_id; available states: {available_sids}.",
-            )
-        eff_sid = req_sid
-
-    raw_chains = selected_state.get("chains")
-    if not isinstance(raw_chains, Sequence) or isinstance(raw_chains, (str, bytes)) or not raw_chains:
-        return
-    if not all(isinstance(c, Mapping) for c in raw_chains):
-        return
-
-    state_all_ids: list[str] = []
-    state_protein_ids: list[str] = []
-    prot_lengths: dict[str, int] = {}
-    for ch in raw_chains:
-        kind = ch.get("kind")
-        cid = ch.get("chain_id")
-        if kind not in ("protein", "ligand") or not isinstance(cid, str) or not cid.strip():
-            return
-        cid_s = cid.strip()
-        state_all_ids.append(cid_s)
-        if kind == "protein":
-            state_protein_ids.append(cid_s)
-            clen = extract_protein_chain_length(ch)
-            if clen is not None:
-                prot_lengths[cid_s] = clen
-
+    norm_spec, state = loss_state(config, normalize_denovo_loss_params, _PHASE, loss)
+    prot_lengths = protein_lengths(state)
     loss_cid = norm_spec["chain_id"]
-    if loss_cid not in state_protein_ids:
+    if loss_cid not in prot_lengths or len(state["chains"]) != 1:
         raise cfg_err(
-            phase,
-            f"{section_prefix}.params.chain_id",
-            f"{section_prefix}.params.chain_id {loss_cid!r} not found among protein chains in state {eff_sid!r}: {state_protein_ids}.",
-        )
-    if len(state_all_ids) != 1:
-        extra = [c for c in state_all_ids if c != loss_cid]
-        raise cfg_err(
-            phase,
-            f"{section_prefix}.params.chain_id",
-            f"De novo design expects a single protein chain in state {eff_sid!r}; found extra chain(s): {extra}.",
+            _PHASE, "loss.params.chain_id",
+            f"De novo design requires one protein chain {loss_cid!r} in state {state['state_id']!r}.",
         )
 
     validate_helix_regions_against_chain_lengths(
         norm_spec["helix_bias_regions"],
         prot_lengths,
-        phase=phase,
-        field_prefix=f"{section_prefix}.params.helix_bias_regions",
+        phase=_PHASE,
+        field_prefix="loss.params.helix_bias_regions",
     )
 
     clen = prot_lengths.get(loss_cid)
@@ -381,59 +247,11 @@ def _validate_single_denovo_loss_section(
             r["bias"] != 0.0 and ("start_1based" in r or clen >= 4) for r in regions
         )
         if not (has_fold or has_helix):
-            field = f"{section_prefix}.params.intra_seqsep" if (folding_on and not helix_on) else f"{section_prefix}.params"
+            field = "loss.params.intra_seqsep" if (folding_on and not helix_on) else "loss.params"
             raise cfg_err(
-                phase,
+                _PHASE,
                 field,
                 f"No usable residue pairs for enabled De novo loss terms on chain {loss_cid!r} "
                 f"(length={clen}; folding needs length >= {min_fold_len} for intra_seqsep={norm_spec['intra_seqsep']}, "
                 "helix bias needs span >= 4).",
             )
-
-
-def validate_merged_denovo_config(
-    merged_cfg: Mapping[str, Any],
-    *,
-    phase: str = _PHASE,
-    check_opt: bool = True,
-    check_eval: bool = True,
-    opt_params_override: Mapping[str, Any] | None = None,
-    eval_params_override: Mapping[str, Any] | None = None,
-) -> None:
-    """Validate post-merge built-in De novo loss parameters against the merged state."""
-    if not isinstance(merged_cfg, Mapping):
-        return
-    ver = merged_cfg.get("version")
-    if ver is not None and ver != SCHEMA_VERSION:
-        return
-    if check_opt:
-        _validate_single_denovo_loss_section(
-            merged_cfg,
-            merged_cfg.get("loss"),
-            section_prefix="loss",
-            phase=phase,
-            params_override=opt_params_override,
-        )
-    if check_eval:
-        eval_tbl = merged_cfg.get("eval")
-        eval_loss_tbl = eval_tbl.get("loss") if isinstance(eval_tbl, Mapping) else None
-        if isinstance(eval_loss_tbl, Mapping):
-            _validate_single_denovo_loss_section(
-                merged_cfg,
-                eval_loss_tbl,
-                section_prefix="eval.loss",
-                phase=phase,
-                params_override=eval_params_override,
-            )
-        elif eval_loss_tbl is None and (not check_opt or eval_params_override is not None):
-            _validate_single_denovo_loss_section(
-                merged_cfg,
-                merged_cfg.get("loss"),
-                section_prefix="loss",
-                phase=phase,
-                params_override=eval_params_override,
-            )
-
-
-def build_denovo_loss(**params: Any) -> DenovoDesignLoss:
-    return DenovoDesignLoss(**params)

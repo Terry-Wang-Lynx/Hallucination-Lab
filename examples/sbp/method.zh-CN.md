@@ -94,7 +94,7 @@ holo_unscaled = mean_r( deficit_r² )
 holo_loss     = holo_weight · holo_unscaled
 ```
 
-默认参数为 `holo_tau = 0.50`、`holo_weight ≈ 2.7346`。
+默认参数为 `holo_tau = 0.50`、`holo_weight ≈ 2.7346`。其中 `holo_weight` 默认值沿用原 RbsB–皮质醇案例的配置。
 
 3. **铰链保持先验（`hinge_prior`）。** 在可变铰链位点集合 `H` 上惩罚偏离野生型氨基酸的概率（`hinge_coefficient = 0.0075`）：
 
@@ -110,7 +110,7 @@ hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
 
 默认采用 100 步三阶段日程（`40` 步线性 `raw_to_soft` → `40` 步二次退火 `anneal`，温度 `1.0 → 0.2` → `20` 步 `hard_ste`），配合 `R = 10` 轮 recycle（仅最后一轮求梯度，`last_only`）、`dynamic_argmax` 原子特征与归一化 `SGD`。默认使用引擎 `balanced_cuda` 后端（前几轮不求梯度用 `FP16/BF16`，最后一轮求梯度用 `TF32`，支持命令行按需切换精度）。
 
-运行结束后，`hl run` 会在 `runs/<name>/`（不使用 `--resume` 复用同名时依次新建 `runs/<name>-1/`、`runs/<name>-2/` 等目录）中写出最后一步 `final` 与全程离散序列评分最低的 `best`（平局取最早步），包含 `report.md`、`history.svg`（有评估记录时）、`sequences.fasta`、`summary.json`、`history.json` 与 `resolved.toml`。如需包含距离分布的完整引擎导出包，可使用底层 `hallucination-lab export` 命令。外部完整 AlphaFold 3 使用候选序列预测三维结构（通常在无额外 MSA、无模板条件下多随机种子预测），得到 `apo` 与 `holo` 骨架及配体坐标。确认两瓣完整、具备开闭差异且配体位于裂隙后，再挑选成对骨架进入逆折叠。
+运行结束后，`hl run` 会在 `runs/<name>/`（不使用 `--resume` 复用同名时依次新建 `runs/<name>-1/`、`runs/<name>-2/` 等目录）中写出最后一步 `final` 与全程离散序列评分最低的 `best`（平局取最早步），包含 `report.md`、`history.svg`（有评估记录时）、`sequences.fasta`、`summary.json`、`history.json` 与 `resolved.toml`。当 `run.retain_distograms = true`（默认）时，每步的距离分布会保存为 `distograms-<step>.npz`，并可通过 Python API 中的 `RunResult.export(directory)` 将已完成运行导出到独立目录。外部完整 AlphaFold 3 使用候选序列预测三维结构（通常在无额外 MSA、无模板条件下多随机种子预测），得到 `apo` 与 `holo` 骨架及配体坐标。确认两瓣完整、具备开闭差异且配体位于裂隙后，再挑选成对骨架进入逆折叠。
 
 ## 4. 逆折叠（`LASErMPNN`）
 

@@ -79,10 +79,9 @@ Final step 100 score <score>
 Best step <step> score <score>
 Report <output-dir>/report.md
 Sequences <output-dir>/sequences.fasta
-Liveness ended
 ```
 
-On Native (JAX), the status line reports `Actual backend jax_xla_tokamax_triton_cublas · Implementation native`.
+On Native (JAX), the status line reports `Actual backend jax · Implementation native`.
 
 Open `report.md` (with the **Final**/**Best** summary table and `history.svg` score plot) and `sequences.fasta` in this run's printed `Output` directory:
 

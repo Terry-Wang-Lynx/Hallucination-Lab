@@ -1,140 +1,23 @@
-"""Built-in RbsB-Cortisol preset and standard engine v1 config builders for SBP.
-
-Every builder returns a standard Hallucination Lab v1 engine configuration or
-batch queue dictionary so users can customize any field via normal engine TOML,
-dicts, or ``--set`` overrides without a second configuration language.
-
-Pure standard library at import time: NumPy is imported lazily only inside
-``build_wt_noisy_init_vars``.
-"""
+"""Build the sbp configuration from compact task options."""
 
 from __future__ import annotations
 
 import copy
 import functools
-import hashlib
-from importlib import resources
-import json
 from pathlib import Path
-from typing import Any, Final, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
-from hallucination_lab.config import (
-    nest_dotted_overrides,
-    parse_override_assignment,
-)
-from hallucination_lab.contracts import Diagnostic, ErrorCode, HallucinationLabError
+from .._common import AF3_CANONICAL_AA, UNSET, cfg_err, nonneg_int
+from .._config import assemble, loss_section, read_preset
 
-DEFAULT_PRESET_ID: Final[str] = "rbsb_cortisol"
-AVAILABLE_PRESETS: Final[tuple[str, ...]] = (DEFAULT_PRESET_ID,)
-SBP_DEFAULT_LOSS_REF: Final[str] = "sbp"
-
-SBP_LOSS_ID: Final[str] = "hallucination_lab.applications.sbp.design_loss"
-SBP_LOSS_VERSION: Final[str] = "1.0.0"
-SBP_LOSS_COMPARABILITY_SCOPE: Final[str] = "hallucination_lab.applications.sbp.design_loss.v1"
-SBP_LOSS_LOCATOR: Final[str] = "hallucination_lab.applications.sbp.loss:build_sbp_loss"
-
-AF3_CANONICAL_AA: Final[tuple[str, ...]] = (
-    "A", "R", "N", "D", "C",
-    "Q", "E", "G", "H", "I",
-    "L", "K", "M", "F", "P",
-    "S", "T", "W", "Y", "V",
-)
-
-# Official AF3 distogram head binning: 63 edges spanning [2.3125, 21.6875] A
-# in 0.3125 A steps, defining 64 distance bins.
-AF3_DISTOGRAM_FIRST_EDGE_A: Final[float] = 2.3125
-AF3_DISTOGRAM_BIN_WIDTH_A: Final[float] = 0.3125
-AF3_DISTOGRAM_NUM_EDGES: Final[int] = 63
-AF3_DISTOGRAM_NUM_BINS: Final[int] = 64
-AF3_DISTOGRAM_EDGES_A: Final[tuple[float, ...]] = tuple(
-    AF3_DISTOGRAM_FIRST_EDGE_A + AF3_DISTOGRAM_BIN_WIDTH_A * i
-    for i in range(AF3_DISTOGRAM_NUM_EDGES)
-)
-AF3_DISTOGRAM_LAST_EDGE_A: Final[float] = AF3_DISTOGRAM_EDGES_A[-1]
-
-_PRESET_FILES: Final[dict[str, str]] = {
-    DEFAULT_PRESET_ID: "rbsb_cortisol.json",
-}
+DEFAULT_PRESET_ID = "rbsb_cortisol"
+LOSS_ID = "hallucination_lab.applications.sbp.design_loss"
+_PHASE = "sbp.config"
+_cfg_err = functools.partial(cfg_err, _PHASE)
 
 
-_UNSET: Final[object] = object()
-
-
-def _cfg_err(field: str, message: str) -> HallucinationLabError:
-    return HallucinationLabError(
-        Diagnostic(code=ErrorCode.CONFIG, phase="sbp.config", field=field, impact=message, message=message)
-    )
-
-
-def _validate_seed(value: Any, field: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise _cfg_err(field, f"{field} must be a non-negative integer, got {value!r}.")
-    return int(value)
-
-
-def _usage_err(field: str, message: str) -> HallucinationLabError:
-    return HallucinationLabError(
-        Diagnostic(code=ErrorCode.USAGE, phase="sbp.usage", field=field, impact=message, message=message)
-    )
-
-
-def _deep_merge(base: Mapping[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
-    out = copy.deepcopy(dict(base))
-    for k, v in patch.items():
-        if isinstance(v, Mapping) and isinstance(out.get(k), Mapping):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = copy.deepcopy(v)
-    return out
-
-
-def normalize_overrides(overrides: Mapping[str, Any] | Sequence[str] | None) -> dict[str, Any]:
-    """Normalize nested dicts, flat dotted dicts, or ``key=val`` CLI specs into a nested dict."""
-    if overrides is None:
-        return {}
-    if isinstance(overrides, Mapping):
-        nested: dict[str, Any] = {}
-        dotted: list[tuple[str, Any]] = []
-        for k, v in overrides.items():
-            ks = str(k)
-            if "." in ks:
-                dotted.append((ks, copy.deepcopy(v)))
-            else:
-                nested[ks] = copy.deepcopy(v)
-        return _deep_merge(nested, nest_dotted_overrides(dotted)) if dotted else nested
-    if isinstance(overrides, Sequence) and not isinstance(overrides, (str, bytes)):
-        pairs = [parse_override_assignment(str(item)) for item in overrides]
-        return nest_dotted_overrides(pairs)
-    raise _cfg_err("overrides", "overrides must be a mapping or sequence of 'key=value' strings.")
-
-
-@functools.lru_cache(maxsize=4)
-def _load_preset_cached(preset_id: str) -> tuple[dict[str, Any], str]:
-    filename = _PRESET_FILES.get(preset_id)
-    if filename is None:
-        raise _cfg_err("preset", f"Unknown SBP preset {preset_id!r}; expected one of {list(AVAILABLE_PRESETS)}.")
-    raw_bytes = (
-        resources.files("hallucination_lab.applications.sbp.data")
-        .joinpath(filename)
-        .read_bytes()
-    )
-    digest = hashlib.sha256(raw_bytes).hexdigest()
-    data = json.loads(raw_bytes.decode("utf-8"))
-    if not isinstance(data, dict) or data.get("preset_id") != preset_id:
-        raise _cfg_err("preset", f"Corrupt built-in SBP preset payload for {preset_id!r}.")
-    return data, digest
-
-
-def load_preset_data(preset_id: str = DEFAULT_PRESET_ID) -> tuple[dict[str, Any], str]:
-    """Return ``(deep_copied_preset_dict, sha256_digest)`` for a built-in SBP preset."""
-    data, digest = _load_preset_cached(preset_id)
-    return copy.deepcopy(data), digest
-
-
-def get_preset_digest(preset_id: str = DEFAULT_PRESET_ID) -> str:
-    """Return the SHA-256 hex digest of the packaged preset JSON payload."""
-    _, digest = _load_preset_cached(preset_id)
-    return digest
+def load_preset_data(name=DEFAULT_PRESET_ID):
+    return read_preset(__package__, DEFAULT_PRESET_ID, name, _PHASE)
 
 
 def _validate_mutable_idx0(sequence: str, mutable_residues_1based: Sequence[int]) -> list[int]:
@@ -174,7 +57,7 @@ def build_wt_noisy_init_vars(
     in float32 via ``numpy.random.default_rng(seed)``, slices the mutable rows, and adds
     ``wt_logit_bonus`` to each mutable site's wild-type amino-acid column.
     """
-    seed = _validate_seed(seed, "seed")
+    seed = nonneg_int(seed, "seed", _PHASE)
     import numpy as np  # noqa: PLC0415
 
     mut_idx0 = _validate_mutable_idx0(sequence, mutable_residues_1based)
@@ -309,13 +192,13 @@ def _build_ligand_chain(ligand: Mapping[str, Any]) -> tuple[dict[str, Any], str 
     return chain, state_mmcif, state_path
 
 
-def build_sbp_config(
+def build_config(
     *,
     preset: str | None = DEFAULT_PRESET_ID,
     weights_path: str | Path | None = None,
     root_seed: int = 0,
     eval_seed: int | None = None,
-    feature_seed: Any = _UNSET,
+    feature_seed: Any = UNSET,
     sequence: str | None = None,
     mutable_residues_1based: Sequence[int] | None = None,
     hinge_residues_1based: Sequence[int] | None = None,
@@ -347,20 +230,9 @@ def build_sbp_config(
     precision: Mapping[str, Any] | None = None,
     overrides: Mapping[str, Any] | Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Assemble a standard Hallucination Lab v1 engine config for SBP Hallucination.
+    from .loss import normalize_sbp_loss_params
 
-    Defaults to the built-in RbsB-Cortisol case with a single CUDA path
-    (``balanced_cuda`` + ``tf32``), 10 recycles, ``wt_noisy`` initialization,
-    and the 40/40/20 3-stage schedule. Pass ``preset=None`` (or replace any
-    section via arguments / ``overrides``) for fully custom scaffolds, ligands,
-    loss geometries, schedules, optimizers, or custom losses.
-    """
-    from hallucination_lab.applications.sbp.loss import normalize_sbp_loss_params  # noqa: PLC0415
-
-    preset_data: dict[str, Any] | None = None
-    preset_digest: str | None = None
-    if preset is not None:
-        preset_data, preset_digest = load_preset_data(preset)
+    preset_data, _ = load_preset_data(preset)
 
     preset_seq = None if preset_data is None else str(preset_data["scaffold"]["sequence"])
     eff_seq = preset_seq if sequence is None else str(sequence)
@@ -428,7 +300,7 @@ def build_sbp_config(
         "chains": [copy.deepcopy(protein_chain), ligand_chain],
         "design_bindings": [copy.deepcopy(binding)],
     }
-    if feature_seed is _UNSET:
+    if feature_seed is UNSET:
         raw_fs = preset_data["states"].get("feature_seed") if preset_data is not None else None
     else:
         raw_fs = feature_seed
@@ -451,81 +323,14 @@ def build_sbp_config(
     elif user_ccd_path is not None:
         holo_state["user_ccd_path"] = user_ccd_path
 
-    # Parse overrides upfront so run.root_seed affects wt_noisy init unless caller overrode init_vars/init_mode.
-    ov = normalize_overrides(overrides)
-    if weights_path is not None:
-        ov = _deep_merge(ov, {"model": {"weights_path": str(Path(weights_path).expanduser())}})
-    eff_root_seed = _validate_seed(root_seed, "root_seed")
-    ov_run = ov.get("run") if isinstance(ov.get("run"), Mapping) else {}
-    if "root_seed" in ov_run:
-        eff_root_seed = _validate_seed(ov_run["root_seed"], "run.root_seed")
-
-    problem: dict[str, Any] = {
-        "aa_alphabet": list(AF3_CANONICAL_AA),
-        "design_vars": {var_id: len(eff_mut)},
-        "states": [apo_state, holo_state],
-    }
-    ov_problem = ov.get("problem", {}) if isinstance(ov.get("problem"), Mapping) else {}
-    has_ov_mode = "init_mode" in ov_problem
-    has_iv = "init_vars" in ov_problem and ov_problem["init_vars"] is not None
-    has_ivp = "init_vars_path" in ov_problem and ov_problem["init_vars_path"] is not None
-    has_iseq = "init_sequences" in ov_problem and ov_problem["init_sequences"] is not None
-    has_explicit_ov = has_iv or has_ivp
-
-    if has_iv and has_ivp:
-        raise _cfg_err("problem.init_vars", "Cannot specify both problem.init_vars and problem.init_vars_path.")
-    if has_explicit_ov and has_iseq:
-        raise _cfg_err(
-            "problem.init_mode",
-            "Conflicting problem overrides: cannot combine problem.init_vars/init_vars_path with problem.init_sequences.",
+    def noisy_init(seed):
+        values = build_wt_noisy_init_vars(
+            eff_seq, eff_mut, seed=seed, wt_logit_bonus=wt_logit_bonus,
+            noise_std=noise_std, full_length_rng=full_length_rng,
         )
+        return {var_id: values}
 
-    if has_ov_mode:
-        ov_mode = ov_problem["init_mode"]
-        if ov_mode == "sequence" and has_explicit_ov:
-            raise _cfg_err(
-                "problem.init_mode",
-                "Conflicting problem overrides: problem.init_mode='sequence' cannot be combined with init_vars/init_vars_path.",
-            )
-        if ov_mode == "explicit" and has_iseq:
-            raise _cfg_err(
-                "problem.init_mode",
-                "Conflicting problem overrides: problem.init_mode='explicit' cannot be combined with init_sequences.",
-            )
-        if ov_mode == "random" and (has_explicit_ov or has_iseq):
-            raise _cfg_err(
-                "problem.init_mode",
-                "Conflicting problem overrides: problem.init_mode='random' cannot be combined with init_vars/init_vars_path/init_sequences.",
-            )
-        problem["init_mode"] = ov_mode
-        if ov_mode == "sequence" and not has_iseq:
-            problem["init_sequences"] = {var_id: _extract_wt_mut_seq(eff_seq, eff_mut)}
-    elif has_explicit_ov:
-        problem["init_mode"] = "explicit"
-    elif has_iseq:
-        problem["init_mode"] = "sequence"
-    elif init_mode == "wt_noisy":
-        problem["init_mode"] = "explicit"
-        problem["init_vars"] = {
-            var_id: build_wt_noisy_init_vars(
-                eff_seq,
-                eff_mut,
-                seed=eff_root_seed,
-                wt_logit_bonus=wt_logit_bonus,
-                noise_std=noise_std,
-                full_length_rng=full_length_rng,
-            )
-        }
-    elif init_mode == "sequence":
-        problem["init_mode"] = "sequence"
-        problem["init_sequences"] = {var_id: _extract_wt_mut_seq(eff_seq, eff_mut)}
-    else:
-        problem["init_mode"] = init_mode
-
-    # Build loss section (either caller-provided custom engine [loss] or built-in SbpDesignLoss).
-    if loss is not None:
-        engine_loss = copy.deepcopy(dict(loss))
-    else:
+    def default_loss():
         use_preset_loss = preset is not None and not scaffold_changed
         same_mut = use_preset_loss and eff_mut == list(preset_data["scaffold"]["mutable_residues_1based"])  # type: ignore[index]
         same_hinge = use_preset_loss and eff_hinge == list(preset_data["scaffold"]["hinge_residues_1based"])  # type: ignore[index]
@@ -536,7 +341,6 @@ def build_sbp_config(
         )
         meta_params, _ = normalize_sbp_loss_params(
             preset=preset if use_preset_loss else None,
-            preset_digest=preset_digest if use_preset_loss else None,
             apo_state_id=apo_state_id,
             holo_state_id=holo_state_id,
             protein_chain_id=eff_pchain,
@@ -556,126 +360,32 @@ def build_sbp_config(
             hinge_wt_aas=hinge_wt,
             mutable_residues_1based=None if same_mut else eff_mut,
         )
-        engine_loss = {
-            "id": SBP_LOSS_ID,
-            "version": SBP_LOSS_VERSION,
-            "params": {k: v for k, v in meta_params.items() if v is not None},
-            "direction": "minimize",
-            "comparability_scope": SBP_LOSS_COMPARABILITY_SCOPE,
+        return loss_section(LOSS_ID, meta_params)
+
+    if schedule is None:
+        schedule = build_sbp_3stage_schedule()
+    if optimizer is None:
+        optimizer = {
+            "id": "hallucination_lab.sgd",
+            "version": "1.0.0",
+            "params": {
+                "learning_rate": 0.12,
+                "momentum": 0.0,
+                "nesterov": False,
+                "weight_decay": 0.0,
+                "norm_seq_grad": True,
+                "grad_norm_eps": 1e-7,
+                "norm_seq_grad_scope": "per_var",
+            },
         }
-
-    engine_schedule = copy.deepcopy(dict(schedule)) if schedule is not None else build_sbp_3stage_schedule()
-    engine_optimizer = copy.deepcopy(dict(optimizer)) if optimizer is not None else {
-        "id": "hallucination_lab.sgd",
-        "version": "1.0.0",
-        "params": {
-            "learning_rate": 0.12,
-            "momentum": 0.0,
-            "nesterov": False,
-            "weight_decay": 0.0,
-            "norm_seq_grad": True,
-            "grad_norm_eps": 1e-7,
-            "norm_seq_grad_scope": "per_var",
-        },
-    }
-    engine_model: dict[str, Any] = {
-        "backend": "af3",
-        "num_msa": 2,
-        "msa_sampling": "fixed",
-        "remat_pairformer": True,
-        "remat_recycle": True,
-        "execution_mode": "auto",
-    }
-    if model is not None:
-        engine_model.update(copy.deepcopy(dict(model)))
-
-    cfg: dict[str, Any] = {
-        "version": 1,
-        "problem": problem,
-        "loss": engine_loss,
-        "schedule": engine_schedule,
-        "optimizer": engine_optimizer,
-        "eval": {
-            "atomic_feature_mode": "dynamic_argmax",
-            "recycle_count": int(eval_recycle_count),
-            "rng_policy": "fixed",
-        },
-        "model": engine_model,
-        "run": {
-            "root_seed": eff_root_seed,
-            "eval_seed": eval_seed,
-            "vjp_mode": "auto",
-            "return_aux_embeddings": False,
-            "retain_distograms": True,
-        },
-    }
-    if precision is not None:
-        cfg["precision"] = copy.deepcopy(dict(precision))
-
-    if ov:
-        # If overrides switch optimizer.id away from SGD, avoid leaking SGD-only params.
-        if (
-            isinstance(ov.get("optimizer"), Mapping)
-            and ov["optimizer"].get("id") is not None
-            and ov["optimizer"]["id"] != cfg["optimizer"]["id"]
-        ):
-            cfg["optimizer"] = {"id": ov["optimizer"]["id"], "version": ov["optimizer"].get("version", "1.0.0"), "params": {}}
-        # If overrides switch loss.id away from SBP loss, avoid leaking SBP params and comparability_scope.
-        if (
-            isinstance(ov.get("loss"), Mapping)
-            and ov["loss"].get("id") is not None
-            and ov["loss"]["id"] != cfg["loss"]["id"]
-        ):
-            cfg["loss"] = {
-                "id": ov["loss"]["id"],
-                "version": ov["loss"].get("version", "1.0.0"),
-                "params": {},
-                "direction": ov["loss"].get("direction", "minimize"),
-            }
-        cfg = _deep_merge(cfg, ov)
-    return cfg
-
-
-def build_sbp_batch_config(
-    seeds: Sequence[int],
-    *,
-    batch_options: Mapping[str, Any] | None = None,
-    **config_kwargs: Any,
-) -> dict[str, Any]:
-    """Build a standard engine batch queue where each seed gets its own ``wt_noisy`` init.
-
-    Follows engine batch precedence (``defaults < task < request < seed``): each seed
-    overrides any ``run.root_seed`` present in ``overrides`` while preserving explicit
-    ``run.eval_seed`` and all other overrides. Passing both ``seeds`` and ``root_seed``
-    directly as a keyword argument is rejected with ``ErrorCode.USAGE``.
-    """
-    if "root_seed" in config_kwargs:
-        raise _usage_err(
-            "root_seed",
-            "Cannot pass root_seed together with seeds to build_sbp_batch_config; each seed sets run.root_seed.",
-        )
-    seed_list = [_validate_seed(s, "seeds") for s in seeds]
-    if not seed_list or len(set(seed_list)) != len(seed_list):
-        raise _cfg_err("seeds", "seeds must be a non-empty sequence of unique integers.")
-
-    base_kwargs = dict(config_kwargs)
-    base_ov = normalize_overrides(base_kwargs.pop("overrides", None))
-    tasks: list[dict[str, Any]] = []
-    for sd in seed_list:
-        task_ov = copy.deepcopy(base_ov)
-        if isinstance(task_ov.get("run"), Mapping):
-            run_ov = dict(task_ov["run"])
-            run_ov["root_seed"] = sd
-            task_ov["run"] = run_ov
-        task_cfg = build_sbp_config(root_seed=sd, overrides=task_ov or None, **base_kwargs)
-        entry: dict[str, Any] = {"task_id": f"seed_{sd}", "config": task_cfg}
-        if task_cfg.get("loss", {}).get("id") == SBP_LOSS_ID:
-            entry["loss_ref"] = SBP_DEFAULT_LOSS_REF
-        eval_loss = task_cfg.get("eval", {}).get("loss")
-        if isinstance(eval_loss, Mapping) and eval_loss.get("id") == SBP_LOSS_ID:
-            entry["eval_loss_ref"] = SBP_DEFAULT_LOSS_REF
-        tasks.append(entry)
-    doc: dict[str, Any] = {"version": 1, "tasks": tasks}
-    if batch_options:
-        doc["batch"] = copy.deepcopy(dict(batch_options))
-    return doc
+    return assemble(
+        _PHASE, [apo_state, holo_state], {var_id: len(eff_mut)},
+        lambda: {var_id: _extract_wt_mut_seq(eff_seq, eff_mut)},
+        init_mode=init_mode, init_std=None,
+        wt_logit_bonus=wt_logit_bonus, noise_std=noise_std,
+        loss=default_loss if loss is None else loss, schedule=schedule, optimizer=optimizer,
+        num_msa=2, model=model, precision=precision,
+        weights_path=weights_path, eval_recycle_count=eval_recycle_count,
+        root_seed=root_seed, eval_seed=eval_seed, overrides=overrides,
+        noisy_init=noisy_init,
+    )

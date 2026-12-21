@@ -4,13 +4,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <limits>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,115 +16,6 @@
 namespace hl_trunk {
 
 using Digest32 = std::array<uint8_t, 32>;
-
-// Compact FIPS 180-4 SHA-256 used to key cached hard-carrier atom encodings by
-// actual tensor content rather than caller memory addresses.
-class Sha256 {
- public:
-  Sha256() { reset(); }
-
-  void reset() {
-    h_ = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-          0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
-    total_bits_ = 0;
-    buf_len_ = 0;
-  }
-
-  void update(const void* data, size_t len) {
-    const auto* p = static_cast<const uint8_t*>(data);
-    total_bits_ += static_cast<uint64_t>(len) * 8u;
-    if (buf_len_ > 0) {
-      size_t take = std::min(len, size_t(64) - buf_len_);
-      std::memcpy(buf_ + buf_len_, p, take);
-      buf_len_ += take;
-      p += take;
-      len -= take;
-      if (buf_len_ == 64) {
-        compress(buf_);
-        buf_len_ = 0;
-      }
-    }
-    while (len >= 64) {
-      compress(p);
-      p += 64;
-      len -= 64;
-    }
-    if (len > 0) {
-      std::memcpy(buf_, p, len);
-      buf_len_ = len;
-    }
-  }
-
-  template <class T>
-  void updateScalar(const T& v) {
-    update(&v, sizeof(T));
-  }
-
-  Digest32 finish() {
-    uint64_t bits = total_bits_;
-    uint8_t pad = 0x80u;
-    update(&pad, 1);
-    uint8_t zero = 0u;
-    while (buf_len_ != 56) update(&zero, 1);
-    uint8_t be[8];
-    for (int i = 0; i < 8; ++i) be[i] = static_cast<uint8_t>((bits >> (56 - 8 * i)) & 0xffu);
-    update(be, 8);
-    Digest32 out{};
-    for (int i = 0; i < 8; ++i) {
-      out[i * 4 + 0] = static_cast<uint8_t>((h_[i] >> 24) & 0xffu);
-      out[i * 4 + 1] = static_cast<uint8_t>((h_[i] >> 16) & 0xffu);
-      out[i * 4 + 2] = static_cast<uint8_t>((h_[i] >> 8) & 0xffu);
-      out[i * 4 + 3] = static_cast<uint8_t>(h_[i] & 0xffu);
-    }
-    return out;
-  }
-
- private:
-  static inline uint32_t rotr(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
-
-  void compress(const uint8_t block[64]) {
-    static constexpr uint32_t K[64] = {
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
-    uint32_t w[64];
-    for (int i = 0; i < 16; ++i) {
-      w[i] = (static_cast<uint32_t>(block[i * 4 + 0]) << 24) |
-             (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
-             (static_cast<uint32_t>(block[i * 4 + 2]) << 8) |
-             static_cast<uint32_t>(block[i * 4 + 3]);
-    }
-    for (int i = 16; i < 64; ++i) {
-      uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-      uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3];
-    uint32_t e = h_[4], f = h_[5], g = h_[6], h = h_[7];
-    for (int i = 0; i < 64; ++i) {
-      uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-      uint32_t ch = (e & f) ^ ((~e) & g);
-      uint32_t t1 = h + S1 + ch + K[i] + w[i];
-      uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-      uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-      uint32_t t2 = S0 + maj;
-      h = g; g = f; f = e; e = d + t1;
-      d = c; c = b; b = a; a = t1 + t2;
-    }
-    h_[0] += a; h_[1] += b; h_[2] += c; h_[3] += d;
-    h_[4] += e; h_[5] += f; h_[6] += g; h_[7] += h;
-  }
-
-  std::array<uint32_t, 8> h_{};
-  uint64_t total_bits_ = 0;
-  uint8_t buf_[64]{};
-  size_t buf_len_ = 0;
-};
 
 inline bool validMemorySpace(int32_t space) {
   return space == HL_TRUNK_MEM_HOST || space == HL_TRUNK_MEM_DEVICE;
@@ -292,11 +179,11 @@ inline bool validateSoftSeq(const HlTrunkSoftSeq* s, int32_t active_tokens, std:
   return true;
 }
 
-inline bool validateRunOptions(const HlTrunkRunOptions& opts, bool in_memory_carrier, std::string& err) {
+inline bool validateRunOptions(const HlTrunkRunOptions& opts, std::string& err) {
   if (opts.struct_size != sizeof(HlTrunkRunOptions)) { err = "options.struct_size mismatch"; return false; }
   if (opts.recycles < 0) { err = "options.recycles must be >= 0"; return false; }
   if (!validMsaDrawMode(opts.msa_draw_mode)) { err = "invalid options.msa_draw_mode"; return false; }
-  if (in_memory_carrier && opts.msa_draw_mode != HL_TRUNK_MSA_PREFIX) {
+  if (opts.msa_draw_mode != HL_TRUNK_MSA_PREFIX) {
     err = "in-memory carriers only support HL_TRUNK_MSA_PREFIX draw mode";
     return false;
   }
@@ -431,38 +318,6 @@ struct AtomCacheKey {
   }
 };
 
-inline AtomCacheKey computeHostAtomCacheKey(const HlTrunkCarrier& c) {
-  AtomCacheKey key{c.tokens, c.dense, c.subsets, c.queries, c.keys, {}};
-  const size_t n = static_cast<size_t>(c.tokens);
-  const size_t atoms = n * static_cast<size_t>(c.dense);
-  const size_t q_rows = static_cast<size_t>(c.subsets) * static_cast<size_t>(c.queries);
-  const size_t k_rows = static_cast<size_t>(c.subsets) * static_cast<size_t>(c.keys);
-  Sha256 h;
-  h.updateScalar(c.tokens);
-  h.updateScalar(c.dense);
-  h.updateScalar(c.subsets);
-  h.updateScalar(c.queries);
-  h.updateScalar(c.keys);
-  h.update(c.ref_pos, atoms * 3u * sizeof(float));
-  h.update(c.ref_mask, atoms * sizeof(float));
-  h.update(c.ref_element, atoms * sizeof(int32_t));
-  h.update(c.ref_charge, atoms * sizeof(float));
-  h.update(c.ref_atom_name_chars, atoms * 4u * sizeof(int32_t));
-  h.update(c.ref_space_uid, atoms * sizeof(int32_t));
-  h.update(c.token_atoms_to_queries.indices, q_rows * sizeof(int32_t));
-  h.update(c.token_atoms_to_queries.mask, q_rows * sizeof(float));
-  h.update(c.queries_to_keys.indices, k_rows * sizeof(int32_t));
-  h.update(c.queries_to_keys.mask, k_rows * sizeof(float));
-  h.update(c.queries_to_token_atoms.indices, atoms * sizeof(int32_t));
-  h.update(c.queries_to_token_atoms.mask, atoms * sizeof(float));
-  h.update(c.tokens_to_queries.indices, q_rows * sizeof(int32_t));
-  h.update(c.tokens_to_queries.mask, q_rows * sizeof(float));
-  h.update(c.tokens_to_keys.indices, k_rows * sizeof(int32_t));
-  h.update(c.tokens_to_keys.mask, k_rows * sizeof(float));
-  key.digest = h.finish();
-  return key;
-}
-
 template <class Value>
 class LruCache {
  public:
@@ -555,129 +410,5 @@ struct GraphKey {
   }
   bool operator!=(const GraphKey& o) const { return !(*this == o); }
 };
-
-struct NpyArray {
-  std::string descr;  // e.g. "<f4", "<i4", "|u1", "|b1"
-  std::vector<size_t> shape;
-  std::vector<uint8_t> bytes;
-
-  size_t elementCount() const {
-    size_t n = 1;
-    for (size_t d : shape) n *= d;
-    return n;
-  }
-};
-
-inline bool readNpyFile(const std::string& path, NpyArray& out, std::string& err) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) { err = "cannot open npy file: " + path; return false; }
-  char prefix[8];
-  if (!in.read(prefix, 8) || std::memcmp(prefix, "\x93NUMPY", 6) != 0) {
-    err = "invalid npy magic: " + path;
-    return false;
-  }
-  uint8_t major = static_cast<uint8_t>(prefix[6]);
-  uint32_t hlen = 0;
-  if (major == 1) {
-    uint8_t lb[2];
-    if (!in.read(reinterpret_cast<char*>(lb), 2)) { err = "truncated npy v1 header: " + path; return false; }
-    hlen = static_cast<uint32_t>(lb[0]) | (static_cast<uint32_t>(lb[1]) << 8);
-  } else if (major == 2) {
-    uint8_t lb[4];
-    if (!in.read(reinterpret_cast<char*>(lb), 4)) { err = "truncated npy v2 header: " + path; return false; }
-    hlen = static_cast<uint32_t>(lb[0]) | (static_cast<uint32_t>(lb[1]) << 8) |
-           (static_cast<uint32_t>(lb[2]) << 16) | (static_cast<uint32_t>(lb[3]) << 24);
-  } else {
-    err = "unsupported npy version in: " + path;
-    return false;
-  }
-  std::string hdr(hlen, '\0');
-  if (!in.read(hdr.data(), hlen)) { err = "truncated npy header body: " + path; return false; }
-  if (hdr.find("'fortran_order': False") == std::string::npos) {
-    err = "npy file must be C-contiguous (fortran_order=False): " + path;
-    return false;
-  }
-  auto dpos = hdr.find("'descr'");
-  if (dpos == std::string::npos) { err = "npy header missing descr: " + path; return false; }
-  auto q0 = hdr.find('\'', hdr.find(':', dpos));
-  auto q1 = q0 == std::string::npos ? std::string::npos : hdr.find('\'', q0 + 1);
-  if (q1 == std::string::npos) { err = "malformed npy descr: " + path; return false; }
-  out.descr = hdr.substr(q0 + 1, q1 - q0 - 1);
-  size_t itemsize = 0;
-  if (out.descr == "<f4" || out.descr == "<i4" || out.descr == "<u4") itemsize = 4;
-  else if (out.descr == "|u1" || out.descr == "|b1" || out.descr == "|i1") itemsize = 1;
-  else { err = "unsupported npy dtype " + out.descr + " in " + path; return false; }
-
-  auto spos = hdr.find("'shape'");
-  if (spos == std::string::npos) { err = "npy header missing shape: " + path; return false; }
-  auto p0 = hdr.find('(', spos);
-  auto p1 = p0 == std::string::npos ? std::string::npos : hdr.find(')', p0 + 1);
-  if (p1 == std::string::npos) { err = "malformed npy shape: " + path; return false; }
-  out.shape.clear();
-  std::stringstream ss(hdr.substr(p0 + 1, p1 - p0 - 1));
-  std::string tok;
-  while (std::getline(ss, tok, ',')) {
-    size_t a = 0;
-    while (a < tok.size() && std::isspace(static_cast<unsigned char>(tok[a]))) ++a;
-    size_t b = tok.size();
-    while (b > a && std::isspace(static_cast<unsigned char>(tok[b - 1]))) --b;
-    if (a == b) continue;
-    for (size_t i = a; i < b; ++i) {
-      if (!std::isdigit(static_cast<unsigned char>(tok[i]))) {
-        err = "invalid npy dimension in: " + path;
-        return false;
-      }
-    }
-    out.shape.push_back(static_cast<size_t>(std::stoull(tok.substr(a, b - a))));
-  }
-  size_t elems = 1;
-  for (size_t d : out.shape) {
-    if (!checkedMul(elems, d, elems)) { err = "npy element count overflow: " + path; return false; }
-  }
-  size_t nbytes = 0;
-  if (!checkedMul(elems, itemsize, nbytes)) { err = "npy byte count overflow: " + path; return false; }
-  out.bytes.resize(nbytes);
-  if (nbytes > 0 && !in.read(reinterpret_cast<char*>(out.bytes.data()), static_cast<std::streamsize>(nbytes))) {
-    err = "truncated npy payload: " + path;
-    return false;
-  }
-  return true;
-}
-
-inline bool writeNpyFloat32(const std::string& path, const float* data, const std::vector<size_t>& shape,
-                            std::string& err) {
-  std::string dims;
-  size_t elems = 1;
-  for (size_t k = 0; k < shape.size(); ++k) {
-    if (!checkedMul(elems, shape[k], elems)) { err = "npy write overflow: " + path; return false; }
-    dims += std::to_string(shape[k]);
-    if (shape.size() == 1 || k + 1 < shape.size()) dims += ",";
-  }
-  std::string hdr = "{'descr': '<f4', 'fortran_order': False, 'shape': (" + dims + "), }";
-  size_t unpadded = 10u + hdr.size() + 1u;
-  hdr += std::string((64u - (unpadded % 64u)) % 64u, ' ') + "\n";
-  if (hdr.size() > 65535u) { err = "npy header too large: " + path; return false; }
-  std::string tmp = path + ".pending";
-  FILE* f = std::fopen(tmp.c_str(), "wb");
-  if (!f) { err = "cannot open npy output: " + tmp; return false; }
-  uint16_t hlen = static_cast<uint16_t>(hdr.size());
-  uint8_t lb[2] = {static_cast<uint8_t>(hlen & 0xffu), static_cast<uint8_t>((hlen >> 8) & 0xffu)};
-  bool ok = std::fwrite("\x93NUMPY\x01\x00", 1, 8, f) == 8 &&
-            std::fwrite(lb, 1, 2, f) == 2 &&
-            std::fwrite(hdr.data(), 1, hdr.size(), f) == hdr.size() &&
-            (elems == 0 || std::fwrite(data, sizeof(float), elems, f) == elems);
-  if (std::fclose(f) != 0) ok = false;
-  if (!ok) {
-    std::remove(tmp.c_str());
-    err = "failed writing npy output: " + path;
-    return false;
-  }
-  if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-    std::remove(tmp.c_str());
-    err = "failed renaming npy output: " + path;
-    return false;
-  }
-  return true;
-}
 
 }  // namespace hl_trunk

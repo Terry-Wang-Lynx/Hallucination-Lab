@@ -2,10 +2,8 @@
 
 Supports single- or multi-chain pockets, one or multiple given ligands, and
 optional fixed-scaffold reference distogram supervision (omitted for new-pocket
-design without a reference structure). Contact terms integrate distogram
-probability over the bounded distance window [clash_cutoff_A, contact_cutoff_A),
-excluding bins below clash_cutoff_A; this is a distogram-level distance window
-only and does not guarantee all-atom clash absence or experimental binding.
+design without a reference structure). Contact terms sum whole bins whose lower edges
+fall in [clash_cutoff_A, contact_cutoff_A). A bin can extend past the cutoff.
 Default weights and cutoffs are configurable starting defaults.
 """
 
@@ -13,7 +11,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from hallucination_lab.applications._common import (
+from .._common import (
+    loss_metadata,
     AF3_DISTOGRAM_EDGES_A,
     AF3_DISTOGRAM_NUM_BINS,
     cfg_err,
@@ -23,7 +22,7 @@ from hallucination_lab.applications._common import (
     pos_int,
     unique_pos_ints,
 )
-from hallucination_lab.applications._distogram import (
+from .._distogram import (
     LN_64,
     binary_contact_nll,
     find_chain,
@@ -35,17 +34,9 @@ from hallucination_lab.applications._distogram import (
     resolve_state_view,
     smallest_mean,
 )
-from hallucination_lab.applications.pocket.defaults import (
-    AVAILABLE_PRESETS,
-    POCKET_LOSS_COMPARABILITY_SCOPE,
-    POCKET_LOSS_ID,
-    POCKET_LOSS_VERSION,
-    load_preset_data,
-)
+from .defaults import LOSS_ID, load_preset_data
 from hallucination_lab.contracts import (
-    DiffDeclaration,
     LossInput,
-    LossMetadata,
     LossOutput,
 )
 
@@ -115,16 +106,9 @@ def normalize_pocket_loss_params(
     ligand_top_k: int = 2,
     loss_dtype: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    preset_data: dict[str, Any] | None = None
-    resolved_digest: str | None = None
-    if preset is not None:
-        if preset not in AVAILABLE_PRESETS:
-            raise cfg_err(_PHASE, "preset", f"Unknown Pocket preset {preset!r}.")
-        preset_data, resolved_digest = load_preset_data(preset)
-        if preset_digest is not None and str(preset_digest) != resolved_digest:
-            raise cfg_err(_PHASE, "preset_digest", f"preset_digest {preset_digest!r} disagrees with built-in {preset!r}.")
-    elif preset_digest is not None:
-        raise cfg_err(_PHASE, "preset_digest", "preset_digest requires preset.")
+    preset_data, resolved_digest = load_preset_data(preset)
+    if preset_digest is not None and preset_digest != resolved_digest:
+        raise cfg_err(_PHASE, "preset_digest", "The built-in preset has changed. Reload the task.")
 
     pocket_map = _norm_chain_res_map(pocket_residues_1based, "pocket_residues_1based")
     if not isinstance(ligand_chain_ids, Sequence) or isinstance(ligand_chain_ids, (str, bytes)) or not ligand_chain_ids:
@@ -229,19 +213,7 @@ class PocketDesignLoss:
     def __init__(self, **kwargs: Any) -> None:
         _, spec = normalize_pocket_loss_params(**kwargs)
         self._spec = spec
-        self._metadata = LossMetadata(
-            loss_id=POCKET_LOSS_ID,
-            loss_version=POCKET_LOSS_VERSION,
-            params=dict(kwargs),
-            term_descriptions=_TERM_DESCRIPTIONS,
-            direction="minimize",
-            comparability_scope=POCKET_LOSS_COMPARABILITY_SCOPE,
-            diff_declaration=DiffDeclaration(diff_kind="analytic"),
-        )
-
-    @property
-    def metadata(self) -> LossMetadata:
-        return self._metadata
+        self.metadata = loss_metadata(LOSS_ID, kwargs, _TERM_DESCRIPTIONS)
 
     def compute(self, loss_input: LossInput) -> LossOutput:
         import jax  # noqa: PLC0415
@@ -352,9 +324,5 @@ class PocketDesignLoss:
                 "ligand_coverage_nll": ligand_coverage_nll,
                 "scaffold_nll": scaffold_nll,
             },
-            metadata=self._metadata,
+            metadata=self.metadata,
         )
-
-
-def build_pocket_loss(**params: Any) -> PocketDesignLoss:
-    return PocketDesignLoss(**params)

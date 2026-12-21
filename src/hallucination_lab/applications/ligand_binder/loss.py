@@ -11,9 +11,9 @@ where:
   residue, best 12 residues per side) and undirected interface entropy at normalized 5:2 ratio,
   weighted-averaged across explicitly specified undirected protein-chain interaction edges.
 - ``B`` (ligand binding): per physical ligand ``0.45 pocket_contact + 0.35 ligand_coverage +
-  0.20 pocket_entropy`` over dynamically re-selected candidate pockets in [2.3125, 8) A
-  (stop-gradient selection indices, full gradients on selected entries), weighted-averaged across
-  physical ligands with no worst-ligand penalty.
+  0.20 pocket_entropy`` over dynamically selected pockets, averaged by ligand weight.
+  The default window [2.3125, 8) A applies to bin lower edges. Gradients flow through
+  selected entries but not their indices.
 
 Optional global/local helix bias and cyclic protein symmetry (C2 / C3 / C4) are added
 independently on top of ``base_loss`` without altering base weights.
@@ -24,19 +24,20 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Sequence
 
-from hallucination_lab.applications._chains import extract_protein_chain_length
-from hallucination_lab.applications._common import (
+from .._checks import loss_state, protein_lengths, check_copies, check_ids
+from .._common import (
+    loss_metadata,
     AF3_DISTOGRAM_EDGES_A,
     cfg_err,
     contract_err,
     nonneg_float,
     nonneg_int,
     pos_float,
+    positive_weights,
     pos_int,
-    prefix_loss_param_field,
     unique_pos_ints,
 )
-from hallucination_lab.applications._distogram import (
+from .._distogram import (
     LN_64,
     binary_contact_nll,
     build_helix_region_keys,
@@ -53,29 +54,17 @@ from hallucination_lab.applications._distogram import (
     smallest_mean,
     validate_helix_regions_against_chain_lengths,
 )
-from hallucination_lab.applications.ligand_binder.defaults import (
-    LIGAND_BINDER_LOSS_COMPARABILITY_SCOPE,
-    LIGAND_BINDER_LOSS_ID,
-    LIGAND_BINDER_LOSS_VERSION,
-)
-from hallucination_lab.applications.multichain.loss import (
-    _extract_state_bindings_map,
-    _validate_chain_group_symbolic_parity,
-    _validate_shared_entity_copy_parity,
+from .defaults import LOSS_ID
+from ..multichain.loss import (
     validate_interaction_graph,
 )
-from hallucination_lab.applications.multichain.symmetry import (
+from ..multichain.symmetry import (
     compute_cyclic_distogram_symmetry_loss,
     normalize_symmetry_spec,
 )
 from hallucination_lab.contracts import (
-    DiffDeclaration,
-    ErrorCode,
-    HallucinationLabError,
     LossInput,
-    LossMetadata,
     LossOutput,
-    SCHEMA_VERSION,
 )
 
 _PHASE = "ligand_binder.loss.config"
@@ -87,43 +76,6 @@ _POCKET_SPEC_ALLOWED_KEYS: frozenset[str] = frozenset({
     "residue_ranges_1based",
     "shared_chains",
 })
-
-_LIGAND_BINDER_LOSS_PARAM_KEYS: frozenset[str] = frozenset({
-    "state_id",
-    "protein_chain_ids",
-    "ligand_chain_ids",
-    "interactions",
-    "interaction_weights",
-    "ligand_weights",
-    "ligand_pockets",
-    "folding_weight",
-    "assembly_weight",
-    "binding_weight",
-    "intra_contact_weight",
-    "intra_entropy_weight",
-    "intra_cutoff_A",
-    "intra_top_k",
-    "intra_seqsep",
-    "inter_contact_weight",
-    "interface_entropy_weight",
-    "inter_cutoff_A",
-    "inter_top_k",
-    "inter_patch_size",
-    "pocket_contact_weight",
-    "ligand_coverage_weight",
-    "pocket_entropy_weight",
-    "contact_cutoff_A",
-    "clash_cutoff_A",
-    "pocket_top_k",
-    "pocket_size",
-    "ligand_top_k",
-    "helix_bias",
-    "helix_bias_regions",
-    "helix_cutoff_A",
-    "symmetry",
-    "loss_dtype",
-})
-
 
 def _norm_unique_chain_ids(raw: Any, field: str, phase: str) -> list[str]:
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)) or not raw:
@@ -415,16 +367,7 @@ def normalize_ligand_binder_loss_params(
             chain_field="protein_chain_ids",
             interactions_field="interactions",
         )
-        if interaction_weights is not None:
-            if not isinstance(interaction_weights, Sequence) or isinstance(interaction_weights, (str, bytes)):
-                raise cfg_err(_PHASE, "interaction_weights", "interaction_weights must be a list of positive finite numbers.")
-            if len(interaction_weights) != len(norm_edges):
-                raise cfg_err(
-                    _PHASE,
-                    "interaction_weights",
-                    f"interaction_weights length ({len(interaction_weights)}) must match interactions length ({len(norm_edges)}).",
-                )
-            norm_iw = [pos_float(w, f"interaction_weights[{i}]", _PHASE) for i, w in enumerate(interaction_weights)]
+        norm_iw = positive_weights(interaction_weights, len(norm_edges), "interaction_weights", _PHASE)
         sym_meta, sym_runtime = normalize_symmetry_spec(
             symmetry,
             chain_ids=norm_prot,
@@ -441,17 +384,7 @@ def normalize_ligand_binder_loss_params(
         if symmetry is not None:
             raise cfg_err(_PHASE, "symmetry", "Cyclic symmetry requires at least 2 physical protein chains.")
 
-    norm_lw: list[float] | None = None
-    if ligand_weights is not None:
-        if not isinstance(ligand_weights, Sequence) or isinstance(ligand_weights, (str, bytes)):
-            raise cfg_err(_PHASE, "ligand_weights", "ligand_weights must be a list of positive finite numbers.")
-        if len(ligand_weights) != len(norm_lig):
-            raise cfg_err(
-                _PHASE,
-                "ligand_weights",
-                f"ligand_weights length ({len(ligand_weights)}) must match ligand_chain_ids length ({len(norm_lig)}).",
-            )
-        norm_lw = [pos_float(w, f"ligand_weights[{i}]", _PHASE) for i, w in enumerate(ligand_weights)]
+    norm_lw = positive_weights(ligand_weights, len(norm_lig), "ligand_weights", _PHASE)
 
     meta_pockets: dict[str, dict[str, Any]] | None = None
     rt_pockets: dict[str, dict[str, Any]] = {
@@ -616,19 +549,7 @@ class LigandBinderDesignLoss:
             symmetry_active=self._symmetry_active,
         )
         self._edge_keys = edge_keys
-        self._metadata = LossMetadata(
-            loss_id=LIGAND_BINDER_LOSS_ID,
-            loss_version=LIGAND_BINDER_LOSS_VERSION,
-            params=dict(kwargs),
-            term_descriptions=term_descs,
-            direction="minimize",
-            comparability_scope=LIGAND_BINDER_LOSS_COMPARABILITY_SCOPE,
-            diff_declaration=DiffDeclaration(diff_kind="analytic"),
-        )
-
-    @property
-    def metadata(self) -> LossMetadata:
-        return self._metadata
+        self.metadata = loss_metadata(LOSS_ID, kwargs, term_descs)
 
     def compute(self, loss_input: LossInput) -> LossOutput:
         import jax.numpy as jnp  # noqa: PLC0415
@@ -786,7 +707,7 @@ class LigandBinderDesignLoss:
             terms["interface_entropy"] = interface_entropy
             terms["inter_contact_nll"] = inter_contact_nll
 
-        # 3. Ligand Binding B (per physical ligand, dynamic candidate pocket in [clash_cutoff_A, contact_cutoff_A))
+        # 3. Ligand binding uses a half-open interval on bin lower edges.
         lig_bin_mask = ((bins >= spec["clash_cutoff_A"]) & (bins < spec["contact_cutoff_A"])).astype(dtype)
         contact_lig = binary_contact_nll(logits, lig_bin_mask, dtype=dtype)
 
@@ -974,152 +895,19 @@ class LigandBinderDesignLoss:
             terms["symmetry_valid_block_classes"] = sym_valid_classes
             total = total + sym_weighted
 
-        return LossOutput(total_loss=total, terms=terms, metadata=self._metadata)
+        return LossOutput(total_loss=total, terms=terms, metadata=self.metadata)
 
 
-
-
-def _validate_single_ligand_binder_loss_section(
-    merged_cfg: Mapping[str, Any],
-    loss_tbl: Any,
-    *,
-    section_prefix: str,
-    phase: str,
-    params_override: Mapping[str, Any] | None = None,
-) -> None:
-    if params_override is None:
-        if not isinstance(loss_tbl, Mapping) or loss_tbl.get("id") != LIGAND_BINDER_LOSS_ID:
-            return
-        params = loss_tbl.get("params")
-    else:
-        params = params_override
-    if not isinstance(params, Mapping):
-        raise cfg_err(phase, f"{section_prefix}.params", f"{section_prefix}.params must be a mapping.")
-
-    unknown_keys = sorted(str(k) for k in params.keys() if str(k) not in _LIGAND_BINDER_LOSS_PARAM_KEYS)
-    if unknown_keys:
-        raise cfg_err(
-            phase,
-            f"{section_prefix}.params.{unknown_keys[0]}",
-            f"Unknown Ligand Binder loss parameter(s): {unknown_keys}.",
-        )
-
-    try:
-        _, norm_spec = normalize_ligand_binder_loss_params(**{str(k): v for k, v in params.items()})
-    except HallucinationLabError as exc:
-        if exc.diagnostic.code == ErrorCode.CONFIG:
-            raise cfg_err(
-                phase,
-                prefix_loss_param_field(section_prefix, exc.diagnostic.field),
-                exc.diagnostic.message,
-            ) from exc
-        raise
-
-    problem = merged_cfg.get("problem")
-    if not isinstance(problem, Mapping):
+def validate_config(config: Mapping[str, Any], loss=None) -> None:
+    """Check the active loss on the merged problem."""
+    if config["loss"].get("id") != LOSS_ID:
+        check_copies(config, _PHASE)
         return
-    states = problem.get("states")
-    if not isinstance(states, Sequence) or isinstance(states, (str, bytes)) or not states:
-        return
-    if not all(isinstance(s, Mapping) for s in states):
-        return
-
-    req_sid = norm_spec["state_id"]
-    selected_state: Mapping[str, Any] | None = None
-    selected_st_idx = 0
-    if req_sid is None:
-        if len(states) != 1:
-            raise cfg_err(
-                phase,
-                f"{section_prefix}.params.state_id",
-                f"Multiple states present; set {section_prefix}.params.state_id explicitly.",
-            )
-        selected_state = states[0]
-        selected_st_idx = 0
-        eff_sid = str(selected_state.get("state_id") or "state[0]")
-    else:
-        available_sids: list[str] = []
-        for idx_s, s in enumerate(states):
-            sid = s.get("state_id")
-            if isinstance(sid, str):
-                available_sids.append(sid)
-                if sid == req_sid:
-                    selected_state = s
-                    selected_st_idx = idx_s
-        if selected_state is None:
-            raise cfg_err(
-                phase,
-                f"{section_prefix}.params.state_id",
-                f"Unknown state_id {req_sid!r} in {section_prefix}.params.state_id; available states: {available_sids}.",
-            )
-        eff_sid = req_sid
-
-    raw_chains = selected_state.get("chains")
-    if not isinstance(raw_chains, Sequence) or isinstance(raw_chains, (str, bytes)) or not raw_chains:
-        return
-    if not all(isinstance(c, Mapping) for c in raw_chains):
-        return
-
-    state_prot_ids: list[str] = []
-    state_lig_ids: list[str] = []
-    prot_lengths: dict[str, int] = {}
-    prot_chain_by_id: dict[str, tuple[int, str, Mapping[str, Any]]] = {}
-    dup_state_cid = False
-    seen_all: set[str] = set()
-    for c_idx, ch in enumerate(raw_chains):
-        kind = ch.get("kind")
-        cid = ch.get("chain_id")
-        if kind not in ("protein", "ligand") or not isinstance(cid, str) or not cid.strip():
-            return
-        cid_s = cid.strip()
-        if cid_s in seen_all:
-            dup_state_cid = True
-        seen_all.add(cid_s)
-        if kind == "protein":
-            state_prot_ids.append(cid_s)
-            prot_chain_by_id.setdefault(cid_s, (c_idx, cid, ch))
-            clen = extract_protein_chain_length(ch)
-            if clen is not None:
-                prot_lengths[cid_s] = clen
-        else:
-            state_lig_ids.append(cid_s)
-
-    loss_prot: list[str] = norm_spec["protein_chain_ids"]
-    loss_lig: list[str] = norm_spec["ligand_chain_ids"]
-
-    bad_prot = [c for c in loss_prot if c not in set(state_prot_ids)]
-    if bad_prot:
-        raise cfg_err(
-            phase,
-            f"{section_prefix}.params.protein_chain_ids",
-            f"{section_prefix}.params.protein_chain_ids contains chain(s) not present as protein chains in state "
-            f"{eff_sid!r}: {bad_prot}; state protein chains: {state_prot_ids}.",
-        )
-    uncovered_prot = [c for c in state_prot_ids if c not in set(loss_prot)]
-    if uncovered_prot:
-        raise cfg_err(
-            phase,
-            f"{section_prefix}.params.protein_chain_ids",
-            f"{section_prefix}.params.protein_chain_ids {loss_prot} must cover all protein chains in state "
-            f"{eff_sid!r}; missing: {uncovered_prot}.",
-        )
-
-    bad_lig = [c for c in loss_lig if c not in set(state_lig_ids)]
-    if bad_lig:
-        raise cfg_err(
-            phase,
-            f"{section_prefix}.params.ligand_chain_ids",
-            f"{section_prefix}.params.ligand_chain_ids contains chain(s) not present as ligand chains in state "
-            f"{eff_sid!r}: {bad_lig}; state ligand chains: {state_lig_ids}.",
-        )
-    uncovered_lig = [c for c in state_lig_ids if c not in set(loss_lig)]
-    if uncovered_lig:
-        raise cfg_err(
-            phase,
-            f"{section_prefix}.params.ligand_chain_ids",
-            f"{section_prefix}.params.ligand_chain_ids {loss_lig} must cover all ligand chains in state "
-            f"{eff_sid!r}; missing: {uncovered_lig}.",
-        )
+    norm_spec, state = loss_state(config, normalize_ligand_binder_loss_params, _PHASE, loss)
+    prot_lengths = protein_lengths(state)
+    ligand_ids = [c["chain_id"] for c in state["chains"] if c["kind"] == "ligand"]
+    check_ids(prot_lengths, norm_spec["protein_chain_ids"], "protein_chain_ids", _PHASE)
+    check_ids(ligand_ids, norm_spec["ligand_chain_ids"], "ligand_chain_ids", _PHASE)
 
     # Validate candidate pocket residue/range bounds against actual protein chain lengths
     for lcid, pspec in norm_spec["ligand_pockets"].items():
@@ -1127,8 +915,8 @@ def _validate_single_ligand_binder_loss_section(
             clen = prot_lengths.get(cid)
             if clen is not None and max(res_list) > clen:
                 raise cfg_err(
-                    phase,
-                    f"{section_prefix}.params.ligand_pockets.{lcid}.residues_1based.{cid}",
+                    _PHASE,
+                    f"loss.params.ligand_pockets.{lcid}.residues_1based.{cid}",
                     f"Candidate pocket residue {max(res_list)} on chain {cid!r} exceeds chain length {clen}.",
                 )
         for cid, ranges in pspec["residue_ranges_1based"].items():
@@ -1137,8 +925,8 @@ def _validate_single_ligand_binder_loss_section(
                 for r_idx, (s1, e1) in enumerate(ranges):
                     if e1 > clen:
                         raise cfg_err(
-                            phase,
-                            f"{section_prefix}.params.ligand_pockets.{lcid}.residue_ranges_1based.{cid}[{r_idx}]",
+                            _PHASE,
+                            f"loss.params.ligand_pockets.{lcid}.residue_ranges_1based.{cid}[{r_idx}]",
                             f"Candidate pocket range [{s1}, {e1}] on chain {cid!r} exceeds chain length {clen}.",
                         )
 
@@ -1146,75 +934,8 @@ def _validate_single_ligand_binder_loss_section(
     validate_helix_regions_against_chain_lengths(
         norm_spec["helix_bias_regions"],
         prot_lengths,
-        phase=phase,
-        field_prefix=f"{section_prefix}.params.helix_bias_regions",
+        phase=_PHASE,
+        field_prefix="loss.params.helix_bias_regions",
     )
 
-    # Cross-check cyclic symmetry protein role parity across units
-    sym_spec = norm_spec.get("symmetry")
-    if sym_spec is not None and not dup_state_cid:
-        bindings_by_chain = _extract_state_bindings_map(selected_state)
-        if bindings_by_chain is not None:
-            sym_units = sym_spec["units"]
-            sym_type = sym_spec["type"]
-            n_roles = len(sym_units[0])
-            for r_idx in range(n_roles):
-                role_grp = [prot_chain_by_id[u[r_idx]] for u in sym_units]
-                _validate_chain_group_symbolic_parity(
-                    role_grp,
-                    st_idx=selected_st_idx,
-                    sid=eff_sid,
-                    bindings_by_chain=bindings_by_chain,
-                    group_label=f"{sym_type} symmetry role {r_idx} ({section_prefix}.params.symmetry.units)",
-                    parity_reason="symmetry-equivalent protein role chains across units must share identical length, fixed residues, and (var_id, var_index) bindings",
-                    phase=phase,
-                )
-
-
-def validate_merged_ligand_binder_config(
-    merged_cfg: Mapping[str, Any],
-    *,
-    phase: str = _PHASE,
-    check_opt: bool = True,
-    check_eval: bool = True,
-    opt_params_override: Mapping[str, Any] | None = None,
-    eval_params_override: Mapping[str, Any] | None = None,
-) -> None:
-    """Validate post-merge built-in Ligand Binder loss parameters and shared protein-entity copy parity."""
-    if not isinstance(merged_cfg, Mapping):
-        return
-    ver = merged_cfg.get("version")
-    if ver is not None and ver != SCHEMA_VERSION:
-        return
-    if check_opt:
-        _validate_single_ligand_binder_loss_section(
-            merged_cfg,
-            merged_cfg.get("loss"),
-            section_prefix="loss",
-            phase=phase,
-            params_override=opt_params_override,
-        )
-    if check_eval:
-        eval_tbl = merged_cfg.get("eval")
-        eval_loss_tbl = eval_tbl.get("loss") if isinstance(eval_tbl, Mapping) else None
-        if isinstance(eval_loss_tbl, Mapping):
-            _validate_single_ligand_binder_loss_section(
-                merged_cfg,
-                eval_loss_tbl,
-                section_prefix="eval.loss",
-                phase=phase,
-                params_override=eval_params_override,
-            )
-        elif eval_loss_tbl is None and (not check_opt or eval_params_override is not None):
-            _validate_single_ligand_binder_loss_section(
-                merged_cfg,
-                merged_cfg.get("loss"),
-                section_prefix="loss",
-                phase=phase,
-                params_override=eval_params_override,
-            )
-    _validate_shared_entity_copy_parity(merged_cfg, phase=phase)
-
-
-def build_ligand_binder_loss(**params: Any) -> LigandBinderDesignLoss:
-    return LigandBinderDesignLoss(**params)
+    check_copies(config, _PHASE, state, norm_spec.get("symmetry"))

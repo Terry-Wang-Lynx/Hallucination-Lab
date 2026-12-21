@@ -77,10 +77,9 @@ Final step 100 score <score>
 Best step <step> score <score>
 Report <output-dir>/report.md
 Sequences <output-dir>/sequences.fasta
-Liveness ended
 ```
 
-使用 Native（JAX）时，状态行会显示 `Actual backend jax_xla_tokamax_triton_cublas · Implementation native`。
+使用 Native（JAX）时，状态行会显示 `Actual backend jax · Implementation native`。
 
 打开本次打印的 `Output` 目录下的 `report.md`（含 **Final**/**Best** 对照表和 `history.svg` 分数图）与 `sequences.fasta`：
 

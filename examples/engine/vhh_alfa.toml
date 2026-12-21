@@ -3,7 +3,6 @@
 # Reference: Nat Commun (2019), DOI 10.1038/s41467-019-12301-7, revision 2024-01-24.
 # Chain A (124 aa) edits a 4-residue slice (0-based 100..103, WT HVLE); remaining 120 residues are fixed.
 # Chain B (15 aa, PSRLEEELRRRLTEP) represents terminal modified prolines (N7P/LPD) as unmodified Pro (P).
-# Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
 [run]

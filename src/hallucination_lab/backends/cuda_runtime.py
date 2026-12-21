@@ -16,14 +16,12 @@ The adapter records any fallback to JAX.
 from __future__ import annotations
 
 import contextlib
-from concurrent.futures import ThreadPoolExecutor
 import ctypes as C
 from collections import OrderedDict
 from dataclasses import dataclass
 from enum import IntEnum
 import hashlib
 import json
-import os
 from pathlib import Path
 import struct
 import threading
@@ -40,14 +38,11 @@ from alphafold3.model import params as af3_params
 from alphafold3.model.network import template_modules as af3_template_modules
 from alphafold3.model.scoring import scoring as af3_scoring
 
-CUDA_DIR_ENV = "HALLUCINATION_LAB_CUDA_DIR"
-CUDA_WEIGHTS_DIR_ENV = "HALLUCINATION_LAB_CUDA_WEIGHTS_DIR"
-FAST_CUDA_DIR_ENV = "HALLUCINATION_LAB_FAST_CUDA_DIR"
-CUDA_DISABLE_ENV = "HALLUCINATION_LAB_DISABLE_CUDA"
-FAST_CUDA_DISABLE_ENV = "HALLUCINATION_LAB_DISABLE_FAST_CUDA"
+from hallucination_lab import environment
+from hallucination_lab.backends.cuda_weights import file_digest
+from hallucination_lab.contracts import default_cuda_grad_precision_for_implementation
 
 ABI_VERSION = 1
-PSEUDO20_WIDTH = 20
 RESTYPE_WIDTH = 31
 MSA_FEAT_WIDTH = 34
 TARGET_TOKEN_WIDTH = 63
@@ -75,7 +70,6 @@ class GradPrecision(IntEnum):
 
 
 class GradSoftKind(IntEnum):
-    FROM_HYBRID_DIR = 0
     DENSE_HYBRID = 1
     RAW_SEQ = 2
 
@@ -501,90 +495,15 @@ class VerifiedFastCudaBundle:
 
 _BUNDLE_LOCK = threading.Lock()
 _PRELOADED_DIRS: set[str] = set()
-_FILE_SHA_CACHE: dict[tuple[str, int, int, int, int], str] = {}
 _PROBE_ERROR_CACHE: dict[str, str | None] = {}
 
 
-def _sha256_file_fast(path: Path) -> str:
-    with path.open("rb") as f:
-        if hasattr(hashlib, "file_digest"):
-            return hashlib.file_digest(f, "sha256").hexdigest()
-        h = hashlib.sha256()
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-        return h.hexdigest()
-
-
-def _file_stat_key(path: Path) -> tuple[str, int, int, int, int]:
-    st = path.stat()
-    return (
-        str(path.resolve()),
-        int(st.st_ino),
-        int(st.st_size),
-        int(st.st_mtime_ns),
-        int(st.st_ctime_ns),
-    )
-
-
-def _cached_sha256_file(path: Path) -> str:
-    key = _file_stat_key(path)
-    val = _FILE_SHA_CACHE.get(key)
-    if val is None:
-        val = _sha256_file_fast(path)
-        _FILE_SHA_CACHE[key] = val
-    return val
-
-
-def _cached_sha256_files_parallel(paths: list[Path] | tuple[Path, ...]) -> dict[Path, str]:
-    out: dict[Path, str] = {}
-    missing: list[tuple[Path, tuple[str, int, int, int, int]]] = []
-    seen_keys: dict[tuple[str, int, int, int, int], list[Path]] = {}
-    for p in paths:
-        key = _file_stat_key(p)
-        val = _FILE_SHA_CACHE.get(key)
-        if val is not None:
-            out[p] = val
-            continue
-        if key not in seen_keys:
-            seen_keys[key] = [p]
-            missing.append((p, key))
-        else:
-            seen_keys[key].append(p)
-    if len(missing) == 1:
-        p, key = missing[0]
-        val = _sha256_file_fast(p)
-        _FILE_SHA_CACHE[key] = val
-        for dst in seen_keys[key]:
-            out[dst] = val
-    elif len(missing) > 1:
-        max_workers = min(8, len(missing))
-        with ThreadPoolExecutor(max_workers=max_workers) as ex:
-            digests = list(ex.map(_sha256_file_fast, [p for p, _ in missing]))
-        for (_, key), val in zip(missing, digests):
-            _FILE_SHA_CACHE[key] = val
-            for dst in seen_keys[key]:
-                out[dst] = val
-    return out
-
-
 def resolve_fast_cuda_dir(fast_cuda_dir: str | Path | None = None) -> Path | None:
-    """Resolve native CUDA runtime directory strictly from explicit arg or environment variable."""
-    if (
-        os.environ.get(CUDA_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes")
-        or os.environ.get(FAST_CUDA_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes")
-    ):
-        return None
-    raw = str(fast_cuda_dir).strip() if fast_cuda_dir is not None else ""
-    if not raw:
-        raw = os.environ.get(CUDA_DIR_ENV, "").strip()
-    if not raw:
-        raw = os.environ.get(FAST_CUDA_DIR_ENV, "").strip()
-    if not raw:
-        return None
-    cand = Path(raw)
-    if not cand.is_dir():
-        return None
-    return cand.resolve()
+    directory = environment.cuda_dir(fast_cuda_dir)
+    if directory:
+        path = Path(directory)
+        return path.resolve() if path.is_dir() else None
+    return None
 
 
 @dataclass(frozen=True)
@@ -633,23 +552,15 @@ def cuda_profile_for_implementation(
     deterministic: bool = True,
 ) -> CudaRuntimeProfile:
     """Return the canonical CUDA runtime profile for ``balanced_cuda`` or ``fast``."""
-    if implementation == "balanced_cuda":
-        default_fwd = FwdPrecision.FP16_BF16
-        default_grad = GradPrecision.TF32
-        default_graph = True
-        default_tg = True
-    elif implementation == "fast":
-        default_fwd = FwdPrecision.FAST_FP8
-        default_grad = GradPrecision.BF16
-        default_graph = True
-        default_tg = True
-    else:
+    default_grad = default_cuda_grad_precision_for_implementation(implementation)
+    if default_grad is None:
         raise ValueError(f"Implementation {implementation!r} does not use the CUDA runtime.")
+    default_fwd = FwdPrecision.FP16_BF16 if implementation == "balanced_cuda" else FwdPrecision.FAST_FP8
     return CudaRuntimeProfile(
         fwd_precision=default_fwd if fwd_precision is None else _parse_fwd_precision(fwd_precision),
-        grad_precision=default_grad if grad_precision is None else _parse_grad_precision(grad_precision),
-        allow_cuda_graph=default_graph if allow_cuda_graph is None else bool(allow_cuda_graph),
-        template_gradient=default_tg if template_gradient is None else bool(template_gradient),
+        grad_precision=_parse_grad_precision(default_grad if grad_precision is None else grad_precision),
+        allow_cuda_graph=True if allow_cuda_graph is None else bool(allow_cuda_graph),
+        template_gradient=True if template_gradient is None else bool(template_gradient),
         deterministic=bool(deterministic),
     )
 
@@ -759,13 +670,8 @@ def resolve_cuda_weights_dir(
     *,
     cuda_weights_dir: str | Path | None = None,
 ) -> Path:
-    """Resolve CUDA FP32 weight bundle directory from explicit arg, env var, or <cuda_dir>/weights."""
-    raw = str(cuda_weights_dir).strip() if cuda_weights_dir is not None else ""
-    if not raw:
-        raw = os.environ.get(CUDA_WEIGHTS_DIR_ENV, "").strip()
-    if raw:
-        return Path(raw).resolve()
-    return cuda_dir / "weights"
+    path = cuda_weights_dir or environment.cuda_weights_path()
+    return Path(path).resolve() if path else cuda_dir / "weights"
 
 
 def try_resolve_verified_bundle(
@@ -779,10 +685,7 @@ def try_resolve_verified_bundle(
     with _BUNDLE_LOCK:
         cuda_dir = resolve_fast_cuda_dir(fast_cuda_dir)
         if cuda_dir is None:
-            if (
-                os.environ.get(CUDA_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes")
-                or os.environ.get(FAST_CUDA_DISABLE_ENV, "").strip().lower() in ("1", "true", "yes")
-            ):
+            if environment.cuda_disabled():
                 return None, "fast_cuda_disabled_by_env"
             return None, "fast_cuda_dir_not_configured"
         grad_lib = cuda_dir / "libhl_af3_grad_r10.so"
@@ -809,40 +712,22 @@ def try_resolve_verified_bundle(
         mp = model_files[0]
         try:
             manifest_p = wdir / "manifest.json"
-            receipt_p = wdir / "receipt.json"
-            proof_p = wdir / "weight_verification.json"
-            if not (manifest_p.is_file() and receipt_p.is_file() and proof_p.is_file()):
-                return None, "bundle_receipt_files_missing"
-            manifest_obj = json.loads(manifest_p.read_text(encoding="utf-8"))
-            receipt_obj = json.loads(receipt_p.read_text(encoding="utf-8"))
-            proof_obj = json.loads(proof_p.read_text(encoding="utf-8"))
-            manifest_sha = _cached_sha256_file(manifest_p)
-            if (
-                manifest_sha != receipt_obj.get("manifest_sha256")
-                or proof_obj.get("manifest_sha256") != manifest_sha
-                or proof_obj.get("checkpoint_sha256") != receipt_obj.get("sha256")
-            ):
-                return None, "bundle_receipt_manifest_mismatch"
-            shards = proof_obj.get("shards", {})
-            hash_targets: list[Path] = [mp, grad_lib, fwd_lib]
-            if isinstance(shards, dict):
-                for sname in shards:
-                    sp = wdir / str(sname)
-                    if sp.is_file():
-                        hash_targets.append(sp)
-            shas = _cached_sha256_files_parallel(hash_targets)
-            model_sha = shas[mp]
-            if model_sha != proof_obj.get("checkpoint_sha256"):
-                return None, "weights_sha256_mismatch_with_cuda_bundle"
-            expected_shards = {f"weights-{i:03d}.bin" for i in range(1, len(shards) + 1)}
-            if not expected_shards or set(shards) != expected_shards:
-                return None, "bundle_shards_invalid"
-            if {x["file"] for x in manifest_obj["tensors"].values()} != expected_shards:
+            proof = json.loads((wdir / "weight_verification.json").read_text())
+            data = manifest_p.read_bytes()
+            manifest_sha = hashlib.sha256(data).hexdigest()
+            if proof["manifest_sha256"] != manifest_sha:
+                return None, "bundle_manifest_mismatch"
+            shards = proof["shards"]
+            manifest = json.loads(data)
+            if not shards or set(shards) != {x["file"] for x in manifest["tensors"].values()}:
                 return None, "bundle_manifest_shards_mismatch"
-            for sname, expected_hex in shards.items():
-                sp = wdir / sname
-                if not sp.is_file() or shas.get(sp) != expected_hex:
-                    return None, f"bundle_shard_checksum_mismatch:{sname}"
+            model_sha = proof["checkpoint_sha256"]
+            if file_digest(mp) != model_sha:
+                return None, "weights_sha256_mismatch_with_cuda_bundle"
+            for i in range(1, len(shards) + 1):
+                name = f"weights-{i:03d}.bin"
+                if file_digest(wdir / name) != shards[name]:
+                    return None, f"bundle_shard_checksum_mismatch:{name}"
             bundle = VerifiedFastCudaBundle(
                 cuda_dir=cuda_dir,
                 grad_lib_path=grad_lib,
@@ -850,8 +735,8 @@ def try_resolve_verified_bundle(
                 weight_bundle_dir=wdir,
                 checkpoint_sha256=model_sha,
                 manifest_sha256=manifest_sha,
-                grad_lib_sha256=shas[grad_lib],
-                fwd_lib_sha256=shas[fwd_lib],
+                grad_lib_sha256=file_digest(grad_lib),
+                fwd_lib_sha256=file_digest(fwd_lib),
             )
             return bundle, None
         except Exception as exc:
@@ -884,23 +769,6 @@ def build_fast_cuda_policy_info(
         "active": False,
         "fallback_reason": str(fallback_reason or "fast_cuda_unavailable"),
     }
-
-
-def resolve_fast_cuda_policy_info(
-    model_path: str | Path | None,
-    *,
-    model_name: str | None = None,
-    fast_cuda_dir: str | Path | None = None,
-    deterministic: bool = True,
-    profile: CudaRuntimeProfile | None = None,
-) -> dict[str, Any]:
-    """Resolve truthful effective_kernel_policy fast_cuda_info without creating CUDA handles."""
-    bundle, reason = try_resolve_verified_bundle(
-        model_path, model_name=model_name, fast_cuda_dir=fast_cuda_dir
-    )
-    return build_fast_cuda_policy_info(
-        bundle, fallback_reason=reason, deterministic=deterministic, profile=profile
-    )
 
 
 @dataclass(frozen=True)
@@ -1430,15 +1298,6 @@ class _SoftHybridSpec:
     profile_f32: np.ndarray      # [N, 31] float32
 
 
-@dataclass(frozen=True)
-class _PrefixBoundaryCacheEntry:
-    config_key: tuple[Any, ...]
-    diff_bytes: tuple[bytes, bytes, bytes]
-    rng_bytes: bytes
-    prev_pair: np.ndarray        # [N, N, 128] float32
-    prev_single: np.ndarray      # [N, 384] float32
-
-
 class CudaRuntime:
     """Run either CUDA profile and load the prefix engine on demand."""
 
@@ -1490,7 +1349,7 @@ class CudaRuntime:
 
         self._tpl_cache: OrderedDict[Any, tuple[PackedTemplatePass, ...]] = OrderedDict()
         self._carrier_cache: OrderedDict[Any, PackedCarrier] = OrderedDict()
-        self._prefix_cache: dict[str, _PrefixBoundaryCacheEntry] = {}
+        self._cache_epoch: int = 0
         self._traced_ctx: dict[int, Any] = {}
         self._next_traced_call_id: int = 1
         self._traced_ctx_scopes: list[set[int]] = []
@@ -1601,8 +1460,7 @@ class CudaRuntime:
         *,
         recycles: int,
         rng_seed_u64: int,
-        want_host_copy: bool,
-    ) -> tuple[_CFwdDeviceView, np.ndarray | None, np.ndarray | None]:
+    ) -> tuple[_CFwdDeviceView, np.ndarray, np.ndarray]:
         """Run R detached prefix passes at the selected prefix precision."""
         self._bind_fwd_carrier(carrier)
         assert self._fwd_lib is not None
@@ -1644,11 +1502,11 @@ class CudaRuntime:
             check_finite=1,
             compute_distogram_even_if_null=0,
             preserve_prev_in_device_view=0,
-            sync_device_outputs=1 if want_host_copy else 0,
+            sync_device_outputs=1,
             strict_distogram_f32=1,
         )
-        host_pair = np.empty((N, N, 128), dtype=np.float32) if want_host_copy else None
-        host_single = np.empty((N, 384), dtype=np.float32) if want_host_copy else None
+        host_pair = np.empty((N, N, 128), dtype=np.float32)
+        host_single = np.empty((N, 384), dtype=np.float32)
         outs = _CFwdOutputs(
             struct_size=C.sizeof(_CFwdOutputs),
             memory_space=int(MemorySpace.HOST),
@@ -1674,9 +1532,9 @@ class CudaRuntime:
     def get_or_build_carrier_and_hybrid(
         self,
         *,
-        aux_key: Any,
-        atom_map_digest: str,
-        identity_digest: str,
+        aux_key: object,
+        atoms_key: object,
+        identity_key: object,
         aux_np: Mapping[str, np.ndarray],
         atoms_np: Mapping[str, np.ndarray],
         identity_np: Mapping[str, np.ndarray],
@@ -1690,7 +1548,7 @@ class CudaRuntime:
         recycles: int = 0,
     ) -> tuple[PackedCarrier, _SoftHybridSpec]:
         with self._lock:
-            tpl_cache_key = (aux_key, identity_digest)
+            tpl_cache_key = (aux_key, identity_key)
             tpasses = self._tpl_cache.get(tpl_cache_key)
             if tpasses is None:
                 tpasses = pack_template_passes_from_aux(
@@ -1717,12 +1575,9 @@ class CudaRuntime:
             aatype_int = _as_i32(aatype_f32.argmax(axis=-1)).reshape(N)
             profile_arr = _as_f32(profile_f32).reshape(N, RESTYPE_WIDTH)
             fixed_mask = dmask == 0
-            fixed_h = hashlib.sha256()
-            fixed_h.update(np.ascontiguousarray(fixed_mask, dtype=np.uint8).tobytes())
-            fixed_h.update(np.ascontiguousarray(aatype_int[fixed_mask], dtype=np.int32).tobytes())
-            fixed_h.update(np.ascontiguousarray(profile_arr[fixed_mask], dtype=np.float32).tobytes())
-            fixed_carrier_digest = fixed_h.digest()
-            ckey = (aux_key, atom_map_digest, identity_digest, msa_sel_bytes, fixed_carrier_digest)
+            # aux_key fixes the mask. Only fixed values are baked into the carrier.
+            ckey = (aux_key, atoms_key, identity_key, msa_sel_bytes,
+                    aatype_int[fixed_mask].tobytes(), profile_arr[fixed_mask].tobytes())
             carrier = self._carrier_cache.get(ckey)
             if carrier is None:
                 carrier = build_packed_carrier(
@@ -1792,21 +1647,14 @@ class CudaRuntime:
         hyb: _SoftHybridSpec,
         *,
         recycles: int,
-        state_id: str,
-        prefix_config_key: tuple[Any, ...],
-        diff_bytes: tuple[bytes, bytes, bytes],
-        rng_bytes: bytes,
         rng_seed_u64: int,
-        enable_cross_step_prefix: bool,
-        prefix_stats: dict[str, int] | None,
         detached_prefix_in: tuple[np.ndarray, np.ndarray] | None = None,
-        detached_prefix_out: list[Any] | None = None,
     ) -> tuple[np.ndarray, int, tuple[np.ndarray, np.ndarray] | None]:
         """Run any prefix recycles and save activations for the final pass.
 
         The selected final-pass precision also applies to the backward pass.
 
-        Returns ``(logits_full [N,N,64], saved_generation, cached_prev_host_or_none)``.
+        Returns ``(logits_full [N,N,64], saved_generation, prev_host_or_none)``.
         """
         with self._lock:
             N = carrier.tokens
@@ -1817,89 +1665,23 @@ class CudaRuntime:
                 prev_pair_dtype=int(PairDtype.NONE),
             )
             used_prev_host: tuple[np.ndarray, np.ndarray] | None = None
-            keep_prev: list[Any] = []
 
-            if recycles > 0:
-                if detached_prefix_in is not None:
-                    if prefix_stats is not None:
-                        prefix_stats["same_step_bypasses"] += 1
-                    pp, ps = detached_prefix_in
-                    used_prev_host = (pp, ps)
-                else:
-                    diff_finite = bool(
-                        np.all(np.isfinite(hyb.aatype_f32))
-                        and np.all(np.isfinite(hyb.profile_f32))
-                        and np.all(np.isfinite(hyb.msa_feat))
-                    )
-                    hit_entry: _PrefixBoundaryCacheEntry | None = None
-                    if enable_cross_step_prefix and diff_finite:
-                        ent = self._prefix_cache.get(state_id)
-                        if (
-                            ent is not None
-                            and ent.config_key == prefix_config_key
-                            and ent.diff_bytes == diff_bytes
-                            and ent.rng_bytes == rng_bytes
-                        ):
-                            hit_entry = ent
-                    elif enable_cross_step_prefix and not diff_finite:
-                        self._prefix_cache.pop(state_id, None)
-                        if prefix_stats is not None:
-                            prefix_stats["non_finite_rejects"] += 1
-                    if hit_entry is not None:
-                        if prefix_stats is not None:
-                            prefix_stats["hits"] += 1
-                        used_prev_host = (hit_entry.prev_pair, hit_entry.prev_single)
-                        if detached_prefix_out is not None:
-                            detached_prefix_out.clear()
-                            detached_prefix_out.append(used_prev_host)
-                    else:
-                        if prefix_stats is not None:
-                            prefix_stats["misses"] += 1
-                        # Always fetch host copy on recycles > 0 so joint-mode fallback
-                        # and cross-step/same-step reuse always see the exact same prefix.
-                        want_host = True
-                        dv, hp, hs = self._run_prefix_recycles(
-                            carrier,
-                            hyb,
-                            recycles=recycles,
-                            rng_seed_u64=rng_seed_u64,
-                            want_host_copy=want_host,
-                        )
-                        prev_c = _CGradPrevState(
-                            struct_size=C.sizeof(_CGradPrevState),
-                            memory_space=int(MemorySpace.DEVICE),
-                            tokens=N,
-                            prev_pair_dtype=int(dv.pair_dtype),
-                            prev_pair=dv.pair,
-                            prev_single=dv.single,
-                        )
-                        if want_host and hp is not None and hs is not None:
-                            used_prev_host = (hp, hs)
-                            if enable_cross_step_prefix and diff_finite and np.all(np.isfinite(hp)) and np.all(np.isfinite(hs)):
-                                self._prefix_cache[state_id] = _PrefixBoundaryCacheEntry(
-                                    config_key=prefix_config_key,
-                                    diff_bytes=diff_bytes,
-                                    rng_bytes=rng_bytes,
-                                    prev_pair=hp,
-                                    prev_single=hs,
-                                )
-                                if prefix_stats is not None:
-                                    prefix_stats["stores"] += 1
-                            if detached_prefix_out is not None:
-                                detached_prefix_out.clear()
-                                detached_prefix_out.append(used_prev_host)
-
-                if used_prev_host is not None and prev_c.prev_pair_dtype == int(PairDtype.NONE):
-                    pp, ps = used_prev_host
-                    keep_prev.extend((pp, ps))
-                    prev_c = _CGradPrevState(
-                        struct_size=C.sizeof(_CGradPrevState),
-                        memory_space=int(MemorySpace.HOST),
-                        tokens=N,
-                        prev_pair_dtype=int(PairDtype.F32),
-                        prev_pair=pp.ctypes.data,
-                        prev_single=_f32_p(ps),
-                    )
+            if recycles > 0 and detached_prefix_in is None:
+                # Use the device result directly. Keep the host copy for a same-step replay.
+                dv, pair, single = self._run_prefix_recycles(
+                    carrier, hyb, recycles=recycles, rng_seed_u64=rng_seed_u64,
+                )
+                used_prev_host = pair, single
+                prev_c.memory_space = int(MemorySpace.DEVICE)
+                prev_c.prev_pair_dtype = int(dv.pair_dtype)
+                prev_c.prev_pair = dv.pair
+                prev_c.prev_single = dv.single
+            elif recycles > 0:
+                used_prev_host = detached_prefix_in
+                pair, single = used_prev_host
+                prev_c.prev_pair_dtype = int(PairDtype.F32)
+                prev_c.prev_pair = pair.ctypes.data
+                prev_c.prev_single = _f32_p(single)
 
             self._bind_grad_carrier(carrier)
             soft = self._build_soft_struct(hyb)
@@ -1925,7 +1707,6 @@ class CudaRuntime:
                 ),
                 "hl_grad_forward_save",
             )
-            _ = keep_prev
             gen = int(self._grad_readiness().saved_generation)
             return logits, gen, used_prev_host
 
@@ -1953,18 +1734,13 @@ class CudaRuntime:
             )
         with self._lock:
             dl = _as_f32(d_logits_full)
-            K = int(hyb.design_tokens.size)
-            g_p20 = np.empty((K, PSEUDO20_WIDTH), dtype=np.float32) if K > 0 else None
             g_pseudo = np.empty((N, RESTYPE_WIDTH), dtype=np.float32)
-            g_prof = np.empty((N, RESTYPE_WIDTH), dtype=np.float32)
             g_tf = np.empty((N, TARGET_FEAT_WIDTH), dtype=np.float32)
             out = _CGradOutputs(
                 struct_size=C.sizeof(_CGradOutputs),
                 memory_space=int(MemorySpace.HOST),
-                design_count=K,
-                grad_pseudo20=_f32_p(g_p20),
+                design_count=int(hyb.design_tokens.size),
                 grad_pseudo_full=_f32_p(g_pseudo),
-                grad_profile_full=_f32_p(g_prof),
                 grad_target_feat=_f32_p(g_tf),
             )
             opts = _CGradRunOptions(
@@ -2038,10 +1814,6 @@ class CudaRuntime:
                 d_msa[dt, :RESTYPE_WIDTH] = g_pseudo[dt, :RESTYPE_WIDTH] - d_aa[dt, :RESTYPE_WIDTH]
             return d_aa, d_msa, d_prof
 
-    def cached_prefix_states(self) -> list[str]:
-        with self._lock:
-            return sorted(self._prefix_cache.keys())
-
     def register_traced_ctx(self, record: Any) -> int:
         with self._lock:
             cid = self._next_traced_call_id
@@ -2076,30 +1848,25 @@ class CudaRuntime:
                             del self._traced_ctx_scopes[idx]
                             break
 
-    @property
-    def runtime_key(self) -> tuple[Any, ...]:
+    def matches(self, bundle: VerifiedFastCudaBundle, profile: CudaRuntimeProfile) -> bool:
+        """Only lend a runtime with matching weights, libraries, device and precision."""
         return (
-            self.bundle.checkpoint_sha256,
-            self.bundle.manifest_sha256,
-            self.bundle.grad_lib_sha256,
-            self.bundle.fwd_lib_sha256,
-            int(self.device_id),
-            int(self.msa_cap),
-            bool(self.deterministic),
-            self.fwd_precision.name,
-            self.grad_precision.name,
-            bool(self.allow_cuda_graph),
-            bool(self.template_gradient),
+            not self._closed and self.device_id == 0 and self.msa_cap == 1024
+            and self.bundle.checkpoint_sha256 == bundle.checkpoint_sha256
+            and self.bundle.manifest_sha256 == bundle.manifest_sha256
+            and self.bundle.grad_lib_sha256 == bundle.grad_lib_sha256
+            and self.bundle.fwd_lib_sha256 == bundle.fwd_lib_sha256
+            and self.deterministic == profile.deterministic
+            and self.fwd_precision == profile.fwd_precision
+            and self.grad_precision == profile.grad_precision
+            and self.allow_cuda_graph == profile.allow_cuda_graph
+            and self.template_gradient == profile.template_gradient
         )
 
     @property
     def has_fwd_engine(self) -> bool:
         with self._lock:
             return bool((not self._closed) and self._fwd_lib is not None and self._fwd_handle.value)
-
-    def clear_prefix_cache(self) -> None:
-        with self._lock:
-            self._prefix_cache.clear()
 
     def release_all_traced_ctx(self) -> int:
         with self._lock:
@@ -2119,21 +1886,11 @@ class CudaRuntime:
                     "hl_grad_release_saved",
                 )
 
-    def release_fwd_engine(self, *, trim_mempool: bool = True) -> bool:
-        """Destroy the lazy prefix TrunkForwardEngine while keeping grad weights resident."""
-        with self._lock:
-            if self._closed:
-                return False
-            released = False
-            self._prefix_cache.clear()
-            self._bound_fwd_carrier = None
-            if self._fwd_lib is not None and self._fwd_handle.value:
-                self._fwd_lib.hl_trunk_destroy(self._fwd_handle)
-                self._fwd_handle = C.c_void_p()
-                released = True
-            if released and trim_mempool:
-                trim_cuda_mempool(self.bundle.cuda_dir, self.device_id)
-            return released
+    def _destroy_fwd_handle(self) -> None:
+        self._bound_fwd_carrier = None
+        if self._fwd_lib is not None and self._fwd_handle.value:
+            self._fwd_lib.hl_trunk_destroy(self._fwd_handle)
+            self._fwd_handle = C.c_void_p()
 
     def release_scratch(
         self,
@@ -2147,7 +1904,7 @@ class CudaRuntime:
         with self._lock:
             if self._closed:
                 return
-            self._prefix_cache.clear()
+            self._cache_epoch += 1
             if self._grad_handle.value:
                 self._check_grad(
                     self._grad_lib.hl_grad_release_scratch(self._grad_handle),
@@ -2160,10 +1917,7 @@ class CudaRuntime:
                     )
             self._bound_grad_carrier = None
             if release_fwd:
-                if self._fwd_lib is not None and self._fwd_handle.value:
-                    self._fwd_lib.hl_trunk_destroy(self._fwd_handle)
-                    self._fwd_handle = C.c_void_p()
-                self._bound_fwd_carrier = None
+                self._destroy_fwd_handle()
             elif self._fwd_lib is not None and self._fwd_handle.value:
                 self._check_fwd(
                     self._fwd_lib.hl_trunk_release_scratch(self._fwd_handle),
@@ -2186,19 +1940,16 @@ class CudaRuntime:
             if self._closed:
                 return
             self._closed = True
+            self._cache_epoch += 1
             self._traced_ctx.clear()
             self._traced_ctx_scopes.clear()
-            self._prefix_cache.clear()
             self._carrier_cache.clear()
             self._tpl_cache.clear()
             self._bound_grad_carrier = None
-            self._bound_fwd_carrier = None
             if self._grad_handle.value:
                 self._grad_lib.hl_grad_destroy(self._grad_handle)
                 self._grad_handle = C.c_void_p()
-            if self._fwd_lib is not None and self._fwd_handle.value:
-                self._fwd_lib.hl_trunk_destroy(self._fwd_handle)
-                self._fwd_handle = C.c_void_p()
+            self._destroy_fwd_handle()
             trim_cuda_mempool(self.bundle.cuda_dir, self.device_id)
 
     def __del__(self) -> None:

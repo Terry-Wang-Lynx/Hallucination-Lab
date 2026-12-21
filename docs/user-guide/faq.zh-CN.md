@@ -89,7 +89,6 @@ hl status runs/my-run
 | TOML 设置、输入文件或后端被修改 | 恢复原配置/输入，或不带 `--resume` 开启一次新运行。 |
 | 仍有进程在写入该目录（`Liveness alive`） | 等待当前进程结束。 |
 | 原运行使用了内存中的 Python 回调 | 续跑要求可导入的 `ExtensionRef` 扩展，见 [Python API](../reference/api.zh-CN.md)。 |
-| 底层 `hallucination-lab` / 批处理报错（`INTEGRITY` 退出 `4`、`DESTINATION` 退出 `3`、`CONFIG` 退出 `2`） | 在原目录路径续跑（不要移动目录）、保持同一批次目录只有一个写入进程、核对快照哈希，并保证展开后的 `task_id` 不超过 128 字符。见[命令行参考](../reference/cli.zh-CN.md)。 |
 
 ## Final 和 Best 完全一样正常吗？
 
@@ -116,7 +115,7 @@ hl status runs/my-run
 ## GPU 显存不足（OOM）
 
 - **单次运行**：在较大复合物上，Native JAX（`--backend native`）即使开启 `remat_pairformer = true` 和 `remat_recycle = true` 也可能显存不足；可用时优先使用默认 `auto` / `cuda` 后端，见[参数参考](../reference/parameters.zh-CN.md)。
-- **混合 JAX 与 CUDA 的底层批处理**（`hallucination-lab batch`）：若进程尚未导入 `jax` 且未设置 `XLA_PYTHON_CLIENT_ALLOCATOR`，`batch` 会自动将其设为 `platform` 以便任务间归还显存。若已提前导入 `jax` 或设置了其他分配器，请在新进程中运行或提前设置 `XLA_PYTHON_CLIENT_ALLOCATOR=platform`，或将纯 CUDA 与纯 JAX 队列分开运行。见[命令行参考](../reference/cli.zh-CN.md)。
+- **混用 JAX 与 CUDA 的顺序批处理**（`hl run` 或共用 `ResidentRuntime`）：启动 Python 前设置 `XLA_PYTHON_CLIENT_PREALLOCATE=false`（或 `XLA_PYTHON_CLIENT_ALLOCATOR=platform`）以便任务间归还显存，或将 CUDA 与 JAX 任务分次运行。见 [Python API](../reference/api.zh-CN.md)。
 
 ## 相同种子在不同缓存或后端下结果略有差异
 
@@ -125,7 +124,9 @@ hl status runs/my-run
 
 ## 不支持的输入
 
-任务配置支持 20 种标准未修饰氨基酸、单分子 `.sdf` 文件（仅读取分子图与立体信息，不支持多记录 SDF、断开片段、三维坐标和附加属性）、`ccd:代码`、`smiles:...`、`user_ccd`，以及在完整 `version = 1` 配置中提供用户 MSA 和模板。见[任务配置](inputs.zh-CN.md)和[参数参考](../reference/parameters.zh-CN.md)。
+任务配置支持 20 种标准未修饰氨基酸、单分子 `.sdf` 文件、`ccd:代码`、`smiles:...`、`user_ccd`，以及在完整 `version = 1` 配置中提供用户 MSA 和模板。见[任务配置](inputs.zh-CN.md)和[参数参考](../reference/parameters.zh-CN.md)。
+
+`.sdf` 文件应只含一条记录，且分子各部分相连。只读取分子图与立体信息，忽略三维坐标和附加属性。
 
 ---
 

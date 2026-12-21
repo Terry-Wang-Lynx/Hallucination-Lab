@@ -9,19 +9,17 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import sys
+from functools import partial
 from types import MappingProxyType
 from typing import Any, Literal, Mapping, Sequence, get_args
 
 from hallucination_lab.contracts import (
     AtomicFeatureMode,
     BiasPlacement,
-    Diagnostic,
     DiscreteProjectionMode,
     ErrorCode,
-    HallucinationLabError,
-    HardDecision,
     RecycleGradMode,
-    SCHEMA_VERSION,
     ScheduleProtocol,
     ScheduleState,
     SeqChannelSource,
@@ -30,8 +28,12 @@ from hallucination_lab.contracts import (
     SteBackend,
     StepObs,
     VarId,
-    sha256_canonical_json,
 )
+from hallucination_lab.contracts.base import make_error
+
+_advance_error = partial(make_error, ErrorCode.CONTRACT, "schedule.advance")
+
+_schedule_error = partial(make_error, ErrorCode.CONTRACT, "schedule")
 
 CurveKind = Literal["constant", "linear", "quadratic_decay", "cosine", "exponential"]
 EndpointConvention = Literal["zero_to_one", "colabdesign_1based", "switchcraft_0based"]
@@ -39,151 +41,14 @@ TerminalRule = Literal["last_phase_end", "explicit"]
 
 
 def _is_finite_number(value: Any) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
-def _canonicalize_for_digest(value: Any) -> Any:
-    """Convert arbitrary JSON-like or array-like values to canonical JSON data without NumPy/JAX."""
-    if value is None or isinstance(value, (bool, int, str)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.EXECUTION,
-                    phase="schedule.digest",
-                    impact="Non-finite schedule value cannot be digested.",
-                    message=f"Non-finite float in schedule state: {value!r}.",
-                )
-            )
-        return value
-    if isinstance(value, Mapping):
-        return {str(k): _canonicalize_for_digest(value[k]) for k in sorted(value, key=str)}
-    if isinstance(value, (list, tuple)):
-        return [_canonicalize_for_digest(v) for v in value]
-    if hasattr(value, "tolist"):
-        return {
-            "__array__": True,
-            "shape": list(getattr(value, "shape", ())),
-            "dtype": str(getattr(value, "dtype", "")),
-            "data": _canonicalize_for_digest(value.tolist()),
-        }
-    raise HallucinationLabError(
-        Diagnostic(
-            code=ErrorCode.CONTRACT,
-            phase="schedule.digest",
-            impact="Schedule state contains non-serializable value.",
-            message=f"Unsupported value type in schedule state: {type(value).__name__}.",
-        )
-    )
-
-
-def _serialize_rep_scalars(rp: SeqRepresentationParams) -> dict[str, Any]:
-    """The snapshot stores arrays separately. Its digest also covers those arrays."""
-    return {
-        "mode": rp.mode,
-        "alpha": float(rp.alpha),
-        "temperature": float(rp.temperature),
-        "soft_weight": float(rp.soft_weight),
-        "hard_weight": float(rp.hard_weight),
-        "bias_placement": rp.bias_placement,
-        "discrete_projection_mode": rp.discrete_projection_mode,
-        "ste_backend": rp.ste_backend,
-        "logits_mask_zero": bool(rp.logits_mask_zero),
-        "token_seq_source": rp.token_seq_source,
-        "msa_query_source": rp.msa_query_source,
-        "profile_source": rp.profile_source,
-        "msa_query_grad": bool(rp.msa_query_grad),
-        "profile_grad": bool(rp.profile_grad),
-    }
-
-
-def compute_schedule_state_digest(
-    *,
-    step_index: int,
-    total_steps: int,
-    is_terminal: bool,
-    phase_id: str,
-    rep_params: SeqRepresentationParams,
-    atomic_feature_mode: AtomicFeatureMode,
-    recycle_count: int,
-    recycle_grad_mode: RecycleGradMode,
-    loss_params: Mapping[str, Any],
-    opt_params: Mapping[str, Any],
-    internal_state: Mapping[str, Any],
-    version: int = SCHEMA_VERSION,
-) -> str:
-    """Compute a deterministic SHA-256 digest of a ``ScheduleState``."""
-    payload = {
-        "version": version,
-        "step_index": step_index,
-        "total_steps": total_steps,
-        "is_terminal": is_terminal,
-        "phase_id": phase_id,
-        "rep_params": {
-            **_serialize_rep_scalars(rep_params),
-            "aa_bias": _canonicalize_for_digest(rep_params.aa_bias),
-            "allowed_aa_mask": _canonicalize_for_digest(rep_params.allowed_aa_mask),
-        },
-        "atomic_feature_mode": atomic_feature_mode,
-        "recycle_count": recycle_count,
-        "recycle_grad_mode": recycle_grad_mode,
-        "loss_params": _canonicalize_for_digest(loss_params),
-        "opt_params": _canonicalize_for_digest(opt_params),
-        "internal_state": _canonicalize_for_digest(internal_state),
-    }
-    return sha256_canonical_json(payload)
-
-
-def make_schedule_state(
-    *,
-    step_index: int,
-    total_steps: int,
-    is_terminal: bool,
-    phase_id: str,
-    rep_params: SeqRepresentationParams,
-    atomic_feature_mode: AtomicFeatureMode,
-    recycle_count: int,
-    recycle_grad_mode: RecycleGradMode = "full",
-    loss_params: Mapping[str, Any] = (),  # type: ignore[assignment]
-    opt_params: Mapping[str, Any] = (),   # type: ignore[assignment]
-    internal_state: Mapping[str, Any] = (),  # type: ignore[assignment]
-) -> ScheduleState:
-    """Construct a validated ``ScheduleState`` with a populated ``schedule_digest``."""
-    lp = dict(loss_params) if loss_params else {}
-    op = dict(opt_params) if opt_params else {}
-    ist = dict(internal_state) if internal_state else {}
-    digest = compute_schedule_state_digest(
-        step_index=step_index,
-        total_steps=total_steps,
-        is_terminal=is_terminal,
-        phase_id=phase_id,
-        rep_params=rep_params,
-        atomic_feature_mode=atomic_feature_mode,
-        recycle_count=recycle_count,
-        recycle_grad_mode=recycle_grad_mode,
-        loss_params=lp,
-        opt_params=op,
-        internal_state=ist,
-    )
-    return ScheduleState(
-        step_index=step_index,
-        total_steps=total_steps,
-        is_terminal=is_terminal,
-        phase_id=phase_id,
-        rep_params=rep_params,
-        atomic_feature_mode=atomic_feature_mode,
-        recycle_count=recycle_count,
-        recycle_grad_mode=recycle_grad_mode,
-        loss_params=lp,
-        opt_params=op,
-        internal_state=ist,
-        schedule_digest=digest,
-    )
+def _interpolate(start: float, end: float, weight: float) -> float:
+    delta = end - start
+    if not math.isfinite(delta):  # Large opposite signs, so the weighted sum is safe.
+        return (1.0 - weight) * start + weight * end
+    return start + delta * weight
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -236,18 +101,38 @@ class ParamCurve:
             return s
         if u == 1.0:
             return e
-        if self.curve == "linear":
-            return s + (e - s) * u
-        if self.curve == "quadratic_decay":
-            return e + (s - e) * ((1.0 - u) ** 2)
-        if self.curve == "cosine":
-            return e + 0.5 * (s - e) * (1.0 + math.cos(math.pi * u))
         if self.curve == "exponential":
             ratio = e / s
-            if ratio == 0.0 or not math.isfinite(ratio):
-                return math.exp((1.0 - u) * math.log(s) + u * math.log(e))
-            return s * (ratio ** u)
-        raise ValueError(f"Unknown curve kind: {self.curve!r}.")
+            if ratio < sys.float_info.min or not math.isfinite(ratio):
+                value = math.exp((1.0 - u) * math.log(s) + u * math.log(e))
+            else:
+                value = s * (ratio**u)
+            # Rounding the ratio can push the product past a finite endpoint.
+            lo, hi = (s, e) if s < e else (e, s)
+            return min(hi, max(lo, value))
+
+        # Preserve ordinary rounding. Near an endpoint, compute the smaller
+        # weight directly if subtraction would lose half the significand.
+        small = math.sqrt(sys.float_info.epsilon)
+        if self.curve == "linear":
+            if 1.0 - u < small:
+                return _interpolate(e, s, 1.0 - u)
+            return _interpolate(s, e, u)
+        if self.curve == "quadratic_decay":
+            weight = (1.0 - u) ** 2
+            if 1.0 - weight < small:
+                return _interpolate(s, e, u * (2.0 - u))
+        elif self.curve == "cosine":
+            weight = 0.5 * (1.0 + math.cos(math.pi * u))
+            if 1.0 - weight < small:
+                # Squaring first can underflow even when the result is representable.
+                sine = math.sin(0.5 * math.pi * u)
+                return s + (e * sine - s * sine) * sine
+            if weight < small:
+                weight = math.sin(0.5 * math.pi * (1.0 - u)) ** 2
+        else:
+            raise ValueError(f"Unknown curve kind: {self.curve!r}.")
+        return _interpolate(e, s, weight)
 
     def evaluate(self, local_step: int, phase_steps: int) -> float:
         return self.eval_progress(self.progress_at(local_step, phase_steps))
@@ -291,68 +176,6 @@ def _freeze_spec_container(value: Any) -> Any:
     if type(value) is tuple:
         return tuple(_freeze_spec_container(v) for v in value)
     return value
-
-
-def _canonicalize_spec_value(value: Any) -> Any:
-    """Canonicalize full schedule specification values (including ParamCurve and array-likes)."""
-    if value is None or isinstance(value, (bool, int, str)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.EXECUTION,
-                    phase="schedule.spec_digest",
-                    impact="Non-finite schedule specification value cannot be digested.",
-                    message=f"Non-finite float in schedule specification: {value!r}.",
-                )
-            )
-        return value
-    if isinstance(value, ParamCurve):
-        return {
-            "__param_curve__": True,
-            "start": float(value.start),
-            "end": float(value.start if value.end is None else value.end),
-            "curve": value.curve,
-            "endpoint_convention": value.endpoint_convention,
-        }
-    if isinstance(value, SchedulePhaseSpec):
-        return value.to_spec_payload()
-    if isinstance(value, Mapping):
-        return {str(k): _canonicalize_spec_value(value[k]) for k in sorted(value, key=str)}
-    if isinstance(value, (list, tuple)):
-        return [_canonicalize_spec_value(v) for v in value]
-    if hasattr(value, "tolist"):
-        return {
-            "__array__": True,
-            "shape": list(getattr(value, "shape", ())),
-            "dtype": str(getattr(value, "dtype", "")),
-            "data": _canonicalize_spec_value(value.tolist()),
-        }
-    raise HallucinationLabError(
-        Diagnostic(
-            code=ErrorCode.CONTRACT,
-            phase="schedule.spec_digest",
-            impact="Schedule specification contains non-canonicalizable value.",
-            message=f"Unsupported value type in schedule specification: {type(value).__name__}.",
-        )
-    )
-
-
-def _canonicalize_float_or_curve(field_name: str, value: float | ParamCurve) -> Any:
-    if isinstance(value, ParamCurve):
-        return _canonicalize_spec_value(value)
-    if not _is_finite_number(value):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONFIG,
-                phase="schedule.spec_digest",
-                field=field_name,
-                impact="Schedule specification scalar must be finite.",
-                message=f"SchedulePhaseSpec.{field_name} must be finite float or ParamCurve, got {value!r}.",
-            )
-        )
-    return float(value)
 
 
 def _validate_step_counts(**counts: int) -> None:
@@ -399,60 +222,23 @@ class SchedulePhaseSpec:
             raise ValueError(f"SchedulePhaseSpec.steps must be an int >= 1, got {self.steps!r}.")
         if not isinstance(self.recycle_count, ParamCurve):
             _validate_step_counts(recycle_count=self.recycle_count)
-        if not isinstance(self.loss_params, Mapping):
-            raise ValueError(
-                f"SchedulePhaseSpec.loss_params must be a Mapping, got {type(self.loss_params).__name__}."
-            )
-        if not isinstance(self.opt_params, Mapping):
-            raise ValueError(
-                f"SchedulePhaseSpec.opt_params must be a Mapping, got {type(self.opt_params).__name__}."
-            )
-        object.__setattr__(self, "loss_params", _freeze_spec_container(self.loss_params))
-        object.__setattr__(self, "opt_params", _freeze_spec_container(self.opt_params))
-        if isinstance(self.aa_bias, Mapping):
-            object.__setattr__(self, "aa_bias", MappingProxyType(dict(self.aa_bias)))
-        if self.allowed_aa_mask is not None:
-            if not isinstance(self.allowed_aa_mask, Mapping):
-                raise ValueError(
-                    "SchedulePhaseSpec.allowed_aa_mask must be Mapping | None, "
-                    f"got {type(self.allowed_aa_mask).__name__}."
-                )
-            object.__setattr__(self, "allowed_aa_mask", MappingProxyType(dict(self.allowed_aa_mask)))
-
-    def to_spec_payload(self) -> dict[str, Any]:
-        """Return canonical JSON-serializable payload covering ALL phase configuration fields."""
-        return {
-            "phase_id": self.phase_id,
-            "steps": int(self.steps),
-            "mode": self.mode,
-            "alpha": _canonicalize_float_or_curve("alpha", self.alpha),
-            "temperature": _canonicalize_float_or_curve("temperature", self.temperature),
-            "soft_weight": _canonicalize_float_or_curve("soft_weight", self.soft_weight),
-            "hard_weight": _canonicalize_float_or_curve("hard_weight", self.hard_weight),
-            "atomic_feature_mode": self.atomic_feature_mode,
-            "recycle_count": _canonicalize_spec_value(self.recycle_count),
-            "recycle_grad_mode": self.recycle_grad_mode,
-            "bias_placement": self.bias_placement,
-            "discrete_projection_mode": self.discrete_projection_mode,
-            "ste_backend": self.ste_backend,
-            "logits_mask_zero": bool(self.logits_mask_zero),
-            "token_seq_source": self.token_seq_source,
-            "msa_query_source": self.msa_query_source,
-            "profile_source": self.profile_source,
-            "msa_query_grad": bool(self.msa_query_grad),
-            "profile_grad": bool(self.profile_grad),
-            "aa_bias": _canonicalize_spec_value(self.aa_bias),
-            "allowed_aa_mask": _canonicalize_spec_value(self.allowed_aa_mask),
-            "learning_rate": (
-                None
-                if self.learning_rate is None
-                else _canonicalize_float_or_curve("learning_rate", self.learning_rate)
-            ),
-            "step_scale": _canonicalize_float_or_curve("step_scale", self.step_scale),
-            "temp_lr_scaling": bool(self.temp_lr_scaling),
-            "loss_params": _canonicalize_spec_value(self.loss_params),
-            "opt_params": _canonicalize_spec_value(self.opt_params),
-        }
+        for name in ("loss_params", "opt_params"):
+            value = getattr(self, name)
+            if not isinstance(value, Mapping):
+                raise ValueError(f"{name} must be a mapping.")
+            object.__setattr__(self, name, _freeze_spec_container(value))
+        for name in ("allowed_aa_mask", "aa_bias"):
+            value = getattr(self, name)
+            if isinstance(value, Mapping):
+                object.__setattr__(self, name, MappingProxyType(dict(value)))
+        if self.allowed_aa_mask is not None and not isinstance(self.allowed_aa_mask, Mapping):
+            raise ValueError("allowed_aa_mask must be a mapping.")
+        for name in ("alpha", "temperature", "soft_weight", "hard_weight", "step_scale", "learning_rate"):
+            value = getattr(self, name)
+            if name == "learning_rate" and value is None:
+                continue
+            if not isinstance(value, ParamCurve) and not _is_finite_number(value):
+                raise ValueError(f"{name} must be a finite number or ParamCurve.")
 
     def evaluate_state(
         self,
@@ -502,7 +288,7 @@ class SchedulePhaseSpec:
             lr_v = float(_eval_value(self.learning_rate, local_step, self.steps, terminal=is_terminal))
             opt_p.setdefault("learning_rate", lr_v)
 
-        return make_schedule_state(
+        return ScheduleState(
             step_index=step_index,
             total_steps=total_steps,
             is_terminal=is_terminal,
@@ -532,67 +318,10 @@ class PhasedSchedule(ScheduleProtocol):
         self._terminal_spec = terminal_spec
         self._total_steps = sum(p.steps for p in self._phases)
 
-        if self._total_steps == 0:
-            if terminal_spec is None:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONFIG,
-                        phase="schedule",
-                        field="terminal_spec",
-                        impact="Zero-step schedule requires explicit terminal_spec to define S_0.",
-                        message="When phases is empty (total_steps == 0), terminal_spec must be provided.",
-                    )
-                )
-        elif terminal_rule == "explicit" and terminal_spec is None:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONFIG,
-                    phase="schedule",
-                    field="terminal_spec",
-                    impact="Explicit terminal_rule requires terminal_spec.",
-                    message="terminal_rule=explicit requires non-None terminal_spec.",
-                )
-            )
-
-        if self._terminal_rule not in ("last_phase_end", "explicit"):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONFIG,
-                    phase="schedule",
-                    field="terminal_rule",
-                    impact="Unsupported PhasedSchedule terminal_rule.",
-                    message=f"terminal_rule must be 'last_phase_end' or 'explicit', got {self._terminal_rule!r}.",
-                )
-            )
-        for idx, p in enumerate(self._phases):
-            if not isinstance(p, SchedulePhaseSpec):
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.CONTRACT,
-                        phase="schedule",
-                        field=f"phases[{idx}]",
-                        impact="PhasedSchedule phases must be SchedulePhaseSpec records.",
-                        message=f"Expected SchedulePhaseSpec at phases[{idx}], got {type(p).__name__}.",
-                    )
-                )
-        if self._terminal_spec is not None and not isinstance(self._terminal_spec, SchedulePhaseSpec):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="schedule",
-                    field="terminal_spec",
-                    impact="PhasedSchedule.terminal_spec must be SchedulePhaseSpec | None.",
-                    message=f"Expected SchedulePhaseSpec, got {type(self._terminal_spec).__name__}.",
-                )
-            )
-
-        # Precompute phase start boundaries for O(P) lookup.
-        self._boundaries: list[tuple[int, int, SchedulePhaseSpec]] = []
-        cursor = 0
-        for p in self._phases:
-            self._boundaries.append((cursor, cursor + p.steps, p))
-            cursor += p.steps
-        self._spec_digest: str = self.compute_spec_digest()
+        if terminal_rule not in ("last_phase_end", "explicit"):
+            raise ValueError(f"Unknown terminal_rule {terminal_rule!r}.")
+        if (not self._phases or terminal_rule == "explicit") and terminal_spec is None:
+            raise ValueError("A zero-step schedule or explicit terminal rule needs a terminal_spec.")
 
     @property
     def total_steps(self) -> int:
@@ -610,138 +339,40 @@ class PhasedSchedule(ScheduleProtocol):
     def terminal_spec(self) -> SchedulePhaseSpec | None:
         return self._terminal_spec
 
-    @property
-    def spec_digest(self) -> str:
-        """Full-configuration SHA-256 identity (distinct from per-step ScheduleState.schedule_digest)."""
-        return self._spec_digest
-
-    def compute_spec_digest(self) -> str:
-        """Recompute deterministic SHA-256 spec identity over ALL PhasedSchedule configuration."""
-        return sha256_canonical_json({
-            "kind": "PhasedSchedule",
-            "version": SCHEMA_VERSION,
-            "total_steps": self._total_steps,
-            "terminal_rule": self._terminal_rule,
-            "phases": [p.to_spec_payload() for p in self._phases],
-            "terminal_spec": (
-                None if self._terminal_spec is None else self._terminal_spec.to_spec_payload()
-            ),
-        })
-
-    def verify_spec_digest(self) -> str:
-        """Verify that ``spec_digest`` matches the live full configuration of this schedule."""
-        expected = self.compute_spec_digest()
-        if self._spec_digest != expected:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase="schedule.spec_digest",
-                    field="schedule.spec_digest",
-                    impact="PhasedSchedule configuration changed or spec_digest was tampered.",
-                    message=(
-                        f"PhasedSchedule.spec_digest mismatch: got {self._spec_digest!r}, "
-                        f"expected {expected!r}."
-                    ),
-                )
-            )
-        return expected
-
     def state_at(self, step_index: int) -> ScheduleState:
-        """Evaluate ``ScheduleState`` at any integer ``k`` in closed interval ``[0, N]``."""
-        if not isinstance(step_index, int) or isinstance(step_index, bool):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="schedule",
-                    field="step_index",
-                    impact="Schedule step_index must be an integer.",
-                    message=f"step_index must be int, got {step_index!r}.",
-                )
-            )
-        if not (0 <= step_index <= self._total_steps):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="schedule",
-                    field="step_index",
-                    impact="Requested step outside closed schedule interval [0, N].",
-                    message=f"step_index={step_index} outside closed interval [0, {self._total_steps}].",
-                )
-            )
-        if step_index == self._total_steps:
-            if self._terminal_spec is not None and (
-                self._terminal_rule == "explicit" or self._total_steps == 0
-            ):
-                spec = self._terminal_spec
-                return spec.evaluate_state(
-                    step_index=step_index,
-                    total_steps=self._total_steps,
-                    local_step=spec.steps - 1,
-                    is_terminal=True,
-                    internal_state={"terminal_rule": "explicit"},
-                )
-            last_phase = self._phases[-1]
-            return last_phase.evaluate_state(
+        if type(step_index) is not int or not 0 <= step_index <= self.total_steps:
+            raise _schedule_error("step_index", f"Expected an integer in [0, {self.total_steps}].")
+        if step_index == self.total_steps:
+            explicit = self.terminal_rule == "explicit" or not self.phases
+            spec = self.terminal_spec if explicit else self.phases[-1]
+            return spec.evaluate_state(
                 step_index=step_index,
-                total_steps=self._total_steps,
-                local_step=last_phase.steps - 1,
+                total_steps=self.total_steps,
+                local_step=spec.steps - 1,
                 is_terminal=True,
-                internal_state={"terminal_rule": "last_phase_end"},
+                internal_state={"terminal_rule": "explicit" if explicit else "last_phase_end"},
             )
 
-        for start, end, phase in self._boundaries:
-            if start <= step_index < end:
+        local = step_index
+        for phase in self.phases:
+            if local < phase.steps:
                 return phase.evaluate_state(
                     step_index=step_index,
-                    total_steps=self._total_steps,
-                    local_step=step_index - start,
+                    total_steps=self.total_steps,
+                    local_step=local,
                     is_terminal=False,
                 )
-        raise AssertionError("Unreachable phase boundary lookup.")  # pragma: no cover
+            local -= phase.steps
+        raise AssertionError("Invalid phase boundaries.")
 
     def initial_state(self) -> ScheduleState:
         return self.state_at(0)
 
     def advance(self, prev_state: ScheduleState, obs: StepObs | None = None) -> ScheduleState:
-        if prev_state.total_steps != self._total_steps:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase="schedule.advance",
-                    field="total_steps",
-                    impact="ScheduleState does not belong to this schedule.",
-                    message=(
-                        f"ScheduleState.total_steps={prev_state.total_steps} != "
-                        f"schedule.total_steps={self._total_steps}."
-                    ),
-                )
-            )
-        if prev_state.is_terminal or prev_state.step_index >= self._total_steps:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="schedule.advance",
-                    field="step_index",
-                    impact="Cannot advance schedule past terminal state k=N.",
-                    message=(
-                        f"Cannot advance terminal ScheduleState at step_index={prev_state.step_index} "
-                        f"(total_steps={self._total_steps})."
-                    ),
-                )
-            )
+        if prev_state.total_steps != self.total_steps or prev_state.is_terminal:
+            raise _advance_error("prev_state", "Expected an active state of this schedule.")
         if obs is not None and obs.step_index != prev_state.step_index:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="schedule.advance",
-                    field="obs.step_index",
-                    impact="Next schedule state S_{t+1} may only depend on observation at step <= t.",
-                    message=(
-                        f"Causal violation: obs.step_index={obs.step_index} does not match "
-                        f"prev_state.step_index={prev_state.step_index}."
-                    ),
-                )
-            )
+            raise _advance_error("obs.step_index", "Observation must match the current step.")
         return self.state_at(prev_state.step_index + 1)
 
 
@@ -775,70 +406,10 @@ class AdaptivePlateauSchedule(ScheduleProtocol):
         self._decay_factor = float(decay_factor)
         self._min_lr_multiplier = float(min_lr_multiplier)
         self._min_delta = float(min_delta)
-        self._spec_digest: str | None = self.compute_spec_digest()
 
     @property
     def total_steps(self) -> int:
         return self._base.total_steps
-
-    @property
-    def base_schedule(self) -> ScheduleProtocol:
-        return self._base
-
-    @property
-    def patience(self) -> int:
-        return self._patience
-
-    @property
-    def decay_factor(self) -> float:
-        return self._decay_factor
-
-    @property
-    def min_lr_multiplier(self) -> float:
-        return self._min_lr_multiplier
-
-    @property
-    def min_delta(self) -> float:
-        return self._min_delta
-
-    @property
-    def spec_digest(self) -> str | None:
-        """Full-configuration SHA-256 identity, or ``None`` if wrapped base lacks verifiable identity."""
-        return self._spec_digest
-
-    def compute_spec_digest(self) -> str | None:
-        """Recompute deterministic spec identity over wrapped base + all adaptive parameters."""
-        base_digest = get_schedule_spec_digest(self._base, phase="schedule.spec_digest")
-        if base_digest is None:
-            return None
-        return sha256_canonical_json({
-            "kind": "AdaptivePlateauSchedule",
-            "version": SCHEMA_VERSION,
-            "total_steps": int(self._base.total_steps),
-            "base_schedule_spec_digest": base_digest,
-            "patience": self._patience,
-            "decay_factor": self._decay_factor,
-            "min_lr_multiplier": self._min_lr_multiplier,
-            "min_delta": self._min_delta,
-        })
-
-    def verify_spec_digest(self) -> str | None:
-        """Verify that ``spec_digest`` matches the live configuration of this adaptive schedule."""
-        expected = self.compute_spec_digest()
-        if self._spec_digest != expected:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase="schedule.spec_digest",
-                    field="schedule.spec_digest",
-                    impact="AdaptivePlateauSchedule configuration changed or spec_digest was tampered.",
-                    message=(
-                        f"AdaptivePlateauSchedule.spec_digest mismatch: got {self._spec_digest!r}, "
-                        f"expected {expected!r}."
-                    ),
-                )
-            )
-        return expected
 
     def _wrap_state(
         self,
@@ -852,19 +423,8 @@ class AdaptivePlateauSchedule(ScheduleProtocol):
         opt_p["adaptive_lr_multiplier"] = lr_mult
         merged_internal = dict(base_state.internal_state)
         merged_internal["adaptive_plateau"] = dict(adaptive_internal)
-        return make_schedule_state(
-            step_index=base_state.step_index,
-            total_steps=base_state.total_steps,
-            is_terminal=base_state.is_terminal,
-            phase_id=base_state.phase_id,
-            rep_params=base_state.rep_params,
-            atomic_feature_mode=base_state.atomic_feature_mode,
-            recycle_count=base_state.recycle_count,
-            recycle_grad_mode=base_state.recycle_grad_mode,
-            loss_params=base_state.loss_params,
-            opt_params=opt_p,
-            internal_state=merged_internal,
-        )
+
+        return dataclasses.replace(base_state, opt_params=opt_p, internal_state=merged_internal)
 
     def initial_state(self) -> ScheduleState:
         base_s0 = self._base.initial_state()
@@ -877,51 +437,15 @@ class AdaptivePlateauSchedule(ScheduleProtocol):
         return self._wrap_state(base_s0, adaptive)
 
     def advance(self, prev_state: ScheduleState, obs: StepObs | None = None) -> ScheduleState:
-        if prev_state.is_terminal or prev_state.step_index >= self.total_steps:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="schedule.advance",
-                    field="step_index",
-                    impact="Cannot advance terminal adaptive schedule.",
-                    message=f"Cannot advance past terminal step {prev_state.step_index}.",
-                )
-            )
-        if obs is not None and obs.step_index != prev_state.step_index:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase="schedule.advance",
-                    field="obs.step_index",
-                    impact="Adaptive schedule transition S_{t+1} cannot depend on future steps.",
-                    message=(
-                        f"Causal violation: obs.step_index={obs.step_index} != "
-                        f"prev_state.step_index={prev_state.step_index}."
-                    ),
-                )
-            )
-
-        adaptive = dict(
-            prev_state.internal_state.get(
-                "adaptive_plateau",
-                {
-                    "best_opt_loss": None,
-                    "plateau_count": 0,
-                    "lr_multiplier": 1.0,
-                    "last_obs_step": None,
-                },
-            )
-        )
+        adaptive = dict(prev_state.internal_state["adaptive_plateau"])
         if obs is not None:
             if not math.isfinite(obs.total_loss):
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.EXECUTION,
-                        phase="schedule.advance",
-                        field="obs.total_loss",
-                        impact="Non-finite observation cannot drive adaptive schedule.",
-                        message=f"obs.total_loss must be finite, got {obs.total_loss!r}.",
-                    )
+                raise make_error(
+                    ErrorCode.EXECUTION,
+                    "schedule.advance",
+                    "obs.total_loss",
+                    f"obs.total_loss must be finite, got {obs.total_loss!r}.",
+                    impact="Non-finite observation cannot drive adaptive schedule.",
                 )
             best_prev = adaptive["best_opt_loss"]
             if best_prev is None or obs.total_loss < float(best_prev) - self._min_delta:
@@ -941,599 +465,6 @@ class AdaptivePlateauSchedule(ScheduleProtocol):
         next_base = self._base.advance(prev_state, obs=obs)
         return self._wrap_state(next_base, adaptive)
 
-
-def serialize_schedule_state(state: ScheduleState) -> dict[str, Any]:
-    """Serialize ``ScheduleState`` into a pure JSON-serializable host dictionary."""
-    rp = state.rep_params
-    return {
-        "version": state.version,
-        "step_index": state.step_index,
-        "total_steps": state.total_steps,
-        "is_terminal": state.is_terminal,
-        "phase_id": state.phase_id,
-        "rep_params": _serialize_rep_scalars(rp),
-        "atomic_feature_mode": state.atomic_feature_mode,
-        "recycle_count": state.recycle_count,
-        "recycle_grad_mode": state.recycle_grad_mode,
-        "loss_params": _canonicalize_for_digest(state.loss_params),
-        "opt_params": _canonicalize_for_digest(state.opt_params),
-        "internal_state": _canonicalize_for_digest(state.internal_state),
-        "schedule_digest": state.schedule_digest,
-    }
-
-
-def get_schedule_spec_digest(
-    schedule: ScheduleProtocol,
-    *,
-    phase: str = "schedule",
-) -> str | None:
-    """Return a schedule's verifiable full-configuration ``spec_digest``, or ``None`` if unavailable.
-
-    Built-in ``PhasedSchedule`` and ``AdaptivePlateauSchedule`` (when wrapping a
-    verifiable base schedule) expose deterministic SHA-256 spec identities covering
-    ALL configuration fields. Custom ``ScheduleProtocol`` implementations that do
-    not expose an explicit verifiable ``spec_digest`` return ``None`` (they may run
-    anew, but cannot claim resumability). Never infers identity from ``repr`` or
-    ``total_steps`` alone.
-    """
-    if isinstance(schedule, PhasedSchedule):
-        return schedule.verify_spec_digest()
-    if isinstance(schedule, AdaptivePlateauSchedule):
-        return schedule.verify_spec_digest()
-
-    compute_fn = getattr(schedule, "compute_spec_digest", None)
-    raw_attr = getattr(schedule, "spec_digest", None)
-    if callable(compute_fn):
-        computed = compute_fn()
-        if computed is None:
-            if raw_attr is not None and raw_attr != "":
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.INTEGRITY,
-                        phase=phase,
-                        field="schedule.spec_digest",
-                        impact="Custom schedule spec_digest disagrees with compute_spec_digest().",
-                        message=(
-                            f"Custom schedule {type(schedule).__name__} returned None from "
-                            f"compute_spec_digest() while spec_digest={raw_attr!r}."
-                        ),
-                    )
-                )
-            return None
-        if not isinstance(computed, str) or not computed:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase=phase,
-                    field="schedule.spec_digest",
-                    impact="Custom schedule compute_spec_digest() must return a non-empty str or None.",
-                    message=(
-                        f"Custom schedule {type(schedule).__name__}.compute_spec_digest() "
-                        f"returned invalid value {computed!r}."
-                    ),
-                )
-            )
-        if raw_attr is not None and raw_attr != "" and raw_attr != computed:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase=phase,
-                    field="schedule.spec_digest",
-                    impact="Custom schedule spec_digest disagrees with compute_spec_digest().",
-                    message=(
-                        f"Custom schedule {type(schedule).__name__} spec_digest={raw_attr!r} != "
-                        f"compute_spec_digest()={computed!r}."
-                    ),
-                )
-            )
-        return computed
-
-    if raw_attr is not None:
-        if not isinstance(raw_attr, str):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase=phase,
-                    field="schedule.spec_digest",
-                    impact="Schedule spec_digest must be a non-empty str or None.",
-                    message=(
-                        f"Custom schedule {type(schedule).__name__}.spec_digest must be str | None, "
-                        f"got {type(raw_attr).__name__}."
-                    ),
-                )
-            )
-        return raw_attr if raw_attr else None
-
-    return None
-
-
-def verify_schedule_state_digest(
-    state: ScheduleState,
-    *,
-    phase: str = "schedule.state",
-) -> str:
-    """Recompute and verify ``ScheduleState.schedule_digest`` (rejects empty or tampered digests)."""
-    if not isinstance(state, ScheduleState):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase=phase,
-                field="schedule_state",
-                impact="Expected ScheduleState instance.",
-                message=f"Expected ScheduleState, got {type(state).__name__}.",
-            )
-        )
-    if isinstance(state.version, bool) or state.version != SCHEMA_VERSION:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.version",
-                impact="Unsupported ScheduleState schema version.",
-                message=f"Expected ScheduleState.version=={SCHEMA_VERSION}, got {state.version!r}.",
-            )
-        )
-    if not isinstance(state.schedule_digest, str) or not state.schedule_digest:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.schedule_digest",
-                impact="ScheduleState requires a non-empty verified schedule_digest; empty digest cannot bypass validation.",
-                message=f"ScheduleState.schedule_digest is missing or empty ({state.schedule_digest!r}).",
-            )
-        )
-    recomputed = compute_schedule_state_digest(
-        step_index=state.step_index,
-        total_steps=state.total_steps,
-        is_terminal=state.is_terminal,
-        phase_id=state.phase_id,
-        rep_params=state.rep_params,
-        atomic_feature_mode=state.atomic_feature_mode,
-        recycle_count=state.recycle_count,
-        recycle_grad_mode=state.recycle_grad_mode,
-        loss_params=state.loss_params,
-        opt_params=state.opt_params,
-        internal_state=state.internal_state,
-        version=state.version,
-    )
-    if state.schedule_digest != recomputed:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.schedule_digest",
-                impact="Saved ScheduleState payload disagrees with its declared schedule_digest.",
-                message=(
-                    f"ScheduleState.schedule_digest mismatch: stored={state.schedule_digest!r}, "
-                    f"recomputed={recomputed!r}."
-                ),
-            )
-        )
-    return recomputed
-
-
-_ADAPTIVE_PLATEAU_REQUIRED_KEYS: frozenset[str] = frozenset({
-    "best_opt_loss",
-    "plateau_count",
-    "lr_multiplier",
-    "last_obs_step",
-})
-
-
-def _validate_adaptive_plateau_internal_state(
-    schedule: AdaptivePlateauSchedule,
-    schedule_state: ScheduleState,
-    *,
-    phase: str,
-) -> Mapping[str, Any]:
-    adaptive = schedule_state.internal_state.get("adaptive_plateau")
-    if not isinstance(adaptive, Mapping):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.internal_state.adaptive_plateau",
-                impact="AdaptivePlateauSchedule resume requires saved adaptive_plateau internal_state.",
-                message="ScheduleState.internal_state is missing mapping 'adaptive_plateau'.",
-            )
-        )
-    if set(adaptive.keys()) != _ADAPTIVE_PLATEAU_REQUIRED_KEYS:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.internal_state.adaptive_plateau",
-                impact="Saved adaptive_plateau internal_state has unexpected or missing keys.",
-                message=(
-                    f"adaptive_plateau keys {sorted(adaptive.keys())} != "
-                    f"{sorted(_ADAPTIVE_PLATEAU_REQUIRED_KEYS)}."
-                ),
-            )
-        )
-    best_opt_loss = adaptive["best_opt_loss"]
-    if best_opt_loss is not None and not _is_finite_number(best_opt_loss):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.internal_state.adaptive_plateau.best_opt_loss",
-                impact="Saved adaptive best_opt_loss must be None or a finite real number.",
-                message=f"Invalid best_opt_loss: {best_opt_loss!r}.",
-            )
-        )
-    plateau_count = adaptive["plateau_count"]
-    if (
-        not isinstance(plateau_count, int)
-        or isinstance(plateau_count, bool)
-        or not (0 <= plateau_count < schedule.patience)
-    ):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.internal_state.adaptive_plateau.plateau_count",
-                impact="Saved adaptive plateau_count lies outside [0, patience).",
-                message=(
-                    f"Invalid plateau_count={plateau_count!r} for patience={schedule.patience}."
-                ),
-            )
-        )
-    lr_mult = adaptive["lr_multiplier"]
-    if (
-        not _is_finite_number(lr_mult)
-        or float(lr_mult) < schedule.min_lr_multiplier - 1e-12
-        or float(lr_mult) > 1.0 + 1e-12
-    ):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.internal_state.adaptive_plateau.lr_multiplier",
-                impact="Saved adaptive lr_multiplier lies outside [min_lr_multiplier, 1.0].",
-                message=(
-                    f"Invalid lr_multiplier={lr_mult!r} for "
-                    f"min_lr_multiplier={schedule.min_lr_multiplier}."
-                ),
-            )
-        )
-    last_obs_step = adaptive["last_obs_step"]
-    if last_obs_step is not None:
-        if (
-            not isinstance(last_obs_step, int)
-            or isinstance(last_obs_step, bool)
-            or schedule_state.step_index == 0
-            or not (0 <= last_obs_step < schedule_state.step_index)
-        ):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase=phase,
-                    field="schedule_state.internal_state.adaptive_plateau.last_obs_step",
-                    impact="Saved adaptive last_obs_step violates causal step bounds [0, step_index).",
-                    message=(
-                        f"Invalid last_obs_step={last_obs_step!r} at "
-                        f"step_index={schedule_state.step_index}."
-                    ),
-                )
-            )
-    return adaptive
-
-
-def validate_resumed_schedule_state(
-    schedule: ScheduleProtocol,
-    schedule_state: ScheduleState,
-    *,
-    saved_schedule_spec_digest: str,
-    expected_step_index: int | None = None,
-    hard_decision: HardDecision | None = None,
-    phase: str = "schedule.resume",
-) -> tuple[str, str]:
-    """Validate stored ``ScheduleState`` and active schedule spec compatibility on resume.
-
-    Strictly read-only: NEVER calls ``advance()``, never re-projects ``HardDecision``,
-    and never resets saved adaptive/schedule state.
-
-    Returns:
-      ``(verified_schedule_state_digest, verified_schedule_spec_digest)``.
-    """
-    active_spec_digest = get_schedule_spec_digest(schedule, phase=phase)
-    if active_spec_digest is None:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase=phase,
-                field="schedule.spec_digest",
-                impact=(
-                    "Custom schedule without a verifiable full-configuration spec identity "
-                    "may run anew but cannot claim resumability."
-                ),
-                message=(
-                    f"Schedule {type(schedule).__name__} does not expose a verifiable "
-                    "spec_digest and therefore does not support resume."
-                ),
-            )
-        )
-    if not isinstance(saved_schedule_spec_digest, str) or not saved_schedule_spec_digest:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase=phase,
-                field="loop_state.schedule_spec_digest",
-                impact=(
-                    "Resumed LoopState lacks a verifiable schedule_spec_digest; "
-                    "cannot verify compatibility with active schedule."
-                ),
-                message=(
-                    "LoopState.schedule_spec_digest must be a non-empty verified digest on resume, "
-                    f"got {saved_schedule_spec_digest!r}."
-                ),
-            )
-        )
-    if saved_schedule_spec_digest != active_spec_digest:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="loop_state.schedule_spec_digest",
-                impact="Saved LoopState.schedule_spec_digest disagrees with active schedule specification.",
-                message=(
-                    f"schedule_spec_digest mismatch on resume: saved={saved_schedule_spec_digest!r}, "
-                    f"active={active_spec_digest!r}."
-                ),
-            )
-        )
-
-    verified_state_digest = verify_schedule_state_digest(schedule_state, phase=phase)
-
-    if schedule_state.total_steps != schedule.total_steps:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.total_steps",
-                impact="Saved ScheduleState.total_steps disagrees with active schedule.",
-                message=(
-                    f"ScheduleState.total_steps={schedule_state.total_steps} != "
-                    f"schedule.total_steps={schedule.total_steps}."
-                ),
-            )
-        )
-    if not (0 <= schedule_state.step_index <= schedule.total_steps):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.step_index",
-                impact="Saved ScheduleState.step_index lies outside closed interval [0, total_steps].",
-                message=(
-                    f"ScheduleState.step_index={schedule_state.step_index} outside "
-                    f"[0, {schedule.total_steps}]."
-                ),
-            )
-        )
-    expected_terminal = schedule_state.step_index == schedule.total_steps
-    if schedule_state.is_terminal != expected_terminal:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.is_terminal",
-                impact="Saved ScheduleState.is_terminal disagrees with step_index/total_steps.",
-                message=(
-                    f"ScheduleState.is_terminal={schedule_state.is_terminal} != "
-                    f"{expected_terminal} at step_index={schedule_state.step_index}."
-                ),
-            )
-        )
-    if expected_step_index is not None and schedule_state.step_index != expected_step_index:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase=phase,
-                field="schedule_state.step_index",
-                impact="Saved ScheduleState.step_index disagrees with LoopState.step_index.",
-                message=(
-                    f"ScheduleState.step_index={schedule_state.step_index} != "
-                    f"expected step_index={expected_step_index}."
-                ),
-            )
-        )
-
-    if hard_decision is not None:
-        if not isinstance(hard_decision, HardDecision):
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.CONTRACT,
-                    phase=phase,
-                    field="hard_decision",
-                    impact="Expected HardDecision instance for resume schedule check.",
-                    message=f"Expected HardDecision, got {type(hard_decision).__name__}.",
-                )
-            )
-        try:
-            hard_decision.verify_digest()
-        except ValueError as exc:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase=phase,
-                    field="hard_decision.decision_digest",
-                    impact="HardDecision integrity verification failed on resume.",
-                    message=str(exc),
-                )
-            ) from exc
-        if hard_decision.schedule_digest != verified_state_digest:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase=phase,
-                    field="hard_decision.schedule_digest",
-                    impact="Retained HardDecision.schedule_digest disagrees with verified saved ScheduleState.",
-                    message=(
-                        f"HardDecision.schedule_digest={hard_decision.schedule_digest!r} != "
-                        f"ScheduleState.schedule_digest={verified_state_digest!r}."
-                    ),
-                )
-            )
-
-    # Read-only consistency check against built-in schedule definitions (no advance/reset).
-    if isinstance(schedule, PhasedSchedule):
-        expected_state = schedule.state_at(schedule_state.step_index)
-        if expected_state.schedule_digest != verified_state_digest:
-            raise HallucinationLabError(
-                Diagnostic(
-                    code=ErrorCode.INTEGRITY,
-                    phase=phase,
-                    field="schedule_state",
-                    impact="Saved ScheduleState disagrees with active PhasedSchedule at step_index.",
-                    message=(
-                        f"Saved ScheduleState digest {verified_state_digest!r} does not match "
-                        f"PhasedSchedule.state_at({schedule_state.step_index}) digest "
-                        f"{expected_state.schedule_digest!r}."
-                    ),
-                )
-            )
-    elif isinstance(schedule, AdaptivePlateauSchedule):
-        saved_adaptive = _validate_adaptive_plateau_internal_state(
-            schedule, schedule_state, phase=phase
-        )
-        if isinstance(schedule.base_schedule, PhasedSchedule):
-            base_state_k = schedule.base_schedule.state_at(schedule_state.step_index)
-            expected_wrapped = schedule._wrap_state(base_state_k, saved_adaptive)
-            if expected_wrapped.schedule_digest != verified_state_digest:
-                raise HallucinationLabError(
-                    Diagnostic(
-                        code=ErrorCode.INTEGRITY,
-                        phase=phase,
-                        field="schedule_state",
-                        impact=(
-                            "Saved ScheduleState disagrees with active AdaptivePlateauSchedule "
-                            "base state and saved adaptive_plateau internal state."
-                        ),
-                        message=(
-                            f"Saved ScheduleState digest {verified_state_digest!r} does not match "
-                            f"reconstructed AdaptivePlateauSchedule state digest "
-                            f"{expected_wrapped.schedule_digest!r} at step {schedule_state.step_index}."
-                        ),
-                    )
-                )
-
-    return verified_state_digest, active_spec_digest
-
-
-def deserialize_schedule_state(
-    payload: Mapping[str, Any],
-    *,
-    aa_bias: Any = None,
-    allowed_aa_mask: Mapping[VarId, Any] | None = None,
-) -> ScheduleState:
-    """Restore ``ScheduleState`` from host JSON payload and strictly verify version & ``schedule_digest``."""
-    if not isinstance(payload, Mapping):
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.CONTRACT,
-                phase="schedule.deserialize",
-                field="payload",
-                impact="Serialized ScheduleState payload must be a Mapping.",
-                message=f"Expected Mapping payload, got {type(payload).__name__}.",
-            )
-        )
-    raw_version = payload.get("version")
-    if isinstance(raw_version, bool) or raw_version != SCHEMA_VERSION:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase="schedule.deserialize",
-                field="version",
-                impact="Unsupported ScheduleState schema version.",
-                message=f"Expected version={SCHEMA_VERSION}, got {raw_version!r}.",
-            )
-        )
-    expected_digest = payload.get("schedule_digest")
-    if not isinstance(expected_digest, str) or not expected_digest:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase="schedule.deserialize",
-                field="schedule_digest",
-                impact="Serialized ScheduleState requires a non-empty schedule_digest; missing or empty digest cannot bypass verification.",
-                message=(
-                    "Serialized ScheduleState payload is missing a non-empty string "
-                    f"schedule_digest (got {expected_digest!r})."
-                ),
-            )
-        )
-    try:
-        rp_raw = payload["rep_params"]
-        if not isinstance(rp_raw, Mapping):
-            raise TypeError(f"rep_params must be a Mapping, got {type(rp_raw).__name__}.")
-        rep_params = SeqRepresentationParams(
-            mode=rp_raw["mode"],
-            alpha=float(rp_raw["alpha"]),
-            temperature=float(rp_raw["temperature"]),
-            soft_weight=float(rp_raw["soft_weight"]),
-            hard_weight=float(rp_raw["hard_weight"]),
-            bias_placement=rp_raw["bias_placement"],
-            discrete_projection_mode=rp_raw["discrete_projection_mode"],
-            ste_backend=rp_raw["ste_backend"],
-            logits_mask_zero=rp_raw["logits_mask_zero"],
-            token_seq_source=rp_raw["token_seq_source"],
-            msa_query_source=rp_raw["msa_query_source"],
-            profile_source=rp_raw["profile_source"],
-            msa_query_grad=rp_raw["msa_query_grad"],
-            profile_grad=rp_raw["profile_grad"],
-            aa_bias=aa_bias,
-            allowed_aa_mask=allowed_aa_mask,
-        )
-        if not isinstance(payload["is_terminal"], bool):
-            raise TypeError("is_terminal must be a boolean.")
-        _validate_step_counts(recycle_count=payload["recycle_count"])
-        rebuilt = make_schedule_state(
-            step_index=int(payload["step_index"]),
-            total_steps=int(payload["total_steps"]),
-            is_terminal=payload["is_terminal"],
-            phase_id=str(payload["phase_id"]),
-            rep_params=rep_params,
-            atomic_feature_mode=payload["atomic_feature_mode"],
-            recycle_count=payload["recycle_count"],
-            recycle_grad_mode=payload["recycle_grad_mode"],
-            loss_params=dict(payload.get("loss_params", {})),
-            opt_params=dict(payload.get("opt_params", {})),
-            internal_state=dict(payload.get("internal_state", {})),
-        )
-    except HallucinationLabError:
-        raise
-    except (KeyError, TypeError, ValueError) as exc:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase="schedule.deserialize",
-                field="payload",
-                impact="Serialized ScheduleState payload is malformed or incomplete.",
-                message=f"Failed to reconstruct ScheduleState from payload: {exc}",
-            )
-        ) from exc
-
-    if rebuilt.schedule_digest != expected_digest:
-        raise HallucinationLabError(
-            Diagnostic(
-                code=ErrorCode.INTEGRITY,
-                phase="schedule.deserialize",
-                field="schedule_digest",
-                impact="Deserialized ScheduleState digest disagrees with snapshot payload.",
-                message=(
-                    f"schedule_digest mismatch: got {rebuilt.schedule_digest!r}, "
-                    f"expected {expected_digest!r}."
-                ),
-            )
-        )
-    return rebuilt
-
-
-# ---------------------------------------------------------------------------
-# Reference-compatible schedule presets (explicitly citing frozen commits)
-# ---------------------------------------------------------------------------
 
 def constant_schedule(
     *,
@@ -1607,116 +538,30 @@ def colabdesign_3stage_schedule(
     """
     profile_src: SeqChannelSource = "hard_ste" if pssm_hard else "pseudo"
     _validate_step_counts(
-        soft_iters=soft_iters, temp_iters=temp_iters, hard_iters=hard_iters, recycle_count=recycle_count,
+        soft_iters=soft_iters,
+        temp_iters=temp_iters,
+        hard_iters=hard_iters,
+        recycle_count=recycle_count,
     )
-    phases: list[SchedulePhaseSpec] = []
-    if soft_iters > 0:
-        rec_curve: int | ParamCurve = (
-            ParamCurve(
-                start=0.0,
-                end=float(recycle_count),
-                curve="linear",
-                endpoint_convention="colabdesign_1based",
-            )
-            if ramp_recycles and recycle_count > 0
-            else recycle_count
-        )
-        phases.append(
-            SchedulePhaseSpec(
-                phase_id="colabdesign_stage1_logits_to_soft",
-                steps=soft_iters,
-                mode="auto",
-                alpha=alpha,
-                temperature=1.0,
-                soft_weight=ParamCurve(
-                    start=0.0,
-                    end=1.0,
-                    curve="linear",
-                    endpoint_convention="colabdesign_1based",
-                ),
-                hard_weight=0.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=rec_curve,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="pre_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source=profile_src,
-                msa_query_grad=True,
-                profile_grad=True,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
-            )
-        )
-    if temp_iters > 0:
-        phases.append(
-            SchedulePhaseSpec(
-                phase_id="colabdesign_stage2_temp_anneal",
-                steps=temp_iters,
-                mode="soft",
-                alpha=alpha,
-                temperature=ParamCurve(
-                    start=1.0,
-                    end=end_temperature,
-                    curve="quadratic_decay",
-                    endpoint_convention="colabdesign_1based",
-                ),
-                soft_weight=1.0,
-                hard_weight=0.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="pre_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source=profile_src,
-                msa_query_grad=True,
-                profile_grad=True,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
-            )
-        )
-    if hard_iters > 0:
-        phases.append(
-            SchedulePhaseSpec(
-                phase_id="colabdesign_stage3_hard_ste",
-                steps=hard_iters,
-                mode="hard",
-                alpha=alpha,
-                temperature=end_temperature,
-                soft_weight=1.0,
-                hard_weight=1.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="pre_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source="hard_ste" if pssm_hard else "pseudo",
-                msa_query_grad=True,
-                profile_grad=True,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
-            )
-        )
-    if not phases:
-        raise ValueError("colabdesign_3stage_schedule requires at least one phase with iters > 0.")
-    return PhasedSchedule(phases=phases, terminal_rule="last_phase_end")
+
+    return _staged_schedule(
+        names=(
+            "colabdesign_stage1_logits_to_soft",
+            "colabdesign_stage2_temp_anneal",
+            "colabdesign_stage3_hard_ste",
+        ),
+        counts=(soft_iters, temp_iters, hard_iters),
+        alpha=alpha,
+        end_temperature=end_temperature,
+        atomic_feature_mode=atomic_feature_mode,
+        recycle_count=recycle_count,
+        recycle_grad_mode=recycle_grad_mode,
+        ramp_recycles=ramp_recycles,
+        learning_rate=learning_rate,
+        aa_bias=aa_bias,
+        allowed_aa_mask=allowed_aa_mask,
+        profile_source=profile_src,
+    )
 
 
 def bindcraft2_3stage_schedule(
@@ -1740,104 +585,21 @@ def bindcraft2_3stage_schedule(
     ``logits_mask_zero=True``, ``profile_source="hard_ste"``, and temperature-coupled LR scaling.
     """
     _validate_step_counts(logit_iters=logit_iters, anneal_iters=anneal_iters, hard_iters=hard_iters)
-    phases: list[SchedulePhaseSpec] = []
-    if logit_iters > 0:
-        phases.append(
-            SchedulePhaseSpec(
-                phase_id="bindcraft2_stage1_logits",
-                steps=logit_iters,
-                mode="auto",
-                alpha=alpha,
-                temperature=1.0,
-                soft_weight=ParamCurve(
-                    start=0.0,
-                    end=1.0,
-                    curve="linear",
-                    endpoint_convention="colabdesign_1based",
-                ),
-                hard_weight=0.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="post_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source="hard_ste",
-                msa_query_grad=True,
-                profile_grad=True,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
-            )
-        )
-    if anneal_iters > 0:
-        phases.append(
-            SchedulePhaseSpec(
-                phase_id="bindcraft2_stage2_anneal",
-                steps=anneal_iters,
-                mode="soft",
-                alpha=alpha,
-                temperature=ParamCurve(
-                    start=1.0,
-                    end=end_temperature,
-                    curve="quadratic_decay",
-                    endpoint_convention="colabdesign_1based",
-                ),
-                soft_weight=1.0,
-                hard_weight=0.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="post_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source="hard_ste",
-                msa_query_grad=True,
-                profile_grad=True,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
-            )
-        )
-    if hard_iters > 0:
-        phases.append(
-            SchedulePhaseSpec(
-                phase_id="bindcraft2_stage3_onehot",
-                steps=hard_iters,
-                mode="hard",
-                alpha=alpha,
-                temperature=end_temperature,
-                soft_weight=1.0,
-                hard_weight=1.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="post_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source="hard_ste",
-                msa_query_grad=True,
-                profile_grad=True,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
-            )
-        )
-    if not phases:
-        raise ValueError("bindcraft2_3stage_schedule requires at least one phase with iters > 0.")
-    return PhasedSchedule(phases=phases, terminal_rule="last_phase_end")
+
+    return _staged_schedule(
+        names=("bindcraft2_stage1_logits", "bindcraft2_stage2_anneal", "bindcraft2_stage3_onehot"),
+        counts=(logit_iters, anneal_iters, hard_iters),
+        alpha=alpha,
+        end_temperature=end_temperature,
+        atomic_feature_mode=atomic_feature_mode,
+        recycle_count=recycle_count,
+        recycle_grad_mode=recycle_grad_mode,
+        learning_rate=learning_rate,
+        aa_bias=aa_bias,
+        allowed_aa_mask=allowed_aa_mask,
+        profile_source="hard_ste",
+        bias_placement="post_temp",
+    )
 
 
 def switchcraft_4stage_schedule(
@@ -1863,132 +625,97 @@ def switchcraft_4stage_schedule(
     ``msa_query_grad=False`` / ``profile_grad=False`` (detached MSA/profile channels).
     """
     _validate_step_counts(
-        warmup_iters=warmup_iters, explore_iters=explore_iters,
-        anneal_iters=anneal_iters, hard_iters=hard_iters,
+        warmup_iters=warmup_iters,
+        explore_iters=explore_iters,
+        anneal_iters=anneal_iters,
+        hard_iters=hard_iters,
     )
-    phases: list[SchedulePhaseSpec] = []
-    if warmup_iters > 0:
+
+    return _staged_schedule(
+        names=(
+            "switchcraft_stage2_exploration",
+            "switchcraft_stage3_anneal",
+            "switchcraft_stage4_argmax_ste",
+        ),
+        counts=(explore_iters, anneal_iters, hard_iters),
+        alpha=alpha,
+        end_temperature=end_temperature,
+        atomic_feature_mode=atomic_feature_mode,
+        recycle_count=recycle_count,
+        recycle_grad_mode=recycle_grad_mode,
+        learning_rate=learning_rate,
+        aa_bias=aa_bias,
+        allowed_aa_mask=allowed_aa_mask,
+        warmup_iters=warmup_iters,
+        warmup_lr=warmup_lr,
+        endpoint="switchcraft_0based",
+        msa_query_grad=False,
+        profile_grad=False,
+    )
+
+
+def _staged_schedule(
+    names: tuple[str, str, str],
+    counts: tuple[int, int, int],
+    end_temperature: float,
+    recycle_count: int,
+    learning_rate: float,
+    *,
+    endpoint: EndpointConvention = "colabdesign_1based",
+    ramp_recycles: bool = False,
+    warmup_iters: int = 0,
+    warmup_lr: float = 0.2,
+    **settings: Any,
+) -> PhasedSchedule:
+    """Common ramp, anneal and discrete phases with preset-specific endpoint conventions."""
+    phase = partial(
+        SchedulePhaseSpec,
+        discrete_projection_mode="probs_argmax",
+        temp_lr_scaling=True,
+        recycle_count=recycle_count,
+        learning_rate=learning_rate,
+        **settings,
+    )
+    curve = partial(ParamCurve, endpoint_convention=endpoint)
+    phases = []
+    if warmup_iters:
         phases.append(
-            SchedulePhaseSpec(
+            phase(
                 phase_id="switchcraft_stage1_warmup",
                 steps=warmup_iters,
                 mode="soft",
-                alpha=alpha,
-                temperature=1.0,
-                soft_weight=1.0,
-                hard_weight=0.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="pre_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source="pseudo",
-                msa_query_grad=False,
-                profile_grad=False,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
                 learning_rate=warmup_lr,
-                temp_lr_scaling=True,
             )
         )
-    if explore_iters > 0:
+    if counts[0]:
+        recycles = curve(start=0, end=recycle_count) if ramp_recycles and recycle_count else recycle_count
         phases.append(
-            SchedulePhaseSpec(
-                phase_id="switchcraft_stage2_exploration",
-                steps=explore_iters,
-                mode="auto",
-                alpha=alpha,
-                temperature=1.0,
-                soft_weight=ParamCurve(
-                    start=0.0,
-                    end=1.0,
-                    curve="linear",
-                    endpoint_convention="switchcraft_0based",
-                ),
-                hard_weight=0.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="pre_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source="pseudo",
-                msa_query_grad=False,
-                profile_grad=False,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
+            phase(
+                phase_id=names[0],
+                steps=counts[0],
+                soft_weight=curve(start=0, end=1),
+                recycle_count=recycles,
             )
         )
-    if anneal_iters > 0:
+    if counts[1]:
         phases.append(
-            SchedulePhaseSpec(
-                phase_id="switchcraft_stage3_anneal",
-                steps=anneal_iters,
+            phase(
+                phase_id=names[1],
+                steps=counts[1],
                 mode="soft",
-                alpha=alpha,
-                temperature=ParamCurve(
-                    start=1.0,
-                    end=end_temperature,
-                    curve="quadratic_decay",
-                    endpoint_convention="switchcraft_0based",
-                ),
-                soft_weight=1.0,
-                hard_weight=0.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="pre_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source="pseudo",
-                msa_query_grad=False,
-                profile_grad=False,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
+                temperature=curve(start=1, end=end_temperature, curve="quadratic_decay"),
             )
         )
-    if hard_iters > 0:
+    if counts[2]:
         phases.append(
-            SchedulePhaseSpec(
-                phase_id="switchcraft_stage4_argmax_ste",
-                steps=hard_iters,
+            phase(
+                phase_id=names[2],
+                steps=counts[2],
                 mode="hard",
-                alpha=alpha,
                 temperature=end_temperature,
-                soft_weight=1.0,
                 hard_weight=1.0,
-                atomic_feature_mode=atomic_feature_mode,
-                recycle_count=recycle_count,
-                recycle_grad_mode=recycle_grad_mode,
-                bias_placement="pre_temp",
-                discrete_projection_mode="probs_argmax",
-                ste_backend="softmax",
-                logits_mask_zero=True,
-                token_seq_source="pseudo",
-                msa_query_source="pseudo",
-                profile_source="pseudo",
-                msa_query_grad=False,
-                profile_grad=False,
-                aa_bias=aa_bias,
-                allowed_aa_mask=allowed_aa_mask,
-                learning_rate=learning_rate,
-                temp_lr_scaling=True,
             )
         )
     if not phases:
-        raise ValueError("switchcraft_4stage_schedule requires at least one phase with iters > 0.")
-    return PhasedSchedule(phases=phases, terminal_rule="last_phase_end")
+        raise ValueError("A staged schedule requires at least one non-empty phase.")
+    return PhasedSchedule(phases)

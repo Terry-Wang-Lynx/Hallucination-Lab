@@ -27,19 +27,20 @@ Upstream Attribution & License Notice:
 from __future__ import annotations
 
 import bisect
-from collections import ChainMap
-from collections.abc import Mapping, Sequence
 import dataclasses
 import datetime
 import functools
 import hashlib
 import itertools
 import math
+from collections import ChainMap
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
 
 import alphafold3
+import numpy as np
 from alphafold3 import structure as af3_structure
 from alphafold3.constants import chemical_components as af3_ccd
 from alphafold3.constants import mmcif_names
@@ -55,49 +56,51 @@ from alphafold3.model.pipeline import inter_chain_bonds as af3_inter_chain_bonds
 from alphafold3.model.pipeline import structure_cleaning as af3_structure_cleaning
 from alphafold3.structure import chemical_components as af3_struc_ccd
 from alphafold3.structure import mmcif as af3_mmcif
-import numpy as np
 from rdkit import Chem
 
 from hallucination_lab.contracts import (
+    FIXED_MSA_SELECTION_DERIVATION,
+    SCHEMA_VERSION,
+    VALID_MSA_SAMPLING_MODES,
     AF3BondArrays,
     AF3TemplateArrays,
-    BusinessEntityId,
     ChainId,
     ChainSpec,
     DesignBinding,
     DesignSpace,
     DesignVars,
-    Diagnostic,
     ErrorCode,
-    FIXED_MSA_SELECTION_DERIVATION,
     FrozenBackgroundMSA,
     GatherInfoArrays,
     HallucinationLabError,
     LigandSpec,
-    MsaSamplingMode,
-    PrecisionPolicy,
     PreparedProblem,
     ReferenceStructure,
-    SCHEMA_VERSION,
     StateId,
     StateMasks,
     StateStaticInput,
     StateTopologyMap,
-    VALID_MSA_SAMPLING_MODES,
     VarId,
     derive_fixed_msa_seed,
     sha256_canonical_json,
 )
+from hallucination_lab.contracts.base import make_error
 from hallucination_lab.engine.alphabet import (
-    AA_ALPHABET_AF3,
     AA_ONE_TO_THREE,
     AF3_AA_TO_INDEX,
     AF3_GAP_IDX,
     AF3_NUM_POLYMER_TYPES,
     AF3_NUM_STANDARD_AA,
-    compute_alphabet_digest,
+    _alphabet_digest,
     validate_aa_alphabet,
 )
+from hallucination_lab.engine.specs import (
+    LigandChainInput,
+    ProblemInputSpec,
+    ProteinChainInput,
+    StateInputSpec,
+)
+from hallucination_lab.engine.specs import TemplateInputSpec as TemplateInputSpec
 
 # Mandatory user-provided CCD keys (matching alphafold3/common/folding_input.py:922-941).
 _MANDATORY_USER_CCD_KEYS: tuple[str, ...] = (
@@ -129,25 +132,15 @@ _AF3_AVERAGE_ATOMS_PER_TOKEN: int = 24
 _AF3_MAX_ATOMS_PER_TOKEN: int = 24
 
 
-def _raise_error(
-    code: ErrorCode,
+def _input_error(
     phase: str,
     message: str,
     *,
+    code: ErrorCode = ErrorCode.CONTRACT,
     field: str | None = None,
-    impact: str = "Input preparation aborted.",
-    related_ids: Mapping[str, str] | None = None,
-) -> None:
-    raise HallucinationLabError(
-        Diagnostic(
-            code=code,
-            phase=phase,
-            field=field,
-            impact=impact,
-            message=message,
-            related_ids=dict(related_ids or {}),
-        )
-    )
+    **ids: str,
+) -> HallucinationLabError:
+    return make_error(code, phase, field, message, impact="Input preparation aborted.", related_ids=ids)
 
 
 def _hash_arrays(arrays: Mapping[str, np.ndarray], extra: Mapping[str, Any] | None = None) -> str:
@@ -166,9 +159,7 @@ def _hash_arrays(arrays: Mapping[str, np.ndarray], extra: Mapping[str, Any] | No
     return h.hexdigest()
 
 
-# ---------------------------------------------------------------------------
 # Non-mutating Scoped CCD & External Environment Digest
-# ---------------------------------------------------------------------------
 
 @functools.lru_cache(maxsize=1)
 def _base_ccd_readonly() -> tuple[Mapping[str, Mapping[str, Sequence[str]]], Path]:
@@ -180,35 +171,25 @@ def _base_ccd_readonly() -> tuple[Mapping[str, Mapping[str, Sequence[str]]], Pat
 def _parse_and_validate_user_ccd(user_ccd: str) -> dict[str, dict[str, Sequence[str]]]:
     """Parse and validate a userCCD mmCIF string against AF3 mandatory keys."""
     if not isinstance(user_ccd, str) or not user_ccd.strip():
-        _raise_error(
-            ErrorCode.CONTRACT,
-            "input_prepare.user_ccd",
-            "user_ccd_mmcif must be a non-empty CIF string.",
-        )
+        raise _input_error("input_prepare.user_ccd", "user_ccd_mmcif must be a non-empty CIF string.")
     try:
         parsed = cif_dict.parse_multi_data_cif(user_ccd)
     except Exception as exc:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.user_ccd",
             f"Failed to parse user_ccd_mmcif as multi-block CIF: {exc}",
         )
     if not parsed:
-        _raise_error(
-            ErrorCode.CONTRACT,
-            "input_prepare.user_ccd",
-            "user_ccd_mmcif contains zero CIF data blocks.",
-        )
+        raise _input_error("input_prepare.user_ccd", "user_ccd_mmcif contains zero CIF data blocks.")
     out: dict[str, dict[str, Sequence[str]]] = {}
     for comp_name, comp_cif in parsed.items():
         d = comp_cif.to_dict()
         missing = sorted(set(_MANDATORY_USER_CCD_KEYS) - set(d.keys()))
         if missing:
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.user_ccd",
                 f"userCCD component {comp_name!r} is missing mandatory keys: {missing}.",
-                related_ids={"component": comp_name},
+                component=comp_name,
             )
         out[comp_name] = d
     return out
@@ -240,34 +221,20 @@ def _base_external_env_info() -> dict[str, Any]:
     _, ccd_path = _base_ccd_readonly()
     with ccd_path.open("rb") as f:
         ccd_sha256 = hashlib.file_digest(f, "sha256").hexdigest()
-    rdkit_ver = getattr(Chem, "__version__", None)
-    if rdkit_ver is None:
-        import rdkit  # noqa: PLC0415
-        rdkit_ver = getattr(rdkit, "__version__", "unknown")
-    try:
-        import jax  # noqa: PLC0415
-        jax_ver = getattr(jax, "__version__", "unknown")
-    except Exception:
-        jax_ver = "unavailable"
-    af3_ver = getattr(alphafold3, "__version__", "unknown")
+    import jax
+    import rdkit
+
     return {
-        "af3_version": str(af3_ver),
-        "ccd_pickle_sha256": ccd_sha256,
-        "rdkit_version": str(rdkit_ver),
-        "numpy_version": str(np.__version__),
-        "jax_version": str(jax_ver),
+        "af3": getattr(alphafold3, "__version__", None),
+        "ccd": ccd_sha256,
+        "rdkit": rdkit.__version__,
+        "numpy": np.__version__,
+        "jax": jax.__version__,
     }
 
 
 def compute_external_env_digest(user_ccd_mmcif: str | None = None) -> str:
-    """Compute deterministic digest binding external CCD/RDKit/AF3/NumPy/userCCD."""
-    payload = dict(_base_external_env_info())
-    payload["user_ccd_sha256"] = (
-        hashlib.sha256(user_ccd_mmcif.encode("utf-8")).hexdigest()
-        if user_ccd_mmcif is not None
-        else None
-    )
-    return sha256_canonical_json(payload)
+    return sha256_canonical_json({**_base_external_env_info(), "user_ccd": user_ccd_mmcif})
 
 
 def merge_user_ccd_mmcifs(
@@ -296,11 +263,10 @@ def merge_user_ccd_mmcifs(
         for comp_id, comp_dict in parsed.items():
             if comp_id in seen_components:
                 if seen_components[comp_id] != comp_dict:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.user_ccd",
                         f"Conflicting userCCD definitions supplied for component {comp_id!r}.",
-                        related_ids={"component": comp_id},
+                        component=comp_id,
                     )
             else:
                 seen_components[comp_id] = comp_dict
@@ -311,326 +277,26 @@ def merge_user_ccd_mmcifs(
     return "\n".join(unique_raw_blocks) + "\n"
 
 
-# ---------------------------------------------------------------------------
-# Public Input Specification Dataclasses
-# ---------------------------------------------------------------------------
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class TemplateInputSpec:
-    """Custom structural template specification for one protein chain."""
-
-    mmcif: str
-    query_to_template_map: Mapping[int, int]
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.mmcif, str) or not self.mmcif.strip():
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.template",
-                "Template mmcif must be a non-empty string.",
-            )
-        if not isinstance(self.query_to_template_map, Mapping):
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.template",
-                "query_to_template_map must be a Mapping[int, int].",
-            )
-        frozen_map: dict[int, int] = {}
-        for q_idx, t_idx in self.query_to_template_map.items():
-            if (
-                not isinstance(q_idx, int)
-                or isinstance(q_idx, bool)
-                or not isinstance(t_idx, int)
-                or isinstance(t_idx, bool)
-            ):
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.template",
-                    f"Template mapping indices must be int, got ({q_idx!r}, {t_idx!r}).",
-                )
-            if q_idx < 0 or t_idx < 0:
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.template",
-                    f"Template mapping indices must be >= 0, got ({q_idx}, {t_idx}).",
-                )
-            frozen_map[q_idx] = t_idx
-        object.__setattr__(self, "query_to_template_map", MappingProxyType(frozen_map))
-
-    @classmethod
-    def from_indices(
-        cls,
-        mmcif: str,
-        query_indices: Sequence[int],
-        template_indices: Sequence[int],
-    ) -> TemplateInputSpec:
-        """Construct from AF3 JSON ``queryIndices`` and ``templateIndices`` lists."""
-        if len(query_indices) != len(template_indices):
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.template",
-                f"query_indices ({len(query_indices)}) and template_indices "
-                f"({len(template_indices)}) must have equal length.",
-            )
-        if len(set(query_indices)) != len(query_indices):
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.template",
-                "Duplicate query_indices in template mapping.",
-            )
-        return cls(
-            mmcif=mmcif,
-            query_to_template_map=dict(zip(query_indices, template_indices, strict=True)),
-        )
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class ProteinChainInput:
-    """Input specification for a single standard-20-AA protein chain."""
-
-    chain_id: ChainId
-    business_entity_id: BusinessEntityId | None = None
-    copy_index: int = 1
-    sequence: str | None = None
-    length: int | None = None
-    fixed_residues: Mapping[int, str] | None = None
-    unpaired_msa: str = ""
-    paired_msa: str = ""
-    homolog_site_mask: Sequence[bool] | None = None
-    templates: Sequence[TemplateInputSpec] = ()
-    ptms: Sequence[Any] = ()
-    chain_type: str = "protein"
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.chain_id, str) or not self.chain_id:
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.chain",
-                f"chain_id must be a non-empty str, got {self.chain_id!r}.",
-            )
-        if self.chain_type != "protein":
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.chain",
-                f"Unsupported chain_type {self.chain_type!r} for chain {self.chain_id!r}; "
-                "The engine supports only standard protein and given ligand chains.",
-                related_ids={"chain_id": self.chain_id},
-            )
-        if self.ptms:
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.chain",
-                f"Protein modifications/PTMs are not supported (chain {self.chain_id!r}).",
-                related_ids={"chain_id": self.chain_id},
-            )
-        if not isinstance(self.copy_index, int) or isinstance(self.copy_index, bool) or self.copy_index < 1:
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.chain",
-                f"copy_index must be >= 1, got {self.copy_index!r}.",
-                related_ids={"chain_id": self.chain_id},
-            )
-        if self.sequence is not None:
-            if not isinstance(self.sequence, str) or len(self.sequence) == 0:
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.chain",
-                    f"Protein chain {self.chain_id!r} sequence must be non-empty.",
-                    related_ids={"chain_id": self.chain_id},
-                )
-            if self.length is not None and self.length != len(self.sequence):
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.chain",
-                    f"Protein chain {self.chain_id!r} length={self.length} != len(sequence)={len(self.sequence)}.",
-                    related_ids={"chain_id": self.chain_id},
-                )
-            for pos, ch in enumerate(self.sequence):
-                if ch not in AA_ONE_TO_THREE:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
-                        "input_prepare.chain",
-                        f"Unsupported amino acid {ch!r} at chain {self.chain_id!r} position {pos}; "
-                        "The engine supports only the 20 standard amino acids.",
-                        related_ids={"chain_id": self.chain_id},
-                    )
-            object.__setattr__(self, "length", len(self.sequence))
-        else:
-            if not isinstance(self.length, int) or isinstance(self.length, bool) or self.length <= 0:
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.chain",
-                    f"Protein chain {self.chain_id!r} requires non-empty sequence or positive length.",
-                    related_ids={"chain_id": self.chain_id},
-                )
-        if self.fixed_residues is not None:
-            frozen_fixed: dict[int, str] = {}
-            for pos, ch in self.fixed_residues.items():
-                if not isinstance(pos, int) or isinstance(pos, bool) or not (0 <= pos < self.length):
-                    _raise_error(
-                        ErrorCode.CONTRACT,
-                        "input_prepare.chain",
-                        f"fixed_residues index {pos!r} out of range [0, {self.length}) on chain {self.chain_id!r}.",
-                        related_ids={"chain_id": self.chain_id},
-                    )
-                if not isinstance(ch, str) or ch not in AA_ONE_TO_THREE:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
-                        "input_prepare.chain",
-                        f"Unsupported fixed residue {ch!r} at chain {self.chain_id!r} pos {pos}.",
-                        related_ids={"chain_id": self.chain_id},
-                    )
-                if self.sequence is not None and self.sequence[pos] != ch:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
-                        "input_prepare.chain",
-                        f"fixed_residues[{pos}]={ch!r} conflicts with sequence[{pos}]={self.sequence[pos]!r} "
-                        f"on chain {self.chain_id!r}.",
-                        related_ids={"chain_id": self.chain_id},
-                    )
-                frozen_fixed[pos] = ch
-            object.__setattr__(self, "fixed_residues", MappingProxyType(frozen_fixed))
-        if self.homolog_site_mask is not None:
-            mask_values = tuple(self.homolog_site_mask)
-            if any(not isinstance(value, (bool, np.bool_)) for value in mask_values):
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.msa",
-                    f"homolog_site_mask for chain {self.chain_id!r} must contain only booleans.",
-                    related_ids={"chain_id": self.chain_id},
-                )
-            mask_tuple = tuple(bool(value) for value in mask_values)
-            if len(mask_tuple) != self.length:
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.msa",
-                    f"homolog_site_mask length {len(mask_tuple)} != chain length {self.length} "
-                    f"for chain {self.chain_id!r}.",
-                    related_ids={"chain_id": self.chain_id},
-                )
-            object.__setattr__(self, "homolog_site_mask", mask_tuple)
-        if self.unpaired_msa is None:
-            object.__setattr__(self, "unpaired_msa", "")
-        if self.paired_msa is None:
-            object.__setattr__(self, "paired_msa", "")
-        if not isinstance(self.unpaired_msa, str) or not isinstance(self.paired_msa, str):
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.msa",
-                f"unpaired_msa and paired_msa must be A3M strings for chain {self.chain_id!r}.",
-                related_ids={"chain_id": self.chain_id},
-            )
-        object.__setattr__(self, "templates", tuple(self.templates))
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class LigandChainInput:
-    """Input specification for a single given small-molecule ligand chain."""
-
-    chain_id: ChainId
-    ligand_spec: LigandSpec
-    business_entity_id: BusinessEntityId | None = None
-    copy_index: int = 1
-    chain_type: str = "ligand"
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.chain_id, str) or not self.chain_id:
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.ligand",
-                f"Ligand chain_id must be a non-empty str, got {self.chain_id!r}.",
-            )
-        if self.chain_type != "ligand":
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.ligand",
-                f"Unsupported chain_type {self.chain_type!r} for ligand {self.chain_id!r}.",
-                related_ids={"chain_id": self.chain_id},
-            )
-        if not isinstance(self.ligand_spec, LigandSpec):
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.ligand",
-                f"ligand_spec must be a LigandSpec for chain {self.chain_id!r}.",
-                related_ids={"chain_id": self.chain_id},
-            )
-        if not isinstance(self.copy_index, int) or isinstance(self.copy_index, bool) or self.copy_index < 1:
-            _raise_error(
-                ErrorCode.CONTRACT,
-                "input_prepare.ligand",
-                f"copy_index must be >= 1, got {self.copy_index!r}.",
-                related_ids={"chain_id": self.chain_id},
-            )
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class StateInputSpec:
-    """Input specification for one thermodynamic/structural state."""
-
-    state_id: StateId
-    chains: Sequence[ProteinChainInput | LigandChainInput]
-    design_bindings: Sequence[DesignBinding] = ()
-    bonded_atom_pairs: Sequence[tuple[tuple[str, int, str], tuple[str, int, str]]] = ()
-    user_ccd_mmcif: str | None = None
-    reference_structures: Mapping[str, ReferenceStructure] = dataclasses.field(default_factory=dict)
-    need_msa_pairing: bool | None = None
-    resolve_msa_overlaps: bool = True
-    max_templates: int = 4
-    msa_crop_size: int = 16384
-    max_paired_sequence_per_species: int = 600
-    token_buckets: Sequence[int] | None = None
-    feature_seed: int | None = None
-    conformer_max_iterations: int | None = None
-    ref_max_modified_date: datetime.date | str | None = None
-    drop_ligand_leaving_atoms: bool = True
-    fix_standalone_glycans: bool = False
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class ProblemInputSpec:
-    """Complete multi-state / multi-chain / multi-ligand problem input specification."""
-
-    states: Sequence[StateInputSpec]
-    design_vars: Mapping[VarId, int] = dataclasses.field(default_factory=dict)
-    aa_alphabet: Sequence[str] = AA_ALPHABET_AF3
-    root_seed: int = 0
-    init_mode: Literal["random", "sequence", "explicit"] = "random"
-    init_vars: Mapping[VarId, Any] | None = None
-    init_sequences: Mapping[VarId, str] | None = None
-    init_std: float = 0.01
-    init_sequence_logit: float = 5.0
-    precision_policy: PrecisionPolicy = dataclasses.field(default_factory=PrecisionPolicy.native_af3)
-    allow_zero_design_vars: bool = False
-    msa_sampling: MsaSamplingMode = "af3"
-    msa_num_msa: int = 1024
-
-
-# ---------------------------------------------------------------------------
 # Bucketing & AF3 Structure / Bond Builders (shared with engine/features.py)
-# ---------------------------------------------------------------------------
 
 def calculate_bucket_size(num_tokens: int, buckets: Sequence[int] | None) -> int:
     """Calculate padded token bucket size matching AF3 ``pipeline.calculate_bucket_size``."""
     if num_tokens <= 0:
-        _raise_error(
-            ErrorCode.CONTRACT,
-            "input_prepare.bucketing",
-            f"num_tokens must be > 0, got {num_tokens}.",
-        )
+        raise _input_error("input_prepare.bucketing", f"num_tokens must be > 0, got {num_tokens}.")
     if buckets is None:
         return int(num_tokens)
     bucket_list = [int(b) for b in buckets]
     if not bucket_list:
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.bucketing",
             "token_buckets must be non-empty when provided.",
+            code=ErrorCode.CONFIG,
         )
     if not all(a < b for a, b in itertools.pairwise(bucket_list)):
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.bucketing",
             f"token_buckets must be strictly increasing, got {bucket_list}.",
+            code=ErrorCode.CONFIG,
         )
     idx = bisect.bisect_left(bucket_list, num_tokens)
     if idx == len(bucket_list):
@@ -749,8 +415,7 @@ def _extract_intra_ligand_bonds(
                 smiles_str = chemical_components_data.chem_comp[rname].pdbx_smiles
                 mol = Chem.MolFromSmiles(smiles_str)
                 if mol is None:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.ligand",
                         f"RDKit failed to parse SMILES {smiles_str!r} for ligand {rname!r}.",
                     )
@@ -758,8 +423,7 @@ def _extract_intra_ligand_bonds(
                 mol = rdkit_utils.assign_atom_names_from_graph(mol)
                 ccd_cif = rdkit_utils.mol_to_ccd_cif(mol, component_id="fake_cif")
             else:
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.ligand",
                     f"No CCD entry or SMILES found for ligand component {rname!r}.",
                 )
@@ -845,19 +509,17 @@ def build_af3_cleaned_and_tokenized(
             if lig_spec.kind in ("ccd", "user_ccd"):
                 for code in lig_spec.ccd_ids:
                     if code in _WATER_CCD_CODES:
-                        _raise_error(
-                            ErrorCode.CONTRACT,
+                        raise _input_error(
                             "input_prepare.ligand",
                             f"Water component {code!r} on ligand {biz_cid!r} is not supported "
                             "(AF3 cleaning filters water chains).",
-                            related_ids={"state_id": state_id, "chain_id": biz_cid},
+                            state_id=state_id, chain_id=biz_cid,
                         )
                     if scoped_ccd.get(code) is None:
-                        _raise_error(
-                            ErrorCode.CONTRACT,
+                        raise _input_error(
                             "input_prepare.ligand",
                             f"Unknown CCD component {code!r} on ligand {biz_cid!r}.",
-                            related_ids={"state_id": state_id, "chain_id": biz_cid},
+                            state_id=state_id, chain_id=biz_cid,
                         )
                 sequences.append("(" + ")(".join(lig_spec.ccd_ids) + ")")
                 if len(lig_spec.ccd_ids) == 1:
@@ -870,27 +532,24 @@ def build_af3_cleaned_and_tokenized(
                 assert lig_spec.smiles is not None
                 mol = Chem.MolFromSmiles(lig_spec.smiles)
                 if mol is None or mol.GetNumHeavyAtoms() == 0:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.ligand",
                         f"Invalid or zero-heavy-atom SMILES {lig_spec.smiles!r} on ligand {biz_cid!r}.",
-                        related_ids={"state_id": state_id, "chain_id": biz_cid},
+                        state_id=state_id, chain_id=biz_cid,
                     )
                 lig_name = f"LIG_{af3_cid}"
                 if scoped_ccd.get(lig_name) is not None:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.ligand",
                         f"Generated SMILES component ID {lig_name!r} collides with CCD entry.",
-                        related_ids={"state_id": state_id, "chain_id": biz_cid},
+                        state_id=state_id, chain_id=biz_cid,
                     )
                 sequences.append(f"{lig_name}:{lig_spec.smiles}")
                 chain_types.append(mmcif_names.NON_POLYMER_CHAIN)
                 seq_formats.append(af3_structure.SequenceFormat.LIGAND_SMILES)
                 business_to_meta[biz_cid] = (af3_cid, "ligand", 1, lig_spec)
             else:
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.ligand",
                     f"Unsupported ligand kind {lig_spec.kind!r} on chain {biz_cid!r}.",
                 )
@@ -905,39 +564,35 @@ def build_af3_cleaned_and_tokenized(
         for ep in (ep_a, ep_b):
             biz_cid, res_1b, aname = ep
             if biz_cid not in business_to_meta:
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.bonds",
                     f"bonded_atom_pairs[{pair_idx}] references unknown chain {biz_cid!r}.",
-                    related_ids={"state_id": state_id},
+                    state_id=state_id,
                 )
             af3_cid, kind, max_res, lig_spec = business_to_meta[biz_cid]
             if kind == "ligand" and lig_spec is not None and lig_spec.kind == "smiles":
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.bonds",
                     f"bonded_atom_pairs[{pair_idx}] references SMILES ligand {biz_cid!r}; "
                     "AF3 does not support covalent bonds on SMILES ligands (use userCCD instead).",
-                    related_ids={"state_id": state_id, "chain_id": biz_cid},
+                    state_id=state_id, chain_id=biz_cid,
                 )
             if not (1 <= res_1b <= max_res):
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.bonds",
                     f"bonded_atom_pairs[{pair_idx}] res_id={res_1b} out of range [1, {max_res}] "
                     f"for chain {biz_cid!r}.",
-                    related_ids={"state_id": state_id, "chain_id": biz_cid},
+                    state_id=state_id, chain_id=biz_cid,
                 )
             kinds.append(kind)
             remapped_ep.append((business_to_idx[biz_cid], res_1b - 1, aname))
             af3_ep.append((af3_cid, res_1b, aname))
         if kinds[0] == "protein" and kinds[1] == "protein":
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.bonds",
                 f"bonded_atom_pairs[{pair_idx}] connects two protein chains; "
                 "AF3 removes polymer-polymer bonds during structure cleaning.",
-                related_ids={"state_id": state_id},
+                state_id=state_id,
             )
         remapped_bonds.append((remapped_ep[0], remapped_ep[1]))
         expected_af3_bond_endpoints.append((af3_ep[0], af3_ep[1]))
@@ -955,11 +610,10 @@ def build_af3_cleaned_and_tokenized(
             release_date=None,
         )
     except Exception as exc:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.structure",
             f"AF3 structure construction failed for state {state_id!r}: {exc}",
-            related_ids={"state_id": state_id},
+            state_id=state_id,
         )
 
     cleaned_struc = af3_structure_cleaning.clean_structure(
@@ -977,12 +631,11 @@ def build_af3_cleaned_and_tokenized(
         fix_standalone_glycans=fix_standalone_glycans,
     )
     if cleaned_struc.num_chains != len(chain_entries):
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.structure",
             f"AF3 structure cleaning altered chain count ({len(chain_entries)} -> {cleaned_struc.num_chains}) "
             f"in state {state_id!r}.",
-            related_ids={"state_id": state_id},
+            state_id=state_id,
         )
 
     polymer_ligand_bonds, ligand_ligand_bonds = (
@@ -1019,27 +672,25 @@ def build_af3_cleaned_and_tokenized(
         for pair_idx, (ep_a, ep_b) in enumerate(expected_af3_bond_endpoints):
             for ep_side, ep in enumerate((ep_a, ep_b)):
                 if ep not in present_atoms:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.bonds",
                         f"Declared bonded_atom_pairs[{pair_idx}][{ep_side}] endpoint {ep!r} "
                         "(business endpoint "
                         f"{bonded_atom_pairs[pair_idx][ep_side]!r}) is absent after actual atom "
                         f"construction in state {state_id!r} (e.g. removed leaving atom, hydrogen, "
                         "or incompatible sidechain/fixed_x backbone atom).",
-                        related_ids={"state_id": state_id},
+                        state_id=state_id,
                     )
         expected_bond_count = len(expected_af3_bond_endpoints)
         actual_pl = 0 if polymer_ligand_bonds is None else int(polymer_ligand_bonds.shape[0])
         actual_ll = 0 if ligand_ligand_bonds is None else int(ligand_ligand_bonds.shape[0])
         if actual_pl + actual_ll != expected_bond_count:
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.bonds",
                 f"Declared {expected_bond_count} covalent bond(s), but AF3 cleaning retained "
                 f"{actual_pl + actual_ll} (polymer-ligand={actual_pl}, ligand-ligand={actual_ll}) "
                 f"in state {state_id!r}; refusing silent bond drop.",
-                related_ids={"state_id": state_id},
+                state_id=state_id,
             )
 
     all_tokens, all_token_atoms_layout, standard_token_idxs = af3_features.tokenizer(
@@ -1269,18 +920,16 @@ def _parse_protein_a3m(
     try:
         sequences, descriptions = af3_parsers.parse_fasta(a3m)
     except Exception as exc:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.msa",
             f"Failed to parse {msa_kind} A3M for chain {chain_id!r} in state {state_id!r}: {exc}",
-            related_ids={"state_id": state_id, "chain_id": chain_id},
+            state_id=state_id, chain_id=chain_id,
         )
     if not sequences:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.msa",
             f"{msa_kind} A3M for chain {chain_id!r} in state {state_id!r} parsed to zero sequences.",
-            related_ids={"state_id": state_id, "chain_id": chain_id},
+            state_id=state_id, chain_id=chain_id,
         )
     try:
         msa_arr, del_arr = af3_msa_features.extract_msa_features(
@@ -1288,38 +937,34 @@ def _parse_protein_a3m(
             chain_poly_type=mmcif_names.PROTEIN_CHAIN,
         )
     except Exception as exc:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.msa",
             f"Invalid {msa_kind} A3M content for chain {chain_id!r} in state {state_id!r}: {exc}",
-            related_ids={"state_id": state_id, "chain_id": chain_id},
+            state_id=state_id, chain_id=chain_id,
         )
     if msa_arr.ndim != 2 or msa_arr.shape[1] != chain_len:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.msa",
             f"{msa_kind} A3M width {msa_arr.shape[1]} != chain length {chain_len} "
             f"for chain {chain_id!r} in state {state_id!r}.",
-            related_ids={"state_id": state_id, "chain_id": chain_id},
+            state_id=state_id, chain_id=chain_id,
         )
     if np.any(del_arr[0] != 0):
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.msa",
             f"{msa_kind} A3M query row 0 contains lowercase insertions on chain {chain_id!r}.",
-            related_ids={"state_id": state_id, "chain_id": chain_id},
+            state_id=state_id, chain_id=chain_id,
         )
     fixed_positions = ~editable_mask
     if np.any(fixed_positions):
         mismatches = np.where(fixed_positions & (msa_arr[0] != fixed_af3_aa))[0]
         if mismatches.size > 0:
             first = int(mismatches[0])
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.msa",
                 f"{msa_kind} A3M query row 0 disagrees with fixed residue at chain {chain_id!r} "
                 f"pos {first} (msa_id={int(msa_arr[0, first])}, fixed_af3_id={int(fixed_af3_aa[first])}).",
-                related_ids={"state_id": state_id, "chain_id": chain_id},
+                state_id=state_id, chain_id=chain_id,
             )
     species_ids = np.array(af3_msa_features.extract_species_ids(descriptions), dtype=object)
     return msa_arr.astype(np.int32), del_arr.astype(np.int32), species_ids
@@ -1401,12 +1046,11 @@ def _build_chain_msa(
                 # Align empty unpaired query row with supplied paired query row
                 msa_u = msa_p[:1].copy()
             elif not np.array_equal(msa_u[0], msa_p[0]):
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.msa",
                     f"unpaired_msa and paired_msa query rows differ on chain {cspec.chain_id!r} "
                     f"in state {state_id!r}.",
-                    related_ids={"state_id": state_id, "chain_id": cspec.chain_id},
+                    state_id=state_id, chain_id=cspec.chain_id,
                 )
 
         # Zero-leakage pre-profile, pre-pairing, pre-dedup column masking.
@@ -1490,11 +1134,10 @@ def _build_frozen_background_msa(
                 try:
                     seqs, _ = af3_parsers.parse_fasta(pin.paired_msa)
                 except Exception as exc:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.msa",
                         f"Failed to parse paired A3M for chain {c.chain_id!r}: {exc}",
-                        related_ids={"state_id": state_spec.state_id, "chain_id": c.chain_id},
+                        state_id=state_spec.state_id, chain_id=c.chain_id,
                     )
                 if len(seqs) > 1:
                     any_paired_homologs = True
@@ -1505,20 +1148,17 @@ def _build_frozen_background_msa(
 
     msa_crop_size = int(state_spec.msa_crop_size)
     if msa_crop_size < 2:
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.msa",
             f"msa_crop_size must be >= 2, got {msa_crop_size}.",
-            related_ids={"state_id": state_spec.state_id},
+            code=ErrorCode.CONFIG, state_id=state_spec.state_id,
         )
     if msa_sampling == "fixed" and msa_crop_size < msa_num_msa:
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.msa",
             f"msa_crop_size={msa_crop_size} must be >= num_msa={msa_num_msa} when msa_sampling='fixed' "
             "(official AF3 padding requires msa_bucket >= num_msa without silent shortening).",
-            field="msa_crop_size",
-            related_ids={"state_id": state_spec.state_id},
+            code=ErrorCode.CONFIG, field="msa_crop_size", state_id=state_spec.state_id,
         )
     max_paired_sequences = msa_crop_size // 2
 
@@ -1550,11 +1190,10 @@ def _build_frozen_background_msa(
 
     source_num_alignments = int(merged["msa"].shape[0])
     if source_num_alignments > msa_crop_size:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.msa",
             f"Merged MSA depth {source_num_alignments} exceeds msa_crop_size={msa_crop_size}.",
-            related_ids={"state_id": state_spec.state_id},
+            state_id=state_spec.state_id,
         )
 
     def _safe_int8(x: np.ndarray) -> np.ndarray:
@@ -1701,11 +1340,10 @@ def _build_per_chain_templates(
     """Build per-chain isolated AF3 template arrays (never cached across chains by sequence)."""
     max_templates = int(state_spec.max_templates)
     if max_templates < 0:
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.templates",
             f"max_templates must be >= 0, got {max_templates}.",
-            related_ids={"state_id": state_spec.state_id},
+            code=ErrorCode.CONFIG, state_id=state_spec.state_id,
         )
 
     if max_templates == 0:
@@ -1750,40 +1388,36 @@ def _build_per_chain_templates(
                             include_other=True,
                         )
                     except Exception as exc:
-                        _raise_error(
-                            ErrorCode.CONTRACT,
+                        raise _input_error(
                             "input_prepare.templates",
                             f"Failed to parse template[{tpl_idx}] mmCIF on chain {cspec.chain_id!r} "
                             f"in state {state_spec.state_id!r}: {exc}",
-                            related_ids={"state_id": state_spec.state_id, "chain_id": cspec.chain_id},
+                            state_id=state_spec.state_id, chain_id=cspec.chain_id,
                         )
                     polymer_map = struc.polymer_auth_asym_id_to_label_asym_id()
                     if len(polymer_map) != 1:
-                        _raise_error(
-                            ErrorCode.CONTRACT,
+                        raise _input_error(
                             "input_prepare.templates",
                             f"Template[{tpl_idx}] on chain {cspec.chain_id!r} must contain exactly "
                             f"1 polymer chain, got {len(polymer_map)}.",
-                            related_ids={"state_id": state_spec.state_id, "chain_id": cspec.chain_id},
+                            state_id=state_spec.state_id, chain_id=cspec.chain_id,
                         )
                     label_cid = next(iter(polymer_map.values()))
                     tpl_seq_len = len(struc.chain_single_letter_sequence()[label_cid])
                     for q_idx, t_idx in tpl.query_to_template_map.items():
                         if not (0 <= q_idx < chain_len):
-                            _raise_error(
-                                ErrorCode.CONTRACT,
+                            raise _input_error(
                                 "input_prepare.templates",
                                 f"Template[{tpl_idx}] query index {q_idx} out of range [0, {chain_len}) "
                                 f"for chain {cspec.chain_id!r}.",
-                                related_ids={"state_id": state_spec.state_id, "chain_id": cspec.chain_id},
+                                state_id=state_spec.state_id, chain_id=cspec.chain_id,
                             )
                         if not (0 <= t_idx < tpl_seq_len):
-                            _raise_error(
-                                ErrorCode.CONTRACT,
+                            raise _input_error(
                                 "input_prepare.templates",
                                 f"Template[{tpl_idx}] template index {t_idx} out of range [0, {tpl_seq_len}) "
                                 f"for chain {cspec.chain_id!r}.",
-                                related_ids={"state_id": state_spec.state_id, "chain_id": cspec.chain_id},
+                                state_id=state_spec.state_id, chain_id=cspec.chain_id,
                             )
                     try:
                         hit = af3_templates.get_polymer_features(
@@ -1793,11 +1427,10 @@ def _build_per_chain_templates(
                             query_to_hit_mapping=dict(tpl.query_to_template_map),
                         )
                     except Exception as exc:
-                        _raise_error(
-                            ErrorCode.CONTRACT,
+                        raise _input_error(
                             "input_prepare.templates",
                             f"Template[{tpl_idx}] featurization failed on chain {cspec.chain_id!r}: {exc}",
-                            related_ids={"state_id": state_spec.state_id, "chain_id": cspec.chain_id},
+                            state_id=state_spec.state_id, chain_id=cspec.chain_id,
                         )
                     hit_features_list.append(hit)
 
@@ -1854,9 +1487,7 @@ def _build_per_chain_templates(
     )
 
 
-# ---------------------------------------------------------------------------
 # ReferenceStructure Validation (Strictly Isolated from Model Templates)
-# ---------------------------------------------------------------------------
 
 def _validate_reference_structures(
     refs: Mapping[str, ReferenceStructure],
@@ -1866,55 +1497,49 @@ def _validate_reference_structures(
     out: dict[str, ReferenceStructure] = {}
     for key, ref in refs.items():
         if not isinstance(ref, ReferenceStructure):
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.reference_structure",
                 f"reference_structures[{key!r}] must be a ReferenceStructure.",
-                related_ids={"state_id": state_id},
+                state_id=state_id,
             )
         coords = freeze_readonly_array(ref.coordinates, dtype=np.float32)
         mask = freeze_readonly_array(ref.atom_mask, dtype=bool)
         if coords.ndim < 2 or coords.shape[-1] != 3:
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.reference_structure",
                 f"ReferenceStructure {ref.name!r} coordinates must have shape (..., 3), got {coords.shape}.",
-                related_ids={"state_id": state_id},
+                state_id=state_id,
             )
         if mask.shape != coords.shape[:-1]:
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.reference_structure",
                 f"ReferenceStructure {ref.name!r} atom_mask shape {mask.shape} != coords[:-1] {coords.shape[:-1]}.",
-                related_ids={"state_id": state_id},
+                state_id=state_id,
             )
         if np.any(mask) and not np.all(np.isfinite(coords[mask])):
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.reference_structure",
                 f"ReferenceStructure {ref.name!r} contains non-finite coordinates on valid atoms.",
-                related_ids={"state_id": state_id},
+                state_id=state_id,
             )
         tok_idxs = None
         if ref.token_indices is not None:
             tok_idxs = freeze_readonly_array(ref.token_indices, dtype=np.int32)
             if tok_idxs.ndim != 1 or np.any(tok_idxs < 0) or np.any(tok_idxs >= num_tokens):
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.reference_structure",
                     f"ReferenceStructure {ref.name!r} token_indices out of bounds [0, {num_tokens}).",
-                    related_ids={"state_id": state_id},
+                    state_id=state_id,
                 )
         arr_map: dict[str, np.ndarray] = {"coordinates": coords, "atom_mask": mask}
         if tok_idxs is not None:
             arr_map["token_indices"] = tok_idxs
         expected_digest = _hash_arrays(arr_map, extra={"name": ref.name, "metadata": ref.metadata})
         if ref.reference_digest and ref.reference_digest != expected_digest:
-            _raise_error(
-                ErrorCode.INTEGRITY,
+            raise _input_error(
                 "input_prepare.reference_structure",
                 f"ReferenceStructure {ref.name!r} digest mismatch.",
-                related_ids={"state_id": state_id},
+                code=ErrorCode.INTEGRITY, state_id=state_id,
             )
         out[str(key)] = ReferenceStructure(
             name=ref.name,
@@ -1927,9 +1552,7 @@ def _validate_reference_structures(
     return out
 
 
-# ---------------------------------------------------------------------------
 # Deterministic Seed & Variable Initialization
-# ---------------------------------------------------------------------------
 
 def derive_state_feature_seed(root_seed: int, state_id: StateId) -> int:
     """Deterministically derive a 31-bit non-negative AF3 ``feature_seed`` per state."""
@@ -1945,7 +1568,11 @@ def _numpy_or_jax_float_dtype(param_dtype: str) -> Any:
     if param_dtype == "bfloat16":
         import jax.numpy as jnp  # noqa: PLC0415
         return jnp.bfloat16
-    _raise_error(ErrorCode.CONFIG, "input_prepare.init_vars", f"Unsupported param_dtype {param_dtype!r}.")
+    raise _input_error(
+        "input_prepare.init_vars",
+        f"Unsupported param_dtype {param_dtype!r}.",
+        code=ErrorCode.CONFIG,
+    )
     raise AssertionError("unreachable")
 
 
@@ -1966,14 +1593,13 @@ def _initialize_design_vars(
 
     if spec.init_mode == "explicit":
         if spec.init_vars is None:
-            _raise_error(
-                ErrorCode.CONFIG,
+            raise _input_error(
                 "input_prepare.init_vars",
                 "init_mode=explicit requires init_vars mapping.",
+                code=ErrorCode.CONFIG,
             )
         if set(spec.init_vars.keys()) != set(design_space.vars.keys()):
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.init_vars",
                 f"init_vars keys {sorted(spec.init_vars.keys())} != design_vars keys {sorted(design_space.vars.keys())}.",
             )
@@ -1982,14 +1608,12 @@ def _initialize_design_vars(
             raw = spec.init_vars[var_id]
             arr = np.asarray(raw, dtype=np.float64 if param_dtype == "float64" else np.float32)
             if arr.shape != (L_v, AF3_NUM_STANDARD_AA):
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.init_vars",
                     f"init_vars[{var_id!r}] must have shape {(L_v, AF3_NUM_STANDARD_AA)}, got {arr.shape}.",
                 )
             if not np.all(np.isfinite(arr)):
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.init_vars",
                     f"init_vars[{var_id!r}] contains non-finite values.",
                 )
@@ -2007,16 +1631,14 @@ def _initialize_design_vars(
             if spec.init_sequences is not None and var_id in spec.init_sequences:
                 seq_str = spec.init_sequences[var_id]
                 if len(seq_str) != L_v:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.init_vars",
                         f"init_sequences[{var_id!r}] length {len(seq_str)} != {L_v}.",
                     )
             else:
                 inferred = inferred_var_seqs.get(var_id, {})
                 if len(inferred) != L_v:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.init_vars",
                         f"init_mode=sequence requires init_sequences[{var_id!r}] or bound "
                         f"protein sequences covering all {L_v} slots (found {len(inferred)}).",
@@ -2025,8 +1647,7 @@ def _initialize_design_vars(
             arr = np.zeros((L_v, AF3_NUM_STANDARD_AA), dtype=np.float64 if param_dtype == "float64" else np.float32)
             for pos, ch in enumerate(seq_str):
                 if ch not in aa_to_idx:
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.init_vars",
                         f"Unsupported AA {ch!r} in init sequence for var {var_id!r} pos {pos}.",
                     )
@@ -2040,10 +1661,10 @@ def _initialize_design_vars(
 
     if spec.init_mode == "random":
         if not math.isfinite(spec.init_std) or spec.init_std < 0.0:
-            _raise_error(
-                ErrorCode.CONFIG,
+            raise _input_error(
                 "input_prepare.init_vars",
                 f"init_std must be finite >= 0, got {spec.init_std!r}.",
+                code=ErrorCode.CONFIG,
             )
         for var_id in sorted(design_space.vars):
             L_v = design_space.vars[var_id]
@@ -2058,47 +1679,47 @@ def _initialize_design_vars(
                 out[var_id] = freeze_readonly_array(arr, dtype=target_dtype)
         return MappingProxyType(out)
 
-    _raise_error(ErrorCode.CONFIG, "input_prepare.init_vars", f"Unknown init_mode {spec.init_mode!r}.")
+    raise _input_error(
+        "input_prepare.init_vars",
+        f"Unknown init_mode {spec.init_mode!r}.",
+        code=ErrorCode.CONFIG,
+    )
     raise AssertionError("unreachable")
 
 
 def _validate_problem_spec(spec: ProblemInputSpec) -> DesignSpace:
     """Check problem-wide settings before processing any state."""
     if not isinstance(spec, ProblemInputSpec):
-        _raise_error(ErrorCode.CONTRACT, "input_prepare", "spec must be a ProblemInputSpec.")
+        raise _input_error("input_prepare", "spec must be a ProblemInputSpec.")
     if not spec.states:
-        _raise_error(ErrorCode.CONTRACT, "input_prepare", "ProblemInputSpec.states must be non-empty.")
+        raise _input_error("input_prepare", "ProblemInputSpec.states must be non-empty.")
     if not isinstance(spec.msa_sampling, str) or spec.msa_sampling not in VALID_MSA_SAMPLING_MODES:
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.msa",
             f"msa_sampling must be one of {sorted(VALID_MSA_SAMPLING_MODES)}, got {spec.msa_sampling!r}.",
-            field="model.msa_sampling",
+            code=ErrorCode.CONFIG, field="model.msa_sampling",
         )
     if not isinstance(spec.msa_num_msa, int) or isinstance(spec.msa_num_msa, bool) or spec.msa_num_msa < 1:
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.msa",
             f"msa_num_msa must be an int >= 1, got {spec.msa_num_msa!r}.",
-            field="model.num_msa",
+            code=ErrorCode.CONFIG, field="model.num_msa",
         )
     if not isinstance(spec.root_seed, int) or isinstance(spec.root_seed, bool):
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.seed",
             f"root_seed must be an int (not bool), got {spec.root_seed!r}.",
-            field="root_seed",
+            code=ErrorCode.CONFIG, field="root_seed",
         )
 
     try:
         aa_alphabet = validate_aa_alphabet(spec.aa_alphabet)
-        alphabet_digest = compute_alphabet_digest(aa_alphabet)
+        alphabet_digest = _alphabet_digest(aa_alphabet)
     except Exception as exc:
-        _raise_error(ErrorCode.CONTRACT, "input_prepare.alphabet", str(exc))
+        raise _input_error("input_prepare.alphabet", str(exc))
 
     if not spec.allow_zero_design_vars and len(spec.design_vars) == 0:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.design_space",
             "run requires at least one editable design variable; pass allow_zero_design_vars=True "
             "only for independent score.",
@@ -2110,18 +1731,17 @@ def _validate_problem_spec(spec: ProblemInputSpec) -> DesignSpace:
             alphabet_digest=alphabet_digest,
         )
     except Exception as exc:
-        _raise_error(ErrorCode.CONTRACT, "input_prepare.design_space", str(exc))
+        raise _input_error("input_prepare.design_space", str(exc))
 
 
 def _index_chains(state_spec: StateInputSpec) -> _StateChains:
     """Assign AF3 chain IDs in input order. Only proteins advance the residue cursor."""
     sid = state_spec.state_id
     if not state_spec.chains:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.state",
             f"State {sid!r} must contain at least one chain.",
-            related_ids={"state_id": sid},
+            state_id=sid,
         )
 
     seen_entity_copies: set[tuple[str, int]] = set()
@@ -2131,29 +1751,26 @@ def _index_chains(state_spec: StateInputSpec) -> _StateChains:
 
     for idx, chain_in in enumerate(state_spec.chains):
         if not isinstance(chain_in, (ProteinChainInput, LigandChainInput)):
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.chain",
                 f"Unsupported chain object type {type(chain_in).__name__} in state {sid!r}; "
                 "The engine supports only ProteinChainInput and LigandChainInput (no DNA/RNA/PTMs).",
-                related_ids={"state_id": sid},
+                state_id=sid,
             )
         cid = chain_in.chain_id
         if cid in chain_inputs_by_id:
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.chain",
                 f"Duplicate chain_id {cid!r} in state {sid!r}.",
-                related_ids={"state_id": sid, "chain_id": cid},
+                state_id=sid, chain_id=cid,
             )
         biz_ent = chain_in.business_entity_id or cid
         if (biz_ent, chain_in.copy_index) in seen_entity_copies:
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.chain",
                 f"Duplicate (business_entity_id={biz_ent!r}, copy_index={chain_in.copy_index}) "
                 f"in state {sid!r}.",
-                related_ids={"state_id": sid, "chain_id": cid},
+                state_id=sid, chain_id=cid,
             )
         seen_entity_copies.add((biz_ent, chain_in.copy_index))
         chain_inputs_by_id[cid] = chain_in
@@ -2202,25 +1819,22 @@ def _bind_residues(
 
     for b in state_spec.design_bindings:
         if not isinstance(b, DesignBinding):
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.binding",
                 f"Expected DesignBinding in state {sid!r}, got {type(b).__name__}.",
-                related_ids={"state_id": sid},
+                state_id=sid,
             )
         if b.var_id not in design_space.vars:
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.binding",
                 f"DesignBinding references unknown var_id {b.var_id!r} in state {sid!r}.",
-                related_ids={"state_id": sid, "var_id": b.var_id},
+                state_id=sid, var_id=b.var_id,
             )
         if b.chain_id not in chains.residue_spans:
-            _raise_error(
-                ErrorCode.CONTRACT,
+            raise _input_error(
                 "input_prepare.binding",
                 f"DesignBinding targets non-protein or unknown chain {b.chain_id!r} in state {sid!r}.",
-                related_ids={"state_id": sid, "chain_id": b.chain_id},
+                state_id=sid, chain_id=b.chain_id,
             )
         L_v = design_space.vars[b.var_id]
         r_start, r_end = chains.residue_spans[b.chain_id]
@@ -2230,35 +1844,31 @@ def _bind_residues(
 
         for vi, local_r in zip(b.var_indices, b.residue_indices, strict=True):
             if not (0 <= vi < L_v):
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.binding",
                     f"DesignBinding var_index {vi} out of range [0, {L_v}) for var {b.var_id!r}.",
-                    related_ids={"state_id": sid, "var_id": b.var_id},
+                    state_id=sid, var_id=b.var_id,
                 )
             if not (0 <= local_r < chain_len):
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.binding",
                     f"DesignBinding chain-local residue_index {local_r} out of range "
                     f"[0, {chain_len}) for chain {b.chain_id!r} in state {sid!r}.",
-                    related_ids={"state_id": sid, "chain_id": b.chain_id},
+                    state_id=sid, chain_id=b.chain_id,
                 )
             global_r = r_start + local_r
             if editable[global_r]:
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.binding",
                     f"Target residue ({b.chain_id!r}, {local_r}) is multiply bound in state {sid!r}.",
-                    related_ids={"state_id": sid, "chain_id": b.chain_id},
+                    state_id=sid, chain_id=b.chain_id,
                 )
             if pin.fixed_residues is not None and local_r in pin.fixed_residues:
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.binding",
                     f"Target residue ({b.chain_id!r}, {local_r}) is declared fixed yet bound "
                     f"to design var {b.var_id!r} in state {sid!r}.",
-                    related_ids={"state_id": sid, "chain_id": b.chain_id},
+                    state_id=sid, chain_id=b.chain_id,
                 )
             editable[global_r] = True
             bound_var_slots[b.var_id].add(vi)
@@ -2268,8 +1878,7 @@ def _bind_residues(
                 if previous != ch and spec.init_mode == "sequence" and (
                     spec.init_sequences is None or b.var_id not in spec.init_sequences
                 ):
-                    _raise_error(
-                        ErrorCode.CONTRACT,
+                    raise _input_error(
                         "input_prepare.init_vars",
                         f"Inconsistent starting sequences for shared slot ({b.var_id!r}, {vi}): "
                         f"{previous!r} vs {ch!r}.",
@@ -2306,12 +1915,11 @@ def _build_protein_residues(
             elif chain.sequence is not None:
                 ch = chain.sequence[local_r]
             else:
-                _raise_error(
-                    ErrorCode.CONTRACT,
+                raise _input_error(
                     "input_prepare.chain",
                     f"Fixed residue ({cid!r}, {local_r}) in state {sid!r} "
                     "has no sequence letter and is not bound to any design variable.",
-                    related_ids={"state_id": sid, "chain_id": cid},
+                    state_id=sid, chain_id=cid,
                 )
             fixed_aa[global_r] = alpha_to_idx[ch]
             fixed_af3_aa[global_r] = AF3_AA_TO_INDEX[ch]
@@ -2414,11 +2022,10 @@ def _build_topology(
             tok_cursor += 1
         t_end = tok_cursor
         if t_end <= t_start:
-            _raise_error(
-                ErrorCode.INTERNAL,
+            raise _input_error(
                 "input_prepare.topology",
                 f"Chain {chain_in.chain_id!r} (AF3 {af3_cid!r}) produced zero tokens in state {sid!r}.",
-                related_ids={"state_id": sid, "chain_id": chain_in.chain_id},
+                code=ErrorCode.INTERNAL, state_id=sid, chain_id=chain_in.chain_id,
             )
         token_to_chain[t_start:t_end] = chain_idx
 
@@ -2427,12 +2034,11 @@ def _build_topology(
         if residue_span is not None:
             r0, r1 = residue_span
             if (t_end - t_start) != (r1 - r0):
-                _raise_error(
-                    ErrorCode.INTERNAL,
+                raise _input_error(
                     "input_prepare.topology",
                     f"Protein chain {chain_in.chain_id!r} token count {t_end - t_start} != "
                     f"residue count {r1 - r0}.",
-                    related_ids={"state_id": sid, "chain_id": chain_in.chain_id},
+                    code=ErrorCode.INTERNAL, state_id=sid, chain_id=chain_in.chain_id,
                 )
             residue_to_chain[r0:r1] = chain_idx
             residue_to_token[r0:r1] = np.arange(t_start, t_end, dtype=np.int32)
@@ -2451,11 +2057,10 @@ def _build_topology(
         )
 
     if tok_cursor != num_tokens:
-        _raise_error(
-            ErrorCode.INTERNAL,
+        raise _input_error(
             "input_prepare.topology",
             f"Token partitioning mismatch in state {sid!r}: consumed {tok_cursor} of {num_tokens}.",
-            related_ids={"state_id": sid},
+            code=ErrorCode.INTERNAL, state_id=sid,
         )
 
     topology_digest = sha256_canonical_json({
@@ -2632,11 +2237,10 @@ def _build_state_features(
         else derive_state_feature_seed(int(spec.root_seed), sid)
     )
     if feature_seed < 0 or feature_seed > 2**32 - 1:
-        _raise_error(
-            ErrorCode.CONFIG,
+        raise _input_error(
             "input_prepare.seed",
             f"feature_seed must be in [0, 2^32 - 1], got {feature_seed}.",
-            related_ids={"state_id": sid},
+            code=ErrorCode.CONFIG, state_id=sid,
         )
 
     ref_date_opt = state_spec.ref_max_modified_date
@@ -2668,7 +2272,6 @@ def _build_state_features(
             "state_id": sid,
             "topology_digest": topology.topology_digest,
             "msa_digest": background_msa.msa_digest,
-            "ligand_digests": [lig.ligand_digest for lig in chains.ligands],
             "bonded_atom_pairs": [
                 [list(p[0]), list(p[1])] for p in state_spec.bonded_atom_pairs
             ],
@@ -2679,11 +2282,6 @@ def _build_state_features(
             "external_env_digest": chains.external_env_digest,
             "alphabet_digest": alphabet_digest,
             "reference_digests": {k: validated_refs[k].reference_digest for k in sorted(validated_refs)},
-            "user_ccd_sha256": (
-                hashlib.sha256(chains.user_ccd.encode("utf-8")).hexdigest()
-                if chains.user_ccd is not None
-                else None
-            ),
         },
     )
 
@@ -2710,105 +2308,81 @@ def _build_state_features(
             static_digest=static_digest,
         )
     except Exception as exc:
-        _raise_error(
-            ErrorCode.CONTRACT,
+        raise _input_error(
             "input_prepare.state_static",
             f"Failed constructing StateStaticInput for state {sid!r}: {exc}",
-            related_ids={"state_id": sid},
+            state_id=sid,
         )
     return state_static, masks
 
 
-# ---------------------------------------------------------------------------
-# Main InputPrepare Entry Point
-# ---------------------------------------------------------------------------
-
-class InputPrepare:
-    """Input validation and static feature preparation engine."""
-
-    def prepare(self, spec: ProblemInputSpec) -> PreparedProblem:
-        """Validate ``ProblemInputSpec`` and produce immutable ``PreparedProblem``."""
-        design_space = _validate_problem_spec(spec)
-        alpha_to_idx = {aa: i for i, aa in enumerate(design_space.aa_alphabet)}
-
-        # Track bound source slots across all states to reject any unbound (var_id, k).
-        bound_var_slots: dict[VarId, set[int]] = {v: set() for v in design_space.vars}
-        inferred_var_seqs: dict[VarId, dict[int, str]] = {v: {} for v in design_space.vars}
-
-        state_statics: dict[StateId, StateStaticInput] = {}
-        topology_maps: dict[StateId, StateTopologyMap] = {}
-        static_masks: dict[StateId, StateMasks] = {}
-
-        for state_spec in spec.states:
-            sid = state_spec.state_id
-            if not isinstance(sid, str) or not sid:
-                _raise_error(ErrorCode.CONTRACT, "input_prepare.state", f"Invalid state_id {sid!r}.")
-            if sid in state_statics:
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.state",
-                    f"Duplicate state_id {sid!r}.",
-                    related_ids={"state_id": sid},
-                )
-
-            # Bind chain-local indices on the residue axis before introducing ligand tokens.
-            chains = _index_chains(state_spec)
-            editable, bindings = _bind_residues(
-                spec, state_spec, chains, design_space, bound_var_slots, inferred_var_seqs
-            )
-            residues = _build_protein_residues(sid, chains, editable, alpha_to_idx)
-
-            # AF3 determines token spans. All static features share this exact topology.
-            layout = _tokenize_state(state_spec, chains, residues)
-            topology = _build_topology(sid, chains, layout.tokens, bindings)
-            state_static, masks = _build_state_features(
-                spec, state_spec, design_space.alphabet_digest, chains, residues, layout, topology
-            )
-            state_statics[sid] = state_static
-            topology_maps[sid] = topology
-            static_masks[sid] = masks
-
-        # Enforce zero unbound source slots across all states.
-        for var_id, L_v in design_space.vars.items():
-            missing_slots = sorted(set(range(L_v)) - bound_var_slots[var_id])
-            if missing_slots:
-                _raise_error(
-                    ErrorCode.CONTRACT,
-                    "input_prepare.binding",
-                    f"Design variable {var_id!r} has unbound source slot(s): {missing_slots}; "
-                    "every slot in [0, L_v) must bind to at least one state residue.",
-                    related_ids={"var_id": var_id},
-                )
-
-        init_vars = _initialize_design_vars(
-            spec=spec,
-            design_space=design_space,
-            inferred_var_seqs=inferred_var_seqs,
-        )
-
-        problem_digest = sha256_canonical_json({
-            "version": SCHEMA_VERSION,
-            "space_digest": design_space.space_digest,
-            "precision_policy_digest": spec.precision_policy.policy_digest,
-            "states": {
-                sid: {
-                    "static_digest": state_statics[sid].static_digest,
-                    "topology_digest": topology_maps[sid].topology_digest,
-                }
-                for sid in sorted(state_statics)
-            },
-        })
-
-        return PreparedProblem(
-            design_space=design_space,
-            init_vars=init_vars,
-            state_statics=state_statics,
-            topology_maps=topology_maps,
-            static_masks=static_masks,
-            problem_digest=problem_digest,
-        )
-
-
 def prepare_problem(spec: ProblemInputSpec) -> PreparedProblem:
-    """Convenience functional entrypoint for ``InputPrepare().prepare(spec)``."""
-    return InputPrepare().prepare(spec)
+    """Validate ``ProblemInputSpec`` and produce immutable ``PreparedProblem``."""
+    design_space = _validate_problem_spec(spec)
+    alpha_to_idx = {aa: i for i, aa in enumerate(design_space.aa_alphabet)}
+
+    # Track bound source slots across all states to reject any unbound (var_id, k).
+    bound_var_slots: dict[VarId, set[int]] = {v: set() for v in design_space.vars}
+    inferred_var_seqs: dict[VarId, dict[int, str]] = {v: {} for v in design_space.vars}
+
+    state_statics: dict[StateId, StateStaticInput] = {}
+    topology_maps: dict[StateId, StateTopologyMap] = {}
+    static_masks: dict[StateId, StateMasks] = {}
+
+    for state_spec in spec.states:
+        sid = state_spec.state_id
+        if not isinstance(sid, str) or not sid:
+            raise _input_error("input_prepare.state", f"Invalid state_id {sid!r}.")
+        if sid in state_statics:
+            raise _input_error("input_prepare.state", f"Duplicate state_id {sid!r}.", state_id=sid)
+
+        # Bind chain-local indices on the residue axis before introducing ligand tokens.
+        chains = _index_chains(state_spec)
+        editable, bindings = _bind_residues(
+            spec, state_spec, chains, design_space, bound_var_slots, inferred_var_seqs
+        )
+        residues = _build_protein_residues(sid, chains, editable, alpha_to_idx)
+
+        # AF3 determines token spans. All static features share this exact topology.
+        layout = _tokenize_state(state_spec, chains, residues)
+        topology = _build_topology(sid, chains, layout.tokens, bindings)
+        state_static, masks = _build_state_features(
+            spec, state_spec, design_space.alphabet_digest, chains, residues, layout, topology
+        )
+        state_statics[sid] = state_static
+        topology_maps[sid] = topology
+        static_masks[sid] = masks
+
+    # Enforce zero unbound source slots across all states.
+    for var_id, L_v in design_space.vars.items():
+        missing_slots = sorted(set(range(L_v)) - bound_var_slots[var_id])
+        if missing_slots:
+            raise _input_error(
+                "input_prepare.binding",
+                f"Design variable {var_id!r} has unbound source slot(s): {missing_slots}; "
+                "every slot in [0, L_v) must bind to at least one state residue.",
+                var_id=var_id,
+            )
+
+    init_vars = _initialize_design_vars(
+        spec=spec,
+        design_space=design_space,
+        inferred_var_seqs=inferred_var_seqs,
+    )
+
+    problem_digest = sha256_canonical_json({
+        "version": SCHEMA_VERSION,
+        "space_digest": design_space.space_digest,
+        "init_vars_digest": _hash_arrays(init_vars),
+        "precision_policy_digest": spec.precision_policy.policy_digest,
+        "states": {sid: state.static_digest for sid, state in state_statics.items()},
+    })
+
+    return PreparedProblem(
+        design_space=design_space,
+        init_vars=init_vars,
+        state_statics=state_statics,
+        topology_maps=topology_maps,
+        static_masks=static_masks,
+        problem_digest=problem_digest,
+    )

@@ -1,9 +1,4 @@
-# Example configuration using a custom Loss and custom Optimizer (schema version = 1)
-# Supply authorized AlphaFold 3 weights at runtime via:
-#   --set 'model.weights_path="/path/to/af3.bin"'
-# Bind extensions via:
-#   --loss-impl examples.engine.custom_extensions:build_contact_loss \
-#   --optimizer-impl examples.engine.custom_extensions:build_clipped_rmsprop
+# Use with the factories in custom_extensions.py.
 version = 1
 
 [run]
