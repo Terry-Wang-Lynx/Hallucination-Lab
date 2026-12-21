@@ -103,6 +103,8 @@ The first run writes to `runs/my-sbp/`. Running the same name again without `--r
 
 Downstream 3D prediction, tied dual-state inverse folding, and filtering are external steps using [AlphaFold 3](https://github.com/google-deepmind/alphafold3) and [LASErMPNN](https://github.com/polizzilab/LASErMPNN), detailed in [Method](method.md) and [Public statistics](data/README.md).
 
+For inverse folding, we recommend [LigandMPNN](https://github.com/dauparas/LigandMPNN) or [LASErMPNN](https://github.com/polizzilab/LASErMPNN).
+
 ## References
 
 - [AlphaFold 3](https://github.com/google-deepmind/alphafold3) ([Abramson et al., *Nature*, 2024](https://doi.org/10.1038/s41586-024-07487-w)) and [LASErMPNN](https://github.com/polizzilab/LASErMPNN) ([Paper](https://doi.org/10.1038/s41586-026-10670-w)).

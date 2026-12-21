@@ -90,6 +90,8 @@ hl run my-vhh.toml
 
 > **AI 提示词 · 查询状态并解读报告：** 对我的输出目录运行 `hl status`，再读取 `report.md` 和 `sequences.fasta`。汇报运行状态、实际目录、**Final** 与 **Best** 的步数和评分以及两条序列是否一致；只读查看，不要启动、续跑或修改任务。
 
+逆折叠推荐使用 [ProteinMPNN](https://github.com/dauparas/ProteinMPNN) 或 [AbMPNN](https://zenodo.org/records/8164693)。
+
 ## 参考资料
 
 - 内置复合物与序列来自 RCSB PDB [6JB8](https://www.rcsb.org/structure/6JB8)（[Akiba et al., *Scientific Reports*, 2019](https://doi.org/10.1038/s41598-019-50722-y)），HEL 对应 UniProt `P00698`。

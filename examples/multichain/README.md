@@ -90,6 +90,8 @@ The first run writes to `runs/my-multichain/`. Running the same name again witho
 
 > **AI prompt · Check status and explain report:** Run `hl status` on my output directory, then read `report.md` and `sequences.fasta`. Summarize the status, actual directory, **Final** and **Best** steps and scores, and whether their sequences match. Read-only; do not start, resume, or modify any run.
 
+For inverse folding, we recommend [ProteinMPNN](https://github.com/dauparas/ProteinMPNN).
+
 ## References
 
 - [ColabDesign](https://github.com/sokrypton/ColabDesign) (`colabdesign/af/loss.py`) — distogram contact and entropy loss conventions.

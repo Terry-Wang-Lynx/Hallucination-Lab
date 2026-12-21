@@ -89,6 +89,8 @@ The first run writes to `runs/my-binder/`. Running the same name again without `
 
 > **AI prompt · Check status and explain report:** Run `hl status` on my output directory, then read `report.md` and `sequences.fasta`. Summarize the status, actual directory, **Final** and **Best** steps and scores, and whether their sequences match. Read-only; do not start, resume, or modify any run.
 
+For inverse folding, we recommend [ProteinMPNN](https://github.com/dauparas/ProteinMPNN).
+
 ## References
 
 - Built-in target HEL sequence from RCSB PDB [6JB8](https://www.rcsb.org/structure/6JB8) chain B ([Akiba et al., *Scientific Reports*, 2019](https://doi.org/10.1038/s41598-019-50722-y)), UniProt `P00698`.

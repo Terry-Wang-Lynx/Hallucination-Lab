@@ -88,6 +88,8 @@ The first run writes to `runs/my-denovo/`. Running the same name again without `
 
 > **AI prompt · Check status and explain report:** Run `hl status` on my output directory, then read `report.md` and `sequences.fasta`. Summarize the status, actual directory, **Final** and **Best** steps and scores, and whether their sequences match. Read-only; do not start, resume, or modify any run.
 
+For inverse folding, we recommend [ProteinMPNN](https://github.com/dauparas/ProteinMPNN).
+
 ## References
 
 - [ColabDesign](https://github.com/sokrypton/ColabDesign/blob/main/colabdesign/af/loss.py#L283-L309) and [BindCraft](https://github.com/martinpacesa/BindCraft/blob/main/functions/colabdesign_utils.py#L352-L376) — distogram contact, entropy, and helix-bias conventions.

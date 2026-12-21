@@ -90,6 +90,8 @@ hl run my-multichain.toml
 
 > **AI 提示词 · 查询状态并解读报告：** 对我的输出目录运行 `hl status`，再读取 `report.md` 和 `sequences.fasta`。汇报运行状态、实际目录、**Final** 与 **Best** 的步数和评分以及两条序列是否一致；只读查看，不要启动、续跑或修改任务。
 
+逆折叠推荐使用 [ProteinMPNN](https://github.com/dauparas/ProteinMPNN)。
+
 ## 参考资料
 
 - [ColabDesign](https://github.com/sokrypton/ColabDesign)（`colabdesign/af/loss.py`）— 距离分布接触与熵损失约定。
