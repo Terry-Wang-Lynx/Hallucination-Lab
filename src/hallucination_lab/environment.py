@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.metadata
 import importlib.util
 import json
@@ -10,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from typing import NamedTuple
 
 _PATHS = Path(sys.prefix) / "hl-paths"
 _CUDA_DIR = "HALLUCINATION_LAB_CUDA_DIR"
@@ -50,34 +50,34 @@ def _gpu() -> tuple[int, str] | None:
         return None
 
 
-def _cuda_dir() -> str | None:
-    for key in ("HALLUCINATION_LAB_DISABLE_CUDA", "HALLUCINATION_LAB_DISABLE_FAST_CUDA"):
-        if os.getenv(key, "").strip().lower() in ("1", "true", "yes"):
-            return None
-    return os.getenv(_CUDA_DIR) or os.getenv("HALLUCINATION_LAB_FAST_CUDA_DIR") or _path(_CUDA_DIR)
+def cuda_disabled() -> bool:
+    keys = ("HALLUCINATION_LAB_DISABLE_CUDA", "HALLUCINATION_LAB_DISABLE_FAST_CUDA")
+    return any(os.getenv(key, "").strip().lower() in ("1", "true", "yes") for key in keys)
 
 
-def _cuda_ready(directory: str, gpu: tuple[int, str]) -> bool:
-    # The compute backend rechecks the full checkpoint and shard hashes at run time.
+def cuda_weights_path() -> str | None:
+    return _path(_CUDA_WEIGHTS)
+
+
+def cuda_dir(override: str | Path | None = None) -> str | Path | None:
+    if cuda_disabled():
+        return None
+    return override or os.getenv(_CUDA_DIR) or os.getenv("HALLUCINATION_LAB_FAST_CUDA_DIR") or _path(_CUDA_DIR)
+
+
+def _cuda_ready(directory: str | Path, gpu: tuple[int, str]) -> bool:
     root = Path(directory)
-    configured_weights = _path(_CUDA_WEIGHTS)
-    weights = Path(configured_weights or root / "weights")
+    weights = Path(cuda_weights_path() or root / "weights")
     if gpu[0] < 580 or not (weights / "manifest.json").is_file():
         return False
     try:
         build = root / "cuda_build_manifest.json"
-        if build.exists() and json.loads(build.read_text())["arch"] != f"sm_{gpu[1]}":
+        if build.exists() and str(json.loads(build.read_text())["arch"]).removesuffix("a") != f"sm_{gpu[1]}":
             return False
         proof = json.loads((weights / "weight_verification.json").read_text())
-        receipt = json.loads((weights / "receipt.json").read_text())
-        manifest_sha = hashlib.sha256((weights / "manifest.json").read_bytes()).hexdigest()
-        if receipt["manifest_sha256"] != manifest_sha or proof["manifest_sha256"] != manifest_sha:
-            return False
-        if receipt["sha256"] != proof["checkpoint_sha256"]:
-            return False
-        shards = proof["shards"]
-        expected = {f"weights-{i:03d}.bin" for i in range(1, len(shards) + 1)}
-        if not expected or set(shards) != expected or not all(_readable(weights / name) for name in expected):
+        if not proof["shards"] or not all(
+            _readable(weights / f"weights-{i:03d}.bin") for i in range(1, len(proof["shards"]) + 1)
+        ):
             return False
         # Keep CUDA 13 libraries out of the calling process, which may use JAX CUDA 12.
         subprocess.run(
@@ -97,23 +97,7 @@ for part in ("trunk", "grad"):
         )
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return False
-    os.environ[_CUDA_DIR] = str(root)
-    if configured_weights:
-        os.environ[_CUDA_WEIGHTS] = str(weights)
     return True
-
-
-def _cuda_compatible(layout: str | None, gpu: tuple[int, str] | None) -> bool:
-    directory = _cuda_dir()
-    return bool(layout == "single" and directory and gpu and _cuda_ready(directory, gpu))
-
-
-def cuda_available(model_path: str | Path | None = None, model_name: str | None = None) -> bool:
-    """Check CUDA prerequisites for the selected checkpoint without loading it."""
-    if not _cuda_dir():
-        return False
-    layout = _weight_layout(model_path if model_path is not None else weights_path(), model_name)
-    return _cuda_compatible(layout, _gpu())
 
 
 def _missing_dependencies() -> list[str]:
@@ -139,6 +123,23 @@ def _missing_dependencies() -> list[str]:
 
 def _readable(path: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0 and os.access(path, os.R_OK)
+
+
+def weight_key(model):
+    """Replaced weight files invalidate both saved runs and resident views."""
+    path = model.get("weights_path")
+    if not path or not Path(path).exists():
+        return ()
+    files = [Path(path)]
+    if files[0].is_dir():
+        from alphafold3.model.params import select_model_files
+
+        files, _ = select_model_files(files[0], model.get("model_name"))
+    return file_versions(files)
+
+
+def file_versions(files):
+    return tuple((s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns) for s in (f.stat() for f in files))
 
 
 def _weight_layout(location: str | Path | None, model_name: str | None) -> str | None:
@@ -171,16 +172,34 @@ print(json.dumps(([str(f) for f in files], compressed)))
         return None
 
 
-def doctor(model_path: str | Path | None = None, model_name: str | None = None) -> dict:
-    """Check installed dependencies, local resources and visible hardware."""
+class Resources(NamedTuple):
+    location: str | None
+    gpu: tuple[int, str] | None
+    layout: str | None
+    cuda: bool
+
+
+def probe(model_path=None, model_name=None) -> Resources:
     location = str(model_path) if model_path is not None else weights_path()
     gpu = _gpu()
-    missing = _missing_dependencies()
     layout = _weight_layout(location, model_name)
+    directory = cuda_dir()
+    cuda = bool(layout == "single" and directory and gpu and _cuda_ready(directory, gpu))
+    return Resources(location, gpu, layout, cuda)
+
+
+def doctor(model_path: str | Path | None = None, model_name: str | None = None) -> dict:
+    return report(probe(model_path, model_name))
+
+
+def report(resources: Resources) -> dict:
+    """Combine a single hardware probe with the installed Python dependencies."""
+    location, gpu, layout, cuda = resources
+    missing = _missing_dependencies()
     if layout is None:
         missing.append(f"HL_WEIGHTS_PATH ({location or 'set it to your authorized af3.bin'})")
     native = not missing and gpu is not None and gpu[0] >= 525
-    cuda = native and _cuda_compatible(layout, gpu)
+    cuda = native and cuda
     if missing:
         status = "Missing"
         message = f"Check {', '.join(missing)}. Set HL_AF3_ENV and HL_WEIGHTS_PATH, then rerun bash install.sh."
@@ -192,7 +211,7 @@ def doctor(model_path: str | Path | None = None, model_name: str | None = None) 
         if layout != "single":
             message = f"Native available. CUDA requires one uncompressed checkpoint, found {layout} weights."
         elif cuda:
-            message = "Native and Balanced CUDA available. Checkpoint and shard hashes are checked at run time."
+            message = "Native and Balanced CUDA available. Weights are verified at run time."
         else:
             message = "Native available. Optional CUDA components unavailable or disabled."
         message += f" NVIDIA driver {gpu[0]}, sm_{gpu[1]}. Use hl check FILE before running."

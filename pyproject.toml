@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "hallucination-lab"
-version = "1.0.1"
+version = "2.0.0"
 description = "Protein sequence design engine powered by AlphaFold 3 distograms."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -22,7 +22,6 @@ license-files = ["LICENSE", "NOTICE"]
 
 [project.scripts]
 hl = "hallucination_lab.commands:main"
-hallucination-lab = "hallucination_lab.cli:cli_entrypoint"
 
 [dependency-groups]
 dev = [

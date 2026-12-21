@@ -1,20 +1,4 @@
-r"""Minimal single-bin distogram losses for testing the workflow.
-
-These losses compute the mean (or mean squared) probability of one distogram
-distance bin across all valid token pairs. They do not optimize binding
-affinity, structure quality, or biological function; they only check end-to-end
-execution, parameter updates, fixed regions, discrete scoring, resume, and
-export.
-
-Run from the source repository root with ``PYTHONPATH="$PWD"``; the wheel does
-not include ``examples/``.
-
-CLI example:
-    PYTHONPATH="$PWD" hallucination-lab check --operation run \
-        --config examples/engine/vhh_alfa.toml \
-        --set 'model.weights_path="/path/to/af3.bin"' \
-        --loss-impl examples.engine.probe_loss:build_distogram_bin_probe
-"""
+"""Numerical probes for the engine examples."""
 
 from __future__ import annotations
 

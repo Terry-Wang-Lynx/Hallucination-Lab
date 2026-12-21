@@ -23,7 +23,6 @@
 - 运行前用 `hl check <文件> --json` 查看 `action` 和 `ready`。若 `ready` 为 `false`，报告 `message`。若校验报错，报告 `error.message`。
 - 用 `hl status <目录> --json` 只读查询。若 `status` 为 `RUNNING`，结合 `liveness` 判断进程是否仍在运行。若已停止或失败，查看 `stop_reason` 和 `error`。
 - 单次运行完成后，按 `report_path` 和 `sequences_path` 核对文件。若缺少文件，用户要求续跑时可用 `--resume` 补写。仅查询时保持只读。
-- 批次需逐项查看 `tasks` 中的状态、`liveness` 和错误。区分未启动和已完成的任务。`liveness` 为 `null` 表示暂无进程信息。 读取文件前，对照单次查询和批次记录的 `attempt`，仅使用本轮返回的文件路径。
-- 对于底层命令 `hallucination-lab`，从 JSON 回执中读取 `request_status`、`run_status` 和 `payload.batch_status`。底层批次直接查看 `batch_summary.json` 的 `batch_status` 和 `tasks`。
+- 批次需逐项查看 `tasks` 中的状态、`liveness` 和错误。区分未启动和已完成的任务。仅在 `RUNNING` 时 `liveness` 为 `alive` 或 `dead`，其余状态为 `null`。读取文件前，对照单次查询和批次记录的 `attempt`，仅使用本轮返回的文件路径。
 
 给出已核实的文件路径和下一步操作，不输出密钥、权重内容和私有研究数据。

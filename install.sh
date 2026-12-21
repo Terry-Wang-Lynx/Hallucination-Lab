@@ -73,9 +73,9 @@ setup_cuda() {
     gpu=$(python -c 'from hallucination_lab.environment import _gpu; driver, sm = _gpu() or (0, 0); print(sm if driver >= 580 else 0)')
     [[ "$gpu" != 0 ]] || return 1
     cuda="$PWD/.venv/cuda"
-    if [[ -f "$paths/HALLUCINATION_LAB_CUDA_DIR" ]]; then
+    if [[ -s "$paths/HALLUCINATION_LAB_CUDA_DIR" ]]; then
         cuda=$(cat "$paths/HALLUCINATION_LAB_CUDA_DIR")
-    elif [[ -f build/cuda/libhl_af3_grad_r10.so ]]; then
+    elif [[ -f build/cuda/libhl_af3_trunk_r10.so && -f build/cuda/libhl_af3_grad_r10.so ]]; then
         cuda="$PWD/build/cuda"
     elif [[ ! -f "$cuda/libhl_af3_grad_r10.so" || ! -f "$cuda/libhl_af3_trunk_r10.so" ]]; then
         compiler=${NVCC:-/usr/local/cuda-13.0/bin/nvcc}

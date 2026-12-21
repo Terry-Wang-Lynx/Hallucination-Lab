@@ -58,6 +58,8 @@ Relative paths resolve from the TOML file, and outputs are written under the cur
 
 Each SDF file holds one molecule and imports its molecular graph and stereochemistry while ignoring coordinates. Positions are 1-based and include both ends, such as `"25-31,40"` or `"A:25-31,B:6-8"`. See [Inputs](../../docs/user-guide/inputs.md) for format details.
 
+Selected chains in a PDB reference structure must use 1-based integer residue numbers matching the sequence, without insertion codes (such as `10A`).
+
 ## Run and read results
 
 ```bash

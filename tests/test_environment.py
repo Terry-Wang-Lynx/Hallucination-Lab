@@ -1,5 +1,6 @@
 """Software-only checks for installation and local resource discovery."""
 
+import json
 import subprocess
 import sys
 
@@ -14,7 +15,8 @@ def resources(monkeypatch, tmp_path):
     monkeypatch.setattr(env, "_missing_dependencies", lambda: [])
     monkeypatch.setattr(env, "_gpu", lambda: (580, "89"))
     for key in ("HL_WEIGHTS_PATH", "HALLUCINATION_LAB_CUDA_DIR", "HALLUCINATION_LAB_FAST_CUDA_DIR",
-                "HALLUCINATION_LAB_DISABLE_CUDA", "HALLUCINATION_LAB_DISABLE_FAST_CUDA"):
+                "HALLUCINATION_LAB_CUDA_WEIGHTS_DIR", "HALLUCINATION_LAB_DISABLE_CUDA",
+                "HALLUCINATION_LAB_DISABLE_FAST_CUDA"):
         monkeypatch.delenv(key, raising=False)
     checkpoint = tmp_path / "af3.bin"
     checkpoint.write_bytes(b"placeholder")
@@ -22,9 +24,26 @@ def resources(monkeypatch, tmp_path):
     return checkpoint
 
 
+def test_architecture_suffix_in_cuda_build(resources, monkeypatch):
+    root = resources.parent
+    weights = root / "weights"
+    weights.mkdir()
+    monkeypatch.setenv(env._CUDA_WEIGHTS, str(weights))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: None)
+    (weights / "manifest.json").write_bytes(b"{}")
+    proof = {"shards": {"weights-001.bin": "abc"}}
+    (weights / "weight_verification.json").write_text(json.dumps(proof))
+    (weights / "weights-001.bin").write_bytes(b"data")
+    for arch, gpu in [("sm_89", "89"), ("sm_90a", "90"), ("sm_100a", "100")]:
+        (root / "cuda_build_manifest.json").write_text(json.dumps({"arch": arch}))
+        assert env._cuda_ready(root, (580, gpu))
+        assert not env._cuda_ready(root, (580, "80"))
+    assert env.cuda_dir() is None
+
+
 def test_native_ready_without_cuda(resources, monkeypatch):
     assert env.weights_path() == str(resources)
-    assert not env.cuda_available()
+    assert not env.probe().cuda
     result = env.doctor()
     assert result["native"] and not result["cuda"]
     assert result["status"] == "Ready" and "Native" in result["message"]
@@ -61,11 +80,11 @@ def test_hidden_gpu_skips_probe(monkeypatch, mask):
 
 def test_cuda_override_and_incomplete_bundle(resources, monkeypatch):
     monkeypatch.setenv("HALLUCINATION_LAB_CUDA_DIR", str(resources.parent))
-    assert not env.cuda_available()
+    assert not env.probe().cuda
     assert env.doctor()["native"]
     monkeypatch.setenv("HALLUCINATION_LAB_DISABLE_CUDA", "yes")
     monkeypatch.setattr(env, "_cuda_ready", lambda *_: pytest.fail("probed disabled backend"))
-    assert not env.cuda_available()
+    assert not env.probe().cuda
 
 
 def test_environment_import_stays_light():
@@ -86,12 +105,12 @@ def test_cuda_uses_task_checkpoint_without_reading_it(resources, monkeypatch):
     monkeypatch.setenv("HALLUCINATION_LAB_CUDA_DIR", str(resources.parent))
     monkeypatch.setattr(env, "_cuda_ready", lambda *_: True)
     monkeypatch.setattr(Path, "open", lambda *a, **k: pytest.fail("opened checkpoint at preflight"))
-    assert env.cuda_available() and env.doctor()["cuda"]
+    assert env.probe().cuda and env.doctor()["cuda"]
     assert "run time" in env.doctor()["message"]
-    assert not env.cuda_available(compressed)
+    assert not env.probe(compressed).cuda
     result = env.doctor(compressed)
     assert result["native"] and not result["cuda"] and "compressed" in result["message"]
-    assert not env.cuda_available(resources.with_name("absent.bin"))
+    assert not env.probe(resources.with_name("absent.bin")).cuda
 
 
 def test_cuda_respects_named_model_layout(resources, monkeypatch):
@@ -102,6 +121,23 @@ def test_cuda_respects_named_model_layout(resources, monkeypatch):
     monkeypatch.setenv("HALLUCINATION_LAB_CUDA_DIR", str(root))
     monkeypatch.setattr(env, "_cuda_ready", lambda *_: True)
     for model, expected in (("af3", True), ("packed", False), ("split", False)):
-        assert env.cuda_available(root, model) is expected
+        assert env.probe(root, model).cuda is expected
         result = env.doctor(root, model)
         assert result["native"] and result["cuda"] is expected
+
+
+def test_task_probes_once_per_check(resources, monkeypatch):
+    pytest.importorskip("alphafold3")
+    from unittest.mock import Mock
+    from hallucination_lab import Task
+
+    probe = Mock(wraps=env.probe)
+    monkeypatch.setattr(env, "probe", probe)
+    monkeypatch.setenv(env._CUDA_DIR, str(resources.parent))
+    monkeypatch.setattr(env, "_cuda_ready", lambda *_: True)
+    task = Task("denovo", length=20)
+    assert task.check(save=False)["backend"] == "cuda"
+    probe.assert_called_once_with(str(resources), None)
+    monkeypatch.setenv("HALLUCINATION_LAB_DISABLE_CUDA", "1")
+    assert task.check(save=False)["backend"] == "native"
+    assert probe.call_count == 2

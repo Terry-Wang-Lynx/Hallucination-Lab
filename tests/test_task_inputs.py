@@ -6,6 +6,7 @@ import pytest
 import tomli_w
 
 import hallucination_lab as hl
+from hallucination_lab.contracts import HallucinationLabError, thaw_json_value
 from hallucination_lab.api.task_config import TASKS, build_task
 
 SEQ = "ACDEFGHIKLMNPQRSTVWY"
@@ -19,11 +20,11 @@ LIGAND = dict(chain_id="L", kind="smiles", smiles="CCO")
 
 def _config(task, files=None):
     original = deepcopy(task.options)
-    cfg, _, _ = build_task(
+    resolved, _, _ = build_task(
         task.task, task.options, base_dir=task.base_dir, backend="native", adapter=object(), files=files,
     )
     assert task.options == original
-    return cfg
+    return thaw_json_value(resolved.effective)
 
 
 @pytest.mark.parametrize("task", TASKS)
@@ -62,7 +63,7 @@ def test_compact_matches_fasta_and_expanded_without_preset(tmp_path, monkeypatch
     assert set(paths) == {fasta}
     assert cfg == _config(hl.Task(task, **inline)) == _config(hl.Task(task, preset=None, **expanded))
     for state in cfg["problem"]["states"]:
-        assert "token_buckets" not in state
+        assert state.get("token_buckets") is None
         assert all(not chain.get("unpaired_msa") for chain in state["chains"])
         if "editable" in inline:
             assert state["design_bindings"][0]["residue_indices"] == [1, 2, 3, 6]
@@ -126,7 +127,7 @@ def test_user_ccd_stays_on_its_chain(task, tmp_path):
     ("sbp", dict(protein=SEQ, editable="1-2", ligands=["ccd:CFF"]), "apo_layers"),
 ])
 def test_incomplete_or_conflicting_custom_input_cannot_use_example(task, options, match):
-    with pytest.raises((ValueError, hl.HallucinationLabError), match=match):
+    with pytest.raises((ValueError, HallucinationLabError), match=match):
         _config(hl.Task(task, **options))
 
 
@@ -160,8 +161,6 @@ def test_partial_inputs_require_explicit_selection_of_example(task, details):
 
 
 def test_check_lists_compact_sources_without_model_calls(tmp_path, monkeypatch):
-    pytest.importorskip("jax")
-    pytest.importorskip("alphafold3")
     from rdkit import Chem
     from conftest import make_compact_config_dict
     from test_denovo_and_ligand_binder import _make_toy_adapter
@@ -175,6 +174,7 @@ def test_check_lists_compact_sources_without_model_calls(tmp_path, monkeypatch):
     path = data / "task.toml"
     path.write_text(tomli_w.dumps(dict(
         task="ligand_binder", protein=fasta.name, ligands=[sdf.name], precision=make_compact_config_dict()["precision"],
+        model=dict(msa_sampling="fixed", num_msa=2),
     )))
     task = hl.load(path)
     monkeypatch.chdir(tmp_path)
@@ -202,7 +202,7 @@ def test_existing_extensionless_fasta_precedes_sequence_and_long_input_stays_inl
 def test_preset_rejects_compact_ligands_but_accepts_native_mappings(task):
     from importlib import import_module
 
-    preset = import_module(f"hallucination_lab.applications.{task}").DEFAULT_PRESET_ID
+    preset = import_module(f"hallucination_lab.applications.{task}.defaults").DEFAULT_PRESET_ID
     for value in ("ccd:CFF", "input.sdf", {"kind": "sdf", "path": "input.sdf"}):
         with pytest.raises(ValueError, match="Remove preset.*ligands"):
             _config(hl.Task(task, preset=preset, ligands=[value]))
@@ -220,12 +220,13 @@ def test_full_config_validates_the_selected_application_loss(task, role, monkeyp
         section = cfg["eval"]["loss"] = deepcopy(section)
     section["params"]["state_id"] = "missing"
     spec = hl.Task(task, **cfg)
-    with pytest.raises(hl.HallucinationLabError, match="Unknown state_id"):
+    with pytest.raises(HallucinationLabError, match="Unknown state_id"):
         spec.check(backend="native", save=False)
     # Replacing this role removes the invalid built-in from the execution plan.
-    replaced, _, _ = build_task(
+    changed, _, _ = build_task(
         task, cfg, base_dir=spec.base_dir, backend="native", adapter=object(), callbacks={role: lambda step: 0.0},
     )
+    replaced = changed.effective
     assert (replaced if role == "loss" else replaced["eval"])["loss"]["id"] != section["id"]
 
 
@@ -233,10 +234,26 @@ def test_full_config_validates_the_selected_application_loss(task, role, monkeyp
 def test_extra_loss_keeps_multichain_coverage_validation(repo_root, monkeypatch, with_extra_loss):
     callbacks = {}
     if with_extra_loss:
-        pytest.importorskip("jax")
         callbacks["extra_loss"] = lambda step: 0.0
     monkeypatch.setenv("HL_WEIGHTS_PATH", "")
     task = hl.load(repo_root / "tests/fixtures/applications/multichain/a2b2_denovo.toml")
     task.options["loss"]["params"].update(chain_ids=["A", "B"], interactions=[["A", "B"]])
-    with pytest.raises(hl.HallucinationLabError, match="cover all physical chains"):
+    with pytest.raises(HallucinationLabError, match="cover all physical chains"):
         task.check(backend="native", save=False, **callbacks)
+
+
+@pytest.mark.parametrize("task", ["multichain", "ligand_binder"])
+def test_custom_loss_replaces_builtin_before_validation(task):
+    from hallucination_lab.api.callbacks import bind_task
+    from hallucination_lab.api.task import _validate_losses
+    from hallucination_lab.api.task_config import application
+
+    app = application(task)
+    config = app.build_config(overrides={"loss.params": {"custom_flag": 7}})
+    changed, bindings = bind_task(config, {"loss": lambda step: 0.0})
+    assert changed["loss"]["id"] != app.LOSS_ID
+    assert bindings.opt_loss.metadata.loss_id == changed["loss"]["id"]
+    _validate_losses(task, changed)
+    assert config["loss"]["params"]["custom_flag"] == 7
+    with pytest.raises(HallucinationLabError, match="custom_flag"):
+        _validate_losses(task, config)

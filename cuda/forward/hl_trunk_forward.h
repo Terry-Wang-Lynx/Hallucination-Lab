@@ -70,8 +70,8 @@ typedef enum HlTrunkDtype {
 
 typedef enum HlTrunkMsaDrawMode {
   HL_TRUNK_MSA_PREFIX = 0,  // first S rows in order (required for in-memory carriers)
-  HL_TRUNK_MSA_PASS = 1,    // AF3 per-pass draw (directory carriers with pool P > S)
-  HL_TRUNK_MSA_SLOT = 2     // colabfold slot-filled per-pass draw (directory carriers with pool P > S)
+  HL_TRUNK_MSA_PASS = 1,    // reserved (unsupported for in-memory carriers)
+  HL_TRUNK_MSA_SLOT = 2     // reserved (unsupported for in-memory carriers)
 } HlTrunkMsaDrawMode;
 
 typedef struct HlTrunkConfig {
@@ -188,7 +188,7 @@ typedef struct HlTrunkRunOptions {
   int32_t recycles;                     // >= 0; executes recycles + 1 passes (default 10 -> 11 passes)
   int32_t msa_draw_mode;                // HlTrunkMsaDrawMode
   int32_t init_memory_space;            // HlTrunkMemorySpace for init_prev_{pair,single}
-  uint64_t msa_seed;                    // RNG seed for directory carriers with pool P > S
+  uint64_t msa_seed;                    // reserved (unused for in-memory carriers)
   const float* init_prev_pair;          // [N * N * C] float32, optional (NULL = zeros)
   const float* init_prev_single;        // [N * Cs] float32, optional (NULL = zeros)
   uint8_t allow_cuda_graph;             // capture/replay recycle passes (pass >= 1) when eligible
@@ -306,8 +306,6 @@ HL_TRUNK_API void hl_trunk_destroy(HlTrunkEngine* engine);
 HL_TRUNK_API int32_t hl_trunk_model_info(const HlTrunkEngine* engine, HlTrunkModelInfo* out_info);
 
 HL_TRUNK_API int32_t hl_trunk_set_carrier(HlTrunkEngine* engine, const HlTrunkCarrier* carrier);
-HL_TRUNK_API int32_t hl_trunk_load_carrier_dir(HlTrunkEngine* engine, const char* model_dir,
-                                                 int32_t msa_cap_override);
 
 // soft_seq may be NULL (pure hard carrier). options may be NULL (defaults: R10,
 // prefix MSA, CUDA graph enabled, finite check enabled, strict distogram f32).

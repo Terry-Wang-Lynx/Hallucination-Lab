@@ -10,9 +10,9 @@ At position `k` the state is `(V_k, O_k, S_k, K_k, H_k)`. The symbols stand for 
 
 1. At step zero the engine evaluates `H_0` and records `commit_seq = 0`. A complete run therefore has `N + 1` evaluations and `N` updates.
 2. Update `t` uses `V_t` to compute `opt_loss_t` and gradient `g_t`. The optimizer and schedule advance, producing the inputs for `H_(t+1)`. The engine evaluates that discrete sequence and records `commit_seq = t + 1`.
-3. **Final** is the last confirmed evaluation. **Best** compares evaluations with the same `eval_protocol_digest` using strict `<` for `minimize` and `>` for `maximize`. Ties retain the earliest commit, including after resume. An incomplete evaluation history can leave Best unavailable.
+3. **Final** is the last confirmed evaluation. **Best** compares evaluations with the same `eval_protocol_digest` using strict `<` for `minimize` and `>` for `maximize`. Ties retain the earliest commit, including after resume. Resuming requires the same evaluation protocol and a complete history through the checkpoint.
 
-`HardEvalDedupCache` can reuse an evaluation when `(tier0_key, eval_protocol_digest, eval_rng_identity, seq_digest)` matches. A cache hit still gets its own commit number. See `contracts/selection.py` and `results/tracker.py`.
+With `eval.rng_policy = "fixed"`, repeated sequences can reuse their evaluation within a run. Each step still gets its own record.
 
 ## Indices and bindings
 
@@ -52,7 +52,7 @@ deletion_mean[t] = (1 / N_c) · ∑(m = 0..N_c−1) del[m, t]
 Ligand columns use the unit vector `e_21`, deletion mean `0` and row value `21`. The MSA row budget is `B = model.num_msa` (default `1024`).
 
 - `af3` uses AF3's Gumbel shuffle at each recycle and truncates to `B` rows.
-- `fixed` requires `msa_crop_size ≥ B`. If the merged alignment has at most `B` valid rows, it keeps them in order. Otherwise it samples `B` distinct rows uniformly without replacement using `PCG64`. The selection is reused across steps, recycles, scoring, recomputation and resume. Snapshots record `msa_selection_digests`.
+- `fixed` requires `msa_crop_size ≥ B`. If the merged alignment has at most `B` valid rows, it keeps them in order. Otherwise it samples `B` distinct rows uniformly without replacement using `PCG64`. The selection is reused across steps, recycles, scoring, recomputation and resume. Prepared static inputs record `msa_selection_digest` per state (included in the problem digest checked on resume).
 
 <details>
 <summary>Fixed sampling seed</summary>
@@ -89,6 +89,8 @@ C[i, j] = pair_valid_mask[i, j] · ∑(b = 0..18) P[i, j, b]
 
 The validity mask includes the diagonal. Pairwise distances are invariant under reflection.
 
+**Distance windows.** The equation above defines AF3’s `contact_probs`. The six tasks other than Multi-state select whole bins by **lower edge** (zero for the first bin). For example, the default Pocket Design and Ligand Binder window `[2.3125, 8)` includes bins 1–19. Bin 19 spans `(7.9375, 8.25]` Å, so the window does not cut that bin at 8 Å. [Multi-state](../../examples/sbp/method.md) interpolates the open-state boundary and uses upper edges for closed-state caps.
+
 ## Sequence representation
 
 Let `X` be an `L_v × 20` variable, `α > 0` its scale, `τ > 0` the temperature, `b` the optional bias and `M` the allowed-entry mask. Soft and hard weights `w_s` and `w_h` lie in `[0, 1]`. The following expressions correspond to `engine/representation.py`.
@@ -124,7 +126,7 @@ colabdesign_1based  u = (j + 1) / L
 switchcraft_0based  u = j / L
 ```
 
-A `ParamCurve` starts at `s`. Its end `e` defaults to `s`. The exponential curve requires both endpoints to be positive.
+A `ParamCurve` starts at `s`. Its end `e` defaults to `s`. The exponential curve requires both endpoints to be positive. For `recycle_count`, the engine rounds the interpolated value to the nearest integer, with ties to even.
 
 ```text
 constant         s
@@ -148,7 +150,7 @@ dL/dθ = ∂L/∂θ + (∂R/∂θ)^T · [
 ]
 ```
 
-Repeated slots accumulate contributions by scatter-add. `joint` uses `jax.value_and_grad` over all states. `two_pass` processes per-state VJPs while retaining nonlinear cross-state loss terms. An explicit `run.vjp_mode` wins. The table applies to `auto` only.
+Repeated slots accumulate contributions by scatter-add. `joint` uses `jax.value_and_grad` over all states. `two_pass` processes per-state VJPs while retaining nonlinear cross-state loss terms. It releases intermediate autodiff data one state at a time, but keeps every state’s output for the loss. An explicit `run.vjp_mode` wins. The table applies to `auto` only.
 
 | Tier | `model.execution_mode` | `joint` | `two_pass` |
 | --- | --- | --- | --- |

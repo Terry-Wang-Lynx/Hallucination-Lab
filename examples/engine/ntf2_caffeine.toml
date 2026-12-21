@@ -4,7 +4,6 @@
 # Chain A (hcy129_mpnn5, 135 aa) edits 18 original pocket positions (0-based 19,20,23,55,58,59,62,67,69,
 #   93,95,104,106,108,110,124,126,128; WT WYMFMIALVAMFVDYLSI); remaining 117 residues and ligand CFF are fixed.
 # Original cortisol (HCY) and waters are omitted; fixed ligand chain C uses CCD CFF (caffeine, 14 heavy atoms).
-# Supply authorized AF3 weights via: --set 'model.weights_path="/path/to/af3.bin"'
 version = 1
 
 [run]

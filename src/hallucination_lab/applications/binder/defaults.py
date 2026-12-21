@@ -1,153 +1,20 @@
-"""Built-in HEL Protein Binder preset and engine v1 config builders.
-
-Supports de novo binder design, full or partial redesign of an existing binder,
-and single-chain or multi-chain fixed targets without CDR annotations.
-"""
+"""Build the binder configuration from compact task options."""
 
 from __future__ import annotations
 
-import copy
-import functools
-import hashlib
-from importlib import resources
-import json
 from pathlib import Path
-from typing import Any, Final, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
-from hallucination_lab.applications._common import (
-    AF3_CANONICAL_AA,
-    UNSET,
-    apply_overrides_safely,
-    apply_problem_init,
-    build_colabdesign_40_40_20_schedule,
-    cfg_err,
-    deep_merge,
-    default_adam_optimizer,
-    normalize_overrides,
-    normalize_protein_chain_specs,
-    pos_int,
-    resolve_state_id,
-    unique_pos_ints,
-    validate_aa_sequence,
-    validate_seed,
-)
+from .._chains import normalize_hotspots, normalize_target_chains
+from .._common import UNSET, cfg_err, pos_int, resolve_state_id, unique_pos_ints, validate_aa_sequence
+from .._config import assemble, loss_section, msa_count, read_preset, state_options
 
-DEFAULT_PRESET_ID: Final[str] = "hel_binder"
-AVAILABLE_PRESETS: Final[tuple[str, ...]] = (DEFAULT_PRESET_ID,)
-BINDER_DEFAULT_LOSS_REF: Final[str] = "binder"
-
-BINDER_LOSS_ID: Final[str] = "hallucination_lab.applications.binder.design_loss"
-BINDER_LOSS_VERSION: Final[str] = "1.0.0"
-BINDER_LOSS_COMPARABILITY_SCOPE: Final[str] = "hallucination_lab.applications.binder.design_loss.v1"
-BINDER_LOSS_LOCATOR: Final[str] = "hallucination_lab.applications.binder.loss:build_binder_loss"
-
-_PRESET_FILES: Final[dict[str, str]] = {DEFAULT_PRESET_ID: "hel_binder.json"}
-_PHASE: Final[str] = "binder.config"
+DEFAULT_PRESET_ID = "hel_binder"
+LOSS_ID = "hallucination_lab.applications.binder.design_loss"
+_PHASE = "binder.config"
 
 
-@functools.lru_cache(maxsize=4)
-def _load_preset_cached(preset_id: str) -> tuple[dict[str, Any], str]:
-    filename = _PRESET_FILES.get(preset_id)
-    if filename is None:
-        raise cfg_err(_PHASE, "preset", f"Unknown Binder preset {preset_id!r}; expected one of {list(AVAILABLE_PRESETS)}.")
-    raw = resources.files("hallucination_lab.applications.binder.data").joinpath(filename).read_bytes()
-    data = json.loads(raw.decode("utf-8"))
-    if not isinstance(data, dict) or data.get("preset_id") != preset_id:
-        raise cfg_err(_PHASE, "preset", f"Corrupt built-in Binder preset payload for {preset_id!r}.")
-    return data, hashlib.sha256(raw).hexdigest()
-
-
-@functools.lru_cache(maxsize=4)
-def load_packaged_msa(filename: str) -> str:
-    return resources.files("hallucination_lab.applications.binder.data").joinpath(filename).read_text(encoding="utf-8")
-
-
-def load_preset_data(preset_id: str = DEFAULT_PRESET_ID) -> tuple[dict[str, Any], str]:
-    data, digest = _load_preset_cached(preset_id)
-    return copy.deepcopy(data), digest
-
-
-def get_preset_digest(preset_id: str = DEFAULT_PRESET_ID) -> str:
-    _, digest = _load_preset_cached(preset_id)
-    return digest
-
-
-def _normalize_target_chains(
-    *,
-    preset_data: dict[str, Any] | None,
-    target_chains: Sequence[Mapping[str, Any]] | None,
-    target_sequence: str | None,
-    target_chain_id: str | None,
-    target_unpaired_msa: str | None,
-    target_unpaired_msa_path: str | Path | None,
-) -> tuple[list[dict[str, Any]], bool]:
-    if target_chains is not None and target_sequence is not None:
-        raise cfg_err(_PHASE, "target_chains", "Pass either target_chains or target_sequence, not both.")
-    if target_chains is not None:
-        return normalize_protein_chain_specs(target_chains, field="target_chains", phase=_PHASE), True
-
-    if target_sequence is not None:
-        seq = validate_aa_sequence(target_sequence, "target_sequence", _PHASE)
-        cid = str(target_chain_id or "A").strip()
-        if not cid:
-            raise cfg_err(_PHASE, "target_chain_id", "target_chain_id must be non-empty.")
-        doc = {"kind": "protein", "chain_id": cid, "sequence": seq, "paired_msa": ""}
-        if target_unpaired_msa_path is not None:
-            doc["unpaired_msa_path"] = str(Path(target_unpaired_msa_path).expanduser())
-        else:
-            doc["unpaired_msa"] = "" if target_unpaired_msa is None else str(target_unpaired_msa)
-        return [doc], True
-
-    if preset_data is None:
-        raise cfg_err(_PHASE, "target_sequence", "Provide target_sequence or target_chains when preset is None.")
-    tgt = preset_data["target"]
-    cid = str(target_chain_id or tgt["chain_id"])
-    doc = {
-        "kind": "protein",
-        "chain_id": cid,
-        "business_entity_id": tgt["business_entity_id"],
-        "sequence": tgt["sequence"],
-        "paired_msa": "",
-    }
-    if target_unpaired_msa_path is not None:
-        doc["unpaired_msa_path"] = str(Path(target_unpaired_msa_path).expanduser())
-    elif target_unpaired_msa is not None:
-        doc["unpaired_msa"] = str(target_unpaired_msa)
-    else:
-        doc["unpaired_msa"] = load_packaged_msa(tgt["unpaired_msa_file"])
-    return [doc], False
-
-
-def _normalize_hotspots(
-    raw: Mapping[str, Sequence[int]] | Sequence[int] | None,
-    target_chains: Sequence[Mapping[str, Any]],
-) -> dict[str, list[int]] | None:
-    if raw is None:
-        return None
-    lens = {str(c["chain_id"]): len(str(c["sequence"])) for c in target_chains}
-    if isinstance(raw, Mapping):
-        if not raw:
-            return None
-        out: dict[str, list[int]] = {}
-        for cid, idxs in raw.items():
-            cids = str(cid)
-            if cids not in lens:
-                raise cfg_err(_PHASE, f"hotspot_residues_1based.{cids}", f"Hotspot chain {cids!r} not in target chains {sorted(lens)}.")
-            vals = unique_pos_ints(idxs, f"hotspot_residues_1based.{cids}", _PHASE)
-            if max(vals) > lens[cids]:
-                raise cfg_err(_PHASE, f"hotspot_residues_1based.{cids}", f"Hotspot index exceeds target chain {cids!r} length {lens[cids]}.")
-            out[cids] = vals
-        return out
-    if len(target_chains) != 1:
-        raise cfg_err(_PHASE, "hotspot_residues_1based", "Use {chain_id: [1-based residues]} for multi-chain targets.")
-    cid = str(target_chains[0]["chain_id"])
-    vals = unique_pos_ints(raw, "hotspot_residues_1based", _PHASE)
-    if max(vals) > lens[cid]:
-        raise cfg_err(_PHASE, "hotspot_residues_1based", f"Hotspot index exceeds target chain {cid!r} length {lens[cid]}.")
-    return {cid: vals}
-
-
-def build_binder_config(
+def build_config(
     *,
     preset: str | None = DEFAULT_PRESET_ID,
     weights_path: str | Path | None = None,
@@ -183,14 +50,12 @@ def build_binder_config(
     precision: Mapping[str, Any] | None = None,
     overrides: Mapping[str, Any] | Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Assemble a standard Hallucination Lab v1 engine config for Protein Binder Design."""
-    from hallucination_lab.applications.binder.loss import normalize_binder_loss_params  # noqa: PLC0415
+    from .loss import normalize_binder_loss_params
 
-    preset_data: dict[str, Any] | None = None
-    if preset is not None:
-        preset_data, _ = load_preset_data(preset)
+    preset_data, _ = read_preset(__package__, DEFAULT_PRESET_ID, preset, _PHASE)
 
-    tgt_chains, target_changed = _normalize_target_chains(
+    tgt_chains, target_changed = normalize_target_chains(
+        phase=_PHASE, package=__package__,
         preset_data=preset_data,
         target_chains=target_chains,
         target_sequence=target_sequence,
@@ -256,7 +121,7 @@ def build_binder_config(
     if hotspot_residues_1based is UNSET:
         eff_hotspots = {tgt_ids[0]: list(preset_data["target"]["hotspot_residues_1based"])} if (preset_data is not None and not target_changed) else None
     else:
-        eff_hotspots = _normalize_hotspots(hotspot_residues_1based, tgt_chains)
+        eff_hotspots = normalize_hotspots(_PHASE, hotspot_residues_1based, tgt_chains)
 
     binding = {
         "var_id": var_id,
@@ -275,46 +140,10 @@ def build_binder_config(
         "chains": [*tgt_chains, binder_chain],
         "design_bindings": [binding],
     }
-    if token_buckets is not None:
-        if token_buckets:
-            state["token_buckets"] = [pos_int(b, "token_buckets", _PHASE) for b in token_buckets]
-    elif preset_data is not None and not target_changed and not binder_changed:
-        state["token_buckets"] = list(preset_data["states"]["token_buckets"])
-
-    raw_fs = (preset_data["states"]["feature_seed"] if preset_data is not None else 101) if feature_seed is UNSET else feature_seed
-    if raw_fs is not None:
-        state["feature_seed"] = validate_seed(raw_fs, "feature_seed", _PHASE)
-
-    ov = normalize_overrides(overrides, _PHASE)
-    if weights_path is not None:
-        ov = deep_merge(ov, {"model": {"weights_path": str(Path(weights_path).expanduser())}})
-    eff_root_seed = validate_seed(root_seed, "root_seed", _PHASE)
-    if isinstance(ov.get("run"), Mapping) and "root_seed" in ov["run"]:
-        eff_root_seed = validate_seed(ov["run"]["root_seed"], "run.root_seed", _PHASE)
-
-    problem: dict[str, Any] = {
-        "aa_alphabet": list(AF3_CANONICAL_AA),
-        "design_vars": {var_id: len(eff_edit)},
-        "states": [state],
-    }
-    ov_prob = ov.get("problem") if isinstance(ov.get("problem"), Mapping) else {}
+    state_options(state, token_buckets, feature_seed, preset_data, target_changed or binder_changed, _PHASE)
     wt_edit_seq = "".join(eff_seq[r - 1] for r in eff_edit) if eff_seq is not None else None
-    apply_problem_init(
-        problem,
-        init_mode=eff_init_mode,
-        ov_prob=ov_prob,
-        var_id=var_id,
-        wt_seq=wt_edit_seq,
-        seed=eff_root_seed,
-        init_std=init_std,
-        wt_logit_bonus=wt_logit_bonus,
-        noise_std=noise_std,
-        phase=_PHASE,
-    )
 
-    if loss is not None:
-        engine_loss = copy.deepcopy(dict(loss))
-    else:
+    if loss is None:
         meta_params, _ = normalize_binder_loss_params(
             state_id=eff_state_id,
             binder_chain_id=eff_bind_cid,
@@ -324,49 +153,14 @@ def build_binder_config(
             binder_folding_weight=binder_folding_weight,
             interface_entropy_weight=interface_entropy_weight,
         )
-        engine_loss = {
-            "id": BINDER_LOSS_ID,
-            "version": BINDER_LOSS_VERSION,
-            "params": {k: v for k, v in meta_params.items() if v is not None},
-            "direction": "minimize",
-            "comparability_scope": BINDER_LOSS_COMPARABILITY_SCOPE,
-        }
+        loss = loss_section(LOSS_ID, meta_params)
 
-    has_target_msa = any(bool(str(c.get("unpaired_msa") or "").strip()) or bool(c.get("unpaired_msa_path")) for c in tgt_chains)
-    eff_num_msa = pos_int(num_msa, "num_msa", _PHASE) if num_msa is not None else (
-        int(preset_data["states"]["num_msa"]) if (preset_data is not None and not target_changed and has_target_msa) else (64 if has_target_msa else 2)
+    return assemble(
+        _PHASE, [state], {var_id: len(eff_edit)}, {var_id: wt_edit_seq},
+        init_mode=eff_init_mode, init_std=init_std,
+        wt_logit_bonus=wt_logit_bonus, noise_std=noise_std,
+        loss=loss, schedule=schedule, optimizer=optimizer,
+        num_msa=msa_count(tgt_chains, num_msa, _PHASE), model=model, precision=precision,
+        weights_path=weights_path, eval_recycle_count=eval_recycle_count,
+        root_seed=root_seed, eval_seed=eval_seed, overrides=overrides,
     )
-    engine_model: dict[str, Any] = {
-        "backend": "af3",
-        "num_msa": eff_num_msa,
-        "msa_sampling": "fixed",
-        "remat_pairformer": True,
-        "remat_recycle": True,
-        "execution_mode": "auto",
-    }
-    if model is not None:
-        engine_model.update(copy.deepcopy(dict(model)))
-
-    cfg: dict[str, Any] = {
-        "version": 1,
-        "problem": problem,
-        "loss": engine_loss,
-        "schedule": copy.deepcopy(dict(schedule)) if schedule is not None else build_colabdesign_40_40_20_schedule(phase=_PHASE),
-        "optimizer": copy.deepcopy(dict(optimizer)) if optimizer is not None else default_adam_optimizer(0.1),
-        "eval": {
-            "atomic_feature_mode": "dynamic_argmax",
-            "recycle_count": int(eval_recycle_count),
-            "rng_policy": "fixed",
-        },
-        "model": engine_model,
-        "run": {
-            "root_seed": eff_root_seed,
-            "eval_seed": eval_seed,
-            "vjp_mode": "auto",
-            "return_aux_embeddings": False,
-            "retain_distograms": True,
-        },
-    }
-    if precision is not None:
-        cfg["precision"] = copy.deepcopy(dict(precision))
-    return apply_overrides_safely(cfg, ov, app_loss_id=BINDER_LOSS_ID)

@@ -21,7 +21,7 @@ hl check my-run.toml
 | `run` | 在新的 `runs/<name>`（或自动编号）目录中启动新运行。 |
 | `resume` | 配合 `--resume`，从最近一次已校验的快照继续（`Resume from step <k>`）。 |
 | `restart` | 配合 `--resume`，上次中断前尚未保存快照，将在同一目录内开始新尝试。 |
-| `skip` | 配合 `--resume`，匹配到的运行已处于 `COMPLETED` 状态。若文件不全，按原参数加 `--resume` 补写，无需重算。 |
+| `skip` | 配合 `--resume`，匹配到的运行已处于 `COMPLETED` 状态。若缺少报告或 FASTA 文件，按原参数加 `--resume` 补写，无需重算。 |
 
 缺少 GPU 或模型权重时，`hl check` 仍会校验配置并以退出码 `0` 返回。运行前请确认任务就绪——脚本或助手可执行 `hl check my-run.toml --json`，检查 `ready` 为 `true`（未就绪时查看 `message`）。条件不足时 `hl run` 会在启动前退出。
 
@@ -71,7 +71,7 @@ hl run my-run.toml --backend native
 
 ## 顺序运行多个任务（批处理）
 
-给 `hl run` 传入多个 TOML 文件，即可在一张 GPU 上按顺序运行。
+给 `hl run` 传入多个 TOML 文件，即可在一张 GPU 上按顺序运行。`hl run` 会自动在整批任务间共用一个 `ResidentRuntime`，复用兼容的模型权重、CUDA 运行时与编译缓存。
 
 ```bash
 hl run trial-a.toml trial-b.toml
@@ -134,7 +134,7 @@ hl run --resume trial-a.toml trial-b.toml
 `output_dir`、`action`、`ready` 和 `message`。
 若 `action` 为 `skip`，对该目录运行 `hl status <目录> --json`，核对 `report_path` 和
 `sequences_path` 与实际文件是否相符。
-若我仅要求查询，报告现状后停止。否则：`skip` 且文件齐全时直接报告停止，文件不全时用相同
+若我仅要求查询，报告现状后停止。否则：`skip` 且报告和 FASTA 文件齐全时直接报告停止，缺少报告或 FASTA 文件时用相同
 `--resume` 参数运行 `hl run` 补写（无需重算）。`resume` 或 `restart` 仅在 `ready` 为
 true 时用相同 `--resume` 参数运行 `hl run`（否则汇报 `message` 并停止）。结束后报告最终状态、
 步数进度和核实后的文件路径。
@@ -142,14 +142,14 @@ true 时用相同 `--resume` 参数运行 `hl run`（否则汇报 `message` 并�
 
 </details>
 
-- 续跑会核对任务类型、名称、后端、源 TOML 路径以及配置和输入摘要。修改输入或设置后不再匹配，避免混用不一致的运行。
-- 遇到 `skip` 时，对照 `hl status` 核对本次目录的 `report.md` 和 `sequences.fasta`。若计算已完成但文件不全，按原参数加 `--resume` 补写，无需重算。
+- 续跑根据 `task.json` 中的身份摘要核对任务类型、名称、后端、生效配置、输入、权重以及可恢复扩展引用。修改输入或设置后不再匹配，避免混用不一致的运行。
+- 遇到 `skip` 时，对照 `hl status` 核对本次目录的 `report.md` 和 `sequences.fasta`。若计算已完成但缺少报告或 FASTA 文件，按原参数加 `--resume` 补写，无需重算。
 - 同名自动编号目录有多个匹配时，需用 `--resume runs/<name>-1` 指定目录。
-- 批量续跑时不跟目录参数，也不要重复列出同一个 TOML 文件：已完成的任务自动跳过，未完成或失败的任务在原目录续跑或重跑，尚未开始的任务正常启动。批量续跑会生成新的 `runs/batch-N/batch_summary.json`，保留旧批次记录。
+- 批量续跑时省略目录参数，每个任务文件只列一次。系统会跨批次查找匹配的运行。已完成的直接复用，未完成的在原目录续跑或重跑，找不到匹配记录的才新建运行。批量续跑会生成新的 `runs/batch-N/batch_summary.json`，保留旧批次记录。
 
 ## 查询进度（`hl status`）
 
-`hl status` 严格只读。任务运行中也可以随时执行，它会直接读取 `.internal/` 中已确认的记录，不加载模型也不占用 GPU。
+`hl status` 严格只读。任务运行中也可以随时执行，它会直接读取运行目录中的 `summary.json`、`history.json` 和 `.lock`（批次目录读取 `batch_summary.json`），不加载模型也不占用 GPU。
 
 ```bash
 hl status runs/my-run
@@ -159,14 +159,14 @@ hl status runs/batch
 **AI 提示词 · 只读查询进度**
 
 ```text
-在仓库根目录激活 .venv，只读执行 `hl status runs/my-run --json`（或我指定的运行/批次目录）。对于 `hallucination-lab batch`，请直接查看 `batch_summary.json` 中的 `batch_status` 和 `tasks`。回报 `status`、`liveness`（或 `tasks` 各项）、步数进度、实际后端和错误信息，不要修改文件或重新提交。
+在仓库根目录激活 .venv，只读执行 `hl status runs/my-run --json`（或我指定的运行/批次目录）。回报 `status`、`liveness`（或 `tasks` 各项）、步数进度、实际后端和错误信息，不要修改文件或重新提交。
 ```
 
-查询单个目录时，`hl status` 会显示状态（`RUNNING`、`COMPLETED`、`INTERRUPTED`、`STOPPED`、`FAILED`）、后端信息、进度（`Step k/N`）、Final 与 Best 的步号和分数、已发布的结果路径以及 `Liveness`（`alive`、`ended`、`lost`、`unconfirmed`）。查询 `hl run` 批次目录时，会显示批次状态、刷新正在运行的子任务，并在可用时显示子任务 `Liveness`。在 `hl status` 后加 `--json` 可输出结构化结果（`status`、`liveness` 或批次 `tasks` 项）。对于 `hallucination-lab batch`，请直接查看 `batch_summary.json` 中的 `batch_status` 和 `tasks`。
+查询单个目录时，`hl status` 会显示状态（`RUNNING`、`COMPLETED`、`INTERRUPTED`、`STOPPED`、`FAILED`）、后端信息、进度（`Step k/N`）、Final 与 Best 的步号和分数以及已发布的结果路径。仅当 `status` 为 `RUNNING` 时会显示 `Liveness`（写入进程仍持有 `.lock` 为 `alive`，进程异常退出为 `dead`；结束后省略，JSON 中为 `null`）。查询 `hl run` 批次目录时，会显示批次状态、刷新正在运行的子任务，并在可用时显示子任务 `Liveness`。在 `hl status` 后加 `--json` 可输出结构化结果（`status`、`liveness` 或批次 `tasks` 项）。
 
-## 底层引擎批处理队列
+## Python 批处理与运行时复用
 
-如果需要使用 `hallucination-lab batch` 运行 `version = 1` 队列文件（`batch.toml`）、多种子展开（`--seeds`）、自定义扩展绑定（`--bind-loss`、`--bind-optimizer`）或在 Python 中通过 `ResidentRuntime` 复用缓存，见[引擎示例](../../examples/engine/README.zh-CN.md)、[命令行参考](../reference/cli.zh-CN.md)和 [Python API](../reference/api.zh-CN.md)。
+如需在 Python 中配合自定义损失、优化器或 `ExtensionRef` 顺序运行多个任务并复用权重、CUDA 运行时与编译缓存，可将 `runtime=ResidentRuntime()` 传给 `task.run()` 或 `task.score()`。如需在 Python 中向运行中的目录请求保存快照或平稳停止，请使用 `hl.checkpoint(path)` 和 `hl.stop(path)`。详见 [Python API](../reference/api.zh-CN.md)和[引擎示例](../../examples/engine/README.zh-CN.md)。
 
 ---
 

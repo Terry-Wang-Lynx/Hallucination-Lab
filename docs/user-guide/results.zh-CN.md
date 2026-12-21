@@ -39,11 +39,11 @@
 用 `hl status runs/batch` 查看每项任务的状态。部分任务失败时，其他已完成的结果仍可使用。
 
 <details>
-<summary>底层详情与引擎导出</summary>
+<summary>技术细节与导出</summary>
 
 - **实际后端**：`report.md` 状态行和 `summary.json` 会记录实际执行的后端（及可能的回退原因），与 `hl check` 显示的计划后端分开记录。
-- **内部状态**：运行目录内的隐藏文件夹 `.internal/` 供 `hl status` 和 `--resume` 读取与校验，如需查询或续跑请保留。
-- **评分定义与引擎导出**：评分与排序公式见[数学定义](../developer-guide/math.zh-CN.md)；底层 `hallucination-lab export` 导出包见[命令行参考](../reference/cli.zh-CN.md)。
+- **运行状态文件**：每个保存目录内包含 `task.json`（任务身份摘要与 `run_id`）、`.lock`（活跃进程锁，供 `liveness` 检测）、`checkpoint.npz`（未完成时的最近可恢复快照，完成后自动删除）以及可选的 `distograms-<step>.npz`（当 `run.retain_distograms = true`）。如需查询或续跑，请保留 `task.json` 和 `checkpoint.npz`。
+- **评分定义与独立导出**：评分与排序公式见[数学定义](../developer-guide/math.zh-CN.md)；要将已完成运行导出到独立新目录，见 [Python API](../reference/api.zh-CN.md) 中的 `RunResult.export(directory)`。
 
 </details>
 

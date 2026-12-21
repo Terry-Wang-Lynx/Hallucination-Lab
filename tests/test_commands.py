@@ -10,7 +10,7 @@ import pytest
 import hallucination_lab as hl
 from hallucination_lab.api.task import NoMatchingRun
 from hallucination_lab.commands import main
-from hallucination_lab.contracts import Diagnostic, ErrorCode, Receipt, RequestStatus, RunStatus
+from hallucination_lab.contracts import Diagnostic, ErrorCode
 
 
 @pytest.fixture(autouse=True)
@@ -56,17 +56,31 @@ def test_init_preserves_files_and_check_is_read_only(monkeypatch, capsys):
     assert not Path("runs").exists()
 
 
+def test_batch_lock_does_not_accept_task_controls(tmp_path):
+    from hallucination_lab.storage import owner
+
+    with owner(tmp_path):
+        for request in (hl.stop, hl.checkpoint):
+            with pytest.raises(ValueError, match="current task directory"):
+                request(tmp_path)
+    assert not (tmp_path / ".stop").exists()
+
+
 def test_explicit_resume_and_live_status(monkeypatch, capsys):
     Path("a.toml").write_text('task="denovo"')
     directory = Path("runs/a-1")
 
-    def run(task, *, resume, backend, _on_checked):
+    def run(task, *, resume, backend, _on_checked, **kwargs):
         assert resume == directory and backend is None
         _on_checked(_plan("a-1", "skip"))
         return _result("a-1")
 
     monkeypatch.setattr(hl.Task, "run", run)
     assert main(["run", "a.toml", "--resume", str(directory)]) == 0
+    directory = Path("runs/trial.toml")
+    assert main(["run", "a.toml", "--resume", str(directory)]) == 0
+    directory.mkdir(parents=True)
+    assert main(["run", "--resume", str(directory), "a.toml"]) == 0
     out = capsys.readouterr().out
     assert "skip" in out and "runs/a-1/sequences.fasta" in out and "Best step 2" in out
     monkeypatch.setattr(hl, "open_run", lambda path: _result(path.name, "RUNNING"))
@@ -78,7 +92,7 @@ def test_explicit_resume_and_live_status(monkeypatch, capsys):
 def test_batch_resume_skips_completed_continues_after_failures_and_keeps_prior_summary(monkeypatch, capsys):
     calls = []
 
-    def run(task, *, resume, backend, _on_checked):
+    def run(task, *, resume, backend, _on_checked, **kwargs):
         calls.append((task.name, resume))
         if task.name == "bad":
             raise FileNotFoundError("missing data.txt")
@@ -107,48 +121,6 @@ def test_batch_resume_skips_completed_continues_after_failures_and_keeps_prior_s
     assert calls[-1] == ("new", True)
 
 
-def test_status_redirects_engine_batches_to_their_summary(capsys):
-    path = Path("batch_summary.json")
-    original = json.dumps({"batch_status": "COMPLETED", "tasks": []})
-    path.write_text(original)
-    assert main(["status", "."]) == 1
-    error = capsys.readouterr().err
-    assert all(part in error for part in ("batch_summary.json", "batch_status", "tasks"))
-    assert path.read_text() == original
-
-
-def test_batch_separates_publication_failure_from_computation(monkeypatch, build_complete_run, capsys):
-    from hallucination_lab.api.task import _run_saved
-    from hallucination_lab.api.task_runtime import Destination
-
-    def run(task, **opts):
-        action = "skip" if task.name == "done" else "run"
-        plan = _plan(task.name, action)
-        target = Destination(Path(plan["output_dir"]), 1, action)
-        info = dict(task=task.task, name=task.name, backend=plan["backend"])
-        target.internal_dir.parent.mkdir(parents=True)
-        built = build_complete_run(target.internal_dir)
-        target.record(info, built["run_id"])
-        opts["_on_checked"](dict(plan, attempt=target.attempt))
-        # A directory in place of the report makes the actual atomic write fail.
-        (target.directory / "report.md").mkdir()
-        return _run_saved(target, info, info, SimpleNamespace(effective={}), None, None, None)
-
-    monkeypatch.setattr(hl, "load", lambda path: hl.Task("denovo", name=path.stem))
-    monkeypatch.setattr(hl.Task, "run", run)
-    monkeypatch.setattr("hallucination_lab.api.task._run_fresh", lambda *args, **kwargs: None)
-    assert main(["run", "new.toml", "done.toml"]) == 1
-    summary = _summary()
-    assert summary["status"] == "COMPLETED_WITH_FAILURES"
-    new, done = summary["tasks"]
-    assert not new["skipped"] and done["skipped"]
-    for row in (new, done):
-        assert row["status"] == hl.open_run(row["output_dir"]).status == "COMPLETED"
-        assert row["step"] == 2 and row["report_path"] is None
-        assert "publish" in row["error"] and "report.md" in row["error"]
-    assert "report.md" in capsys.readouterr().err
-
-
 def test_execution_failure_does_not_inherit_an_old_result(monkeypatch):
     def run(task, **opts):
         opts["_on_checked"](dict(_plan(task.name, "resume"), attempt=2))
@@ -162,19 +134,13 @@ def test_execution_failure_does_not_inherit_an_old_result(monkeypatch):
         assert row["status"] == "FAILED" and row["error"] == "execution failed"
 
 
-@pytest.mark.parametrize("cause", ["keyboard", "engine", "result"])
+@pytest.mark.parametrize("cause", ["keyboard", "result"])
 def test_batch_stops_at_interruption(monkeypatch, cause):
-    def run(task, *, resume, backend, _on_checked):
+    def run(task, *, resume, backend, _on_checked, **kwargs):
         assert task.name == "first"
         _on_checked(_plan(task.name))
         if cause == "keyboard":
             raise KeyboardInterrupt
-        if cause == "engine":
-            error = Diagnostic(code=ErrorCode.EXECUTION, phase="run", message="SIGTERM")
-            receipt = Receipt(version=1, operation="run", run_id="id", request_id="request",
-                              run_status=RunStatus.INTERRUPTED, request_status=RequestStatus.REJECTED,
-                              error=error, payload=None)
-            raise hl.HallucinationLabError(error, receipt=receipt)
         return _result(task.name, "INTERRUPTED")
 
     monkeypatch.setattr(hl, "load", lambda path: hl.Task("denovo", name=path.stem))
@@ -183,8 +149,6 @@ def test_batch_stops_at_interruption(monkeypatch, cause):
     assert main(["run", "first.toml", "second.toml"]) == 130
     first, second = _summary()["tasks"]
     assert first["status"] == "INTERRUPTED" and second["status"] == "NOT_STARTED"
-    if cause == "engine":
-        assert first["step"] == 4 and "SIGTERM" in first["error"]
 
 
 def test_ambiguous_batch_resume_does_not_start_tasks(monkeypatch):
@@ -196,7 +160,7 @@ def test_ambiguous_batch_resume_does_not_start_tasks(monkeypatch):
 
 @pytest.mark.parametrize("action, attempt", [("run", 1), ("resume", 2), ("restart", 2)])
 def test_batch_status_only_shows_the_planned_attempt(monkeypatch, capsys, action, attempt):
-    def run(task, *, resume, backend, _on_checked):
+    def run(task, *, resume, backend, _on_checked, **kwargs):
         if task.name == "first":
             _on_checked(dict(_plan("first", action), attempt=attempt))
             observed.append(_summary())
@@ -209,17 +173,17 @@ def test_batch_status_only_shows_the_planned_attempt(monkeypatch, capsys, action
     path = Path("runs/batch/batch_summary.json")
     path.write_text(json.dumps(observed[0]))
     capsys.readouterr()
-    metadata = Path("runs/first/.internal/task.json")
+    metadata = Path("runs/first/summary.json")
     metadata.parent.mkdir(parents=True)
     live = _result("first", "INTERRUPTED")
     live.attempt = attempt - 1
     monkeypatch.setattr(hl, "open_run", lambda _: live)
     if attempt > 1:
-        metadata.touch()
+        metadata.write_text(json.dumps({"attempt": attempt - 1}))
     assert main(["status", "runs/batch"]) == 0
     before = capsys.readouterr().out
     assert "CHECKED" in before and "INTERRUPTED" not in before and "Step" not in before
-    metadata.touch()
+    metadata.write_text(json.dumps({"attempt": attempt}))
     live.attempt, live.status = attempt, "RUNNING"
     assert main(["status", "runs/batch"]) == 0
     current = capsys.readouterr().out
@@ -255,42 +219,11 @@ def test_run_and_status_distinguish_planned_and_actual_backend(monkeypatch, caps
         assert row[key] == getattr(result, key)
 
 
-def test_signal_after_final_commit_halts_batch_without_relabeling_run(monkeypatch, build_complete_run):
-    import signal
-    from test_interruption import _call_finalize, lifecycle
-
-    built = build_complete_run(Path.cwd() / "completed", run_status=RunStatus.COMPLETED, keep_open=True)
-    calls = []
-
-    def run(task, **opts):
-        calls.append(task.name)
-        opts["_on_checked"](_plan(task.name))
-        _call_finalize(built, cause=lifecycle._SignalInterrupted(signal.SIGTERM))
-
-    result = _result("first")
-    result.run_id = built["run_id"]
-    monkeypatch.setattr(hl, "load", lambda path: hl.Task("denovo", name=path.stem))
-    monkeypatch.setattr(hl.Task, "run", run)
-    monkeypatch.setattr(hl, "open_run", lambda _: result)
-    try:
-        assert main(["run", "first.toml", "next.toml"]) == 130
-    finally:
-        built["store"].close()
-    assert calls == ["first"] and _summary()["status"] == "INTERRUPTED"
-    first, second = _summary()["tasks"]
-    assert first["status"] == "COMPLETED" and first["report_path"] == str(result.report_path)
-    assert "SIGTERM" in first["error"] and second["status"] == "NOT_STARTED"
-
-
 def test_ordinary_error_after_commit_is_reported_and_batch_continues(monkeypatch):
     def run(task, **opts):
         if task.name == "second":
             return _result("second")
-        error = Diagnostic(code=ErrorCode.EXECUTION, phase="runtime.execute", message="cleanup failed")
-        receipt = Receipt(version=1, operation="run", run_id="id", request_id="request",
-                          run_status=RunStatus.COMPLETED, request_status=RequestStatus.FAILED,
-                          error=error, payload=None)
-        raise hl.HallucinationLabError(error, receipt=receipt)
+        raise RuntimeError("cleanup failed")
 
     monkeypatch.setattr(hl, "load", lambda path: hl.Task("denovo", name=path.stem))
     monkeypatch.setattr(hl.Task, "run", run)
@@ -383,7 +316,7 @@ def test_check_json_ready_not_ready_and_errors(monkeypatch, capsys):
 
 
 def test_status_single_run_json_and_errors(monkeypatch, capsys):
-    from hallucination_lab.results.run import RunResult, StepRecord
+    from hallucination_lab.results import RunResult, StepRecord
 
     best = StepRecord(2, 1.0, {"A": "ACDE"}, {"plddt": 0.9}, "minimize", False)
     final = StepRecord(4, 3.0, {"A": "FGHI"}, {"plddt": 0.8}, "minimize", False)
@@ -424,7 +357,7 @@ def test_status_single_run_json_and_errors(monkeypatch, capsys):
         assert empty_data["report_path"] is None and empty_data["sequences_path"] is None
 
     assert main(["status", "runs/missing", "--json"]) == 1
-    assert _json_out(capsys)["error"]["code"] == "INTEGRITY"
+    assert _json_out(capsys)["error"]["type"] == "FileNotFoundError"
 
     engine_dir = Path("engine_batch")
     engine_dir.mkdir()
@@ -433,7 +366,7 @@ def test_status_single_run_json_and_errors(monkeypatch, capsys):
     engine_file.write_text(original)
     assert main(["status", str(engine_dir), "--json"]) == 1
     err = _json_out(capsys)["error"]
-    assert err["type"] == "ValueError" and "batch_status" in err["message"]
+    assert err["type"] == "ValueError" and "Invalid batch summary" in err["message"]
     assert engine_file.read_text() == original
 
     assert main(["status", "--json"]) == 2
@@ -466,16 +399,16 @@ def test_status_batch_liveness_live_old_summary_and_json(monkeypatch, capsys):
     }
     raw = json.dumps(payload)
     summary_path.write_text(raw)
-    metadata = Path("runs/active/.internal/task.json")
+    metadata = Path("runs/active/summary.json")
     metadata.parent.mkdir(parents=True)
-    metadata.touch()
+    metadata.write_text(json.dumps({"attempt": 1}))
     live = _result("active", "INTERRUPTED")
     live.attempt, live.liveness = 1, "ended"
     monkeypatch.setattr(hl, "open_run", lambda _: live)
 
     assert main(["status", str(batch_dir), "--json"]) == 0
     before = _json_out(capsys)
-    assert before["status"] == "RUNNING"
+    assert before["status"] == "RUNNING" and before["liveness"] == "dead"
     assert [(t["status"], t["liveness"]) for t in before["tasks"]] == [
         ("COMPLETED", "ended"), ("CHECKED", None), ("FAILED", None), ("NOT_STARTED", None),
     ]
@@ -483,6 +416,7 @@ def test_status_batch_liveness_live_old_summary_and_json(monkeypatch, capsys):
     before_text = capsys.readouterr().out
     assert "Liveness ended" in before_text and "CHECKED" in before_text and "INTERRUPTED" not in before_text
 
+    metadata.write_text(json.dumps({"attempt": 2}))
     live.attempt, live.status, live.liveness = 2, "RUNNING", "alive"
     live.backend, live.actual_backend = "cuda", "hl_cuda_r10"
     assert main(["status", str(batch_dir), "--json"]) == 0
@@ -521,3 +455,19 @@ def test_status_batch_liveness_live_old_summary_and_json(monkeypatch, capsys):
     assert main(["status", str(old_dir)]) == 0
     assert "Liveness" not in capsys.readouterr().out
     assert old_path.read_text() == old_raw
+
+
+def test_signal_after_completion_halts_batch_without_losing_result(monkeypatch):
+    def run(task, **options):
+        assert task.name == "first"
+        options["_on_checked"](dict(_plan("first"), attempt=1))
+        folder = Path("runs/first")
+        folder.mkdir()
+        (folder / "summary.json").write_text(json.dumps(dict(status="COMPLETED", attempt=1, step=8)))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(hl, "load", lambda path: hl.Task("denovo", name=path.stem))
+    monkeypatch.setattr(hl.Task, "run", run)
+    assert main(["run", "first.toml", "next.toml"]) == 130
+    assert _summary()["status"] == "INTERRUPTED"
+    assert [row["status"] for row in _summary()["tasks"]] == ["COMPLETED", "NOT_STARTED"]

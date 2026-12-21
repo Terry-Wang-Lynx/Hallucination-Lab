@@ -54,8 +54,8 @@ Activate .venv in the Hallucination Lab repository root and run `hl doctor --jso
 | Status | Next step |
 | --- | --- |
 | `Ready` | Continue to [Quick start](quickstart.md). |
-| `Check only` | Dependencies and weights are valid, but no GPU is visible. Run `hl check` now and re-run `hl doctor` on a GPU node. |
-| `Missing` | Check the listed dependency or path (`HL_AF3_ENV`, `HL_WEIGHTS_PATH`), then re-run `bash install.sh`. Static `hl check` still works (no design runs). |
+| `Check only` | No NVIDIA GPU is visible or the driver is too old for CUDA 12 (requires 525 or newer). See `message`. Use `hl check FILE` to check inputs and repeat `hl doctor` on a compatible GPU node. |
+| `Missing` | Fix the dependency or path listed in `message`, then rerun `bash install.sh`. You can still check inputs with `hl check FILE`. |
 
 ## Additional setup notes
 

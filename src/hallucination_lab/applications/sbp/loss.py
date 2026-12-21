@@ -10,30 +10,28 @@ computation paths to keep package import lightweight and lazy-boundary clean.
 
 from __future__ import annotations
 
-import math
 from typing import Any, Mapping, Sequence
 
-from hallucination_lab.applications.sbp.defaults import (
+from .defaults import LOSS_ID, load_preset_data
+from .._common import (
+    cfg_err,
+    loss_metadata,
+    nonneg_float,
+    pos_float,
+    pos_int,
+    unique_pos_ints,
     AF3_CANONICAL_AA,
     AF3_DISTOGRAM_EDGES_A,
     AF3_DISTOGRAM_FIRST_EDGE_A,
     AF3_DISTOGRAM_LAST_EDGE_A,
     AF3_DISTOGRAM_NUM_BINS,
-    AVAILABLE_PRESETS,
-    SBP_LOSS_COMPARABILITY_SCOPE,
-    SBP_LOSS_ID,
-    SBP_LOSS_LOCATOR,
-    SBP_LOSS_VERSION,
-    load_preset_data,
 )
+from hallucination_lab.contracts.base import make_error
 from hallucination_lab.contracts import (
     ChainSpec,
-    Diagnostic,
-    DiffDeclaration,
     ErrorCode,
     HallucinationLabError,
     LossInput,
-    LossMetadata,
     LossOutput,
     StateLossView,
 )
@@ -51,44 +49,10 @@ _TERM_DESCRIPTIONS: dict[str, str] = {
 
 
 def _err(code: ErrorCode, field: str, message: str, phase: str) -> HallucinationLabError:
-    return HallucinationLabError(
-        Diagnostic(code=code, phase=phase, field=field, impact=message, message=message)
-    )
+    return make_error(code, phase, field, message)
 
 
-def _pos_float(field: str, val: Any, *, max_val: float | None = None) -> float:
-    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
-        raise _err(ErrorCode.CONFIG, field, f"{field} must be a finite number > 0, got {val!r}.", "sbp.loss.config")
-    fval = float(val)
-    if max_val is not None and fval > max_val:
-        raise _err(ErrorCode.CONFIG, field, f"{field} must be <= {max_val}, got {fval!r}.", "sbp.loss.config")
-    return fval
-
-
-def _nonneg_float(field: str, val: Any) -> float:
-    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
-        raise _err(ErrorCode.CONFIG, field, f"{field} must be a finite number >= 0, got {val!r}.", "sbp.loss.config")
-    return float(val)
-
-
-def _pos_int(field: str, val: Any) -> int:
-    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
-        raise _err(ErrorCode.CONFIG, field, f"{field} must be a 1-based positive integer, got {val!r}.", "sbp.loss.config")
-    return int(val)
-
-
-def _unique_pos_ints(field: str, seq: Any) -> list[int]:
-    if not isinstance(seq, Sequence) or isinstance(seq, (str, bytes)):
-        raise _err(ErrorCode.CONFIG, field, f"{field} must be a list of 1-based positive integers.", "sbp.loss.config")
-    out: list[int] = []
-    seen: set[int] = set()
-    for i, x in enumerate(seq):
-        v = _pos_int(f"{field}[{i}]", x)
-        if v in seen:
-            raise _err(ErrorCode.CONFIG, f"{field}[{i}]", f"Duplicate residue index {v} in {field}.", "sbp.loss.config")
-        seen.add(v)
-        out.append(v)
-    return out
+_PHASE = "sbp.loss.config"
 
 
 def _distance_cap_to_last_bin(cap_a: float, *, exclude_first_bin: bool, field: str) -> int:
@@ -132,22 +96,22 @@ def _normalize_apo_layers(layers: Any) -> list[dict[str, Any]]:
         for pi, p in enumerate(raw_pairs):
             if not isinstance(p, Sequence) or isinstance(p, (str, bytes)) or len(p) != 2:
                 raise _err(ErrorCode.CONFIG, f"{f}.pairs_1based[{pi}]", "Each pair must be [r1, r2].", "sbp.loss.config")
-            r1 = _pos_int(f"{f}.pairs_1based[{pi}][0]", p[0])
-            r2 = _pos_int(f"{f}.pairs_1based[{pi}][1]", p[1])
+            r1 = pos_int(p[0], f"{f}.pairs_1based[{pi}][0]", _PHASE)
+            r2 = pos_int(p[1], f"{f}.pairs_1based[{pi}][1]", _PHASE)
             if (r1, r2) in seen:
                 raise _err(ErrorCode.CONFIG, f"{f}.pairs_1based[{pi}]", f"Duplicate pair ({r1}, {r2}).", "sbp.loss.config")
             seen.add((r1, r2))
             pairs.append([r1, r2])
-        width = _pos_float(f"{f}.width_A", raw.get("width_A"), max_val=AF3_DISTOGRAM_LAST_EDGE_A)
-        ceiling = _nonneg_float(f"{f}.ceiling", raw.get("ceiling"))
+        width = pos_float(raw.get("width_A"), f"{f}.width_A", _PHASE, max_val=AF3_DISTOGRAM_LAST_EDGE_A)
+        ceiling = nonneg_float(raw.get("ceiling"), f"{f}.ceiling", _PHASE)
         if ceiling > 1.0:
             raise _err(ErrorCode.CONFIG, f"{f}.ceiling", f"{f}.ceiling must be in [0, 1].", "sbp.loss.config")
         out.append({
             "name": str(raw.get("name") or f"layer_{li}"),
             "width_A": width,
             "ceiling": ceiling,
-            "coverage_scale": _pos_float(f"{f}.coverage_scale", raw.get("coverage_scale")),
-            "weight": _nonneg_float(f"{f}.weight", raw.get("weight")),
+            "coverage_scale": pos_float(raw.get("coverage_scale"), f"{f}.coverage_scale", _PHASE),
+            "weight": nonneg_float(raw.get("weight"), f"{f}.weight", _PHASE),
             "pairs_1based": pairs,
         })
     return out
@@ -170,11 +134,11 @@ def _normalize_holo_windows(windows: Any, *, exclude_first_bin: bool) -> list[di
             sf = f"{f}.sites[{si}]"
             if not isinstance(s, Mapping):
                 raise _err(ErrorCode.CONFIG, sf, f"{sf} must be a mapping.", "sbp.loss.config")
-            r = _pos_int(f"{sf}.residue_1based", s.get("residue_1based"))
+            r = pos_int(s.get("residue_1based"), f"{sf}.residue_1based", _PHASE)
             if r in seen_r:
                 raise _err(ErrorCode.CONFIG, sf, f"Duplicate residue {r} in window {wi}.", "sbp.loss.config")
             seen_r.add(r)
-            cap = _pos_float(f"{sf}.distance_cap_A", s.get("distance_cap_A"))
+            cap = pos_float(s.get("distance_cap_A"), f"{sf}.distance_cap_A", _PHASE)
             _distance_cap_to_last_bin(cap, exclude_first_bin=exclude_first_bin, field=f"{sf}.distance_cap_A")
             sites.append({"residue_1based": r, "distance_cap_A": cap})
         entry: dict[str, Any] = {"name": str(raw.get("name") or f"win_{wi}"), "sites": sites}
@@ -210,21 +174,9 @@ def normalize_sbp_loss_params(
     loss_dtype: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Validate and canonicalize SBP loss parameters into ``(metadata_params, runtime_spec)``."""
-    preset_data: dict[str, Any] | None = None
-    resolved_digest: str | None = None
-    if preset is not None:
-        if preset not in AVAILABLE_PRESETS:
-            raise _err(ErrorCode.CONFIG, "preset", f"Unknown SBP preset {preset!r}.", "sbp.loss.config")
-        preset_data, resolved_digest = load_preset_data(preset)
-        if preset_digest is not None and str(preset_digest) != resolved_digest:
-            raise _err(
-                ErrorCode.CONFIG,
-                "preset_digest",
-                f"preset_digest {preset_digest!r} disagrees with built-in {preset!r} ({resolved_digest!r}).",
-                "sbp.loss.config",
-            )
-    elif preset_digest is not None:
-        raise _err(ErrorCode.CONFIG, "preset_digest", "preset_digest requires preset.", "sbp.loss.config")
+    preset_data, resolved_digest = load_preset_data(preset)
+    if preset_digest is not None and preset_digest != resolved_digest:
+        raise cfg_err(_PHASE, "preset_digest", "The built-in preset has changed. Reload the task.")
 
     alphabet = list(AF3_CANONICAL_AA) if aa_alphabet is None else [str(x) for x in aa_alphabet]
     if len(alphabet) != 20 or set(alphabet) != set(AF3_CANONICAL_AA):
@@ -239,10 +191,10 @@ def normalize_sbp_loss_params(
     if loss_dtype not in (None, "float32", "float64"):
         raise _err(ErrorCode.CONFIG, "loss_dtype", f"Unsupported loss_dtype {loss_dtype!r}.", "sbp.loss.config")
 
-    apo_tau_f = _pos_float("apo_tau", apo_tau)
-    holo_tau_f = _pos_float("holo_tau", holo_tau, max_val=1.0)
-    holo_weight_f = _nonneg_float("holo_weight", holo_weight)
-    hinge_coef_f = _nonneg_float("hinge_coefficient", hinge_coefficient)
+    apo_tau_f = pos_float(apo_tau, "apo_tau", _PHASE)
+    holo_tau_f = pos_float(holo_tau, "holo_tau", _PHASE, max_val=1.0)
+    holo_weight_f = nonneg_float(holo_weight, "holo_weight", _PHASE)
+    hinge_coef_f = nonneg_float(hinge_coefficient, "hinge_coefficient", _PHASE)
 
     # Resolve apo layers
     meta_apo_layers = _normalize_apo_layers(apo_layers) if apo_layers is not None else None
@@ -275,8 +227,8 @@ def normalize_sbp_loss_params(
         eff_holo_windows = []
 
     # Resolve hinge prior
-    meta_hinge_res = _unique_pos_ints("hinge_residues_1based", hinge_residues_1based) if hinge_residues_1based is not None else None
-    meta_mut_res = _unique_pos_ints("mutable_residues_1based", mutable_residues_1based) if mutable_residues_1based is not None else None
+    meta_hinge_res = unique_pos_ints(hinge_residues_1based, "hinge_residues_1based", _PHASE, allow_empty=True) if hinge_residues_1based is not None else None
+    meta_mut_res = unique_pos_ints(mutable_residues_1based, "mutable_residues_1based", _PHASE, allow_empty=True) if mutable_residues_1based is not None else None
     meta_hinge_wt = str(hinge_wt_aas) if hinge_wt_aas is not None else None
 
     eff_hinge_res: list[int] = []
@@ -286,13 +238,13 @@ def normalize_sbp_loss_params(
         if meta_hinge_res is not None:
             eff_hinge_res = meta_hinge_res
         elif preset_data is not None:
-            eff_hinge_res = _unique_pos_ints("hinge_residues_1based", preset_data["scaffold"]["hinge_residues_1based"])
+            eff_hinge_res = unique_pos_ints(preset_data["scaffold"]["hinge_residues_1based"], "hinge_residues_1based", _PHASE, allow_empty=True)
 
         if eff_hinge_res:
             if meta_mut_res is not None:
                 eff_mut_res = meta_mut_res
             elif preset_data is not None:
-                eff_mut_res = _unique_pos_ints("mutable_residues_1based", preset_data["scaffold"]["mutable_residues_1based"])
+                eff_mut_res = unique_pos_ints(preset_data["scaffold"]["mutable_residues_1based"], "mutable_residues_1based", _PHASE, allow_empty=True)
             else:
                 raise _err(ErrorCode.CONFIG, "mutable_residues_1based", "mutable_residues_1based required when hinge residues are active.", "sbp.loss.config")
 
@@ -382,24 +334,12 @@ class SbpDesignLoss:
     def __init__(self, **kwargs: Any) -> None:
         _meta_params, runtime_spec = normalize_sbp_loss_params(**kwargs)
         self._spec = runtime_spec
-        self._metadata = LossMetadata(
-            loss_id=SBP_LOSS_ID,
-            loss_version=SBP_LOSS_VERSION,
-            params=dict(kwargs),
-            term_descriptions=_TERM_DESCRIPTIONS,
-            direction="minimize",
-            comparability_scope=SBP_LOSS_COMPARABILITY_SCOPE,
-            diff_declaration=DiffDeclaration(diff_kind="analytic"),
-        )
+        self.metadata = loss_metadata(LOSS_ID, kwargs, _TERM_DESCRIPTIONS)
         self._tables_ready = False
         self._opening: dict[str, Any] | None = None
         self._pocket: dict[str, Any] | None = None
         self._hinge: dict[str, Any] | None = None
         self._kernels: dict[tuple[Any, ...], Any] = {}
-
-    @property
-    def metadata(self) -> LossMetadata:
-        return self._metadata
 
     def _ensure_tables(self) -> None:
         if self._tables_ready:
@@ -725,10 +665,5 @@ class SbpDesignLoss:
                 "holo_max_violation": holo_mv,
                 "maximum_violation": max_v,
             },
-            metadata=self._metadata,
+            metadata=self.metadata,
         )
-
-
-def build_sbp_loss(**params: Any) -> SbpDesignLoss:
-    """Factory entrypoint for CLI ``--loss-impl`` and Python ``ExtensionRef``."""
-    return SbpDesignLoss(**params)

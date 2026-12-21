@@ -27,11 +27,11 @@
 - **[运行任务](user-guide/running.zh-CN.md)** — 后端选择、批量运行、续跑与状态查询。
 - **[读取结果](user-guide/results.zh-CN.md)** — 输出文件、序列及 Final 与 Best 说明。
 - **[常见问题](user-guide/faq.zh-CN.md)** — 环境、路径和常见报错排查。
-- **[命令行参考](reference/cli.zh-CN.md)** — `hl` 与 `hallucination-lab` 命令、选项和退出码。
+- **[命令行参考](reference/cli.zh-CN.md)** — `hl` 命令、选项和退出码。
 
 ## 参考与开发
 
-- **[Python API](reference/api.zh-CN.md)** — 加载任务、预检计划、内存运行和读取已有结果。
+- **[Python API](reference/api.zh-CN.md)** — 加载任务、预检计划、内存运行或评分，以及读取与导出结果。
 - **[参数参考](reference/parameters.zh-CN.md)** — 完整配置字段与默认值。
 - **[架构](developer-guide/architecture.zh-CN.md)** — 执行流程、计算后端与模块边界。
 - **[数学定义](developer-guide/math.zh-CN.md)** — 张量轴、距离分箱、梯度与排序规则。

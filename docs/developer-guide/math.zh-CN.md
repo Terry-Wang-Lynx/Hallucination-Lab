@@ -10,9 +10,9 @@
 
 1. 引擎先评估 `H_0`，写入 `commit_seq = 0`。完整运行因此有 `N + 1` 条评估记录和 `N` 条更新记录。
 2. 第 `t` 次更新从 `V_t` 计算 `opt_loss_t` 和梯度 `g_t`。优化器和调度向前推进，产生计算 `H_(t+1)` 所需的输入。引擎评估该离散序列，写入 `commit_seq = t + 1`。
-3. **Final** 取最后一条已确认的评估。**Best** 只比较 `eval_protocol_digest` 相同的记录。`minimize` 以严格小于 `<` 为准，`maximize` 以严格大于 `>` 为准。同分保留最早的记录，恢复后仍按原顺序。评估历史不完整时，Best 可能不可用。
+3. **Final** 取最后一条已确认的评估。**Best** 只比较 `eval_protocol_digest` 相同的记录。`minimize` 以严格小于 `<` 为准，`maximize` 以严格大于 `>` 为准。同分保留最早的记录，恢复后仍按原顺序。续跑时，评分协议必须一致，检查点及此前的评估记录必须完整。
 
-`HardEvalDedupCache` 在 `(tier0_key, eval_protocol_digest, eval_rng_identity, seq_digest)` 一致时可复用评估内容。命中缓存的步骤仍有独立记录编号。对应源码为 `contracts/selection.py` 和 `results/tracker.py`。
+在同一次运行中，如果评估使用固定种子（`eval.rng_policy = "fixed"`），重复出现的序列可以复用评估结果。每一步仍单独记录。
 
 ## 索引与绑定
 
@@ -52,7 +52,7 @@ deletion_mean[t] = (1 / N_c) · ∑(m = 0..N_c−1) del[m, t]
 配体列使用单位向量 `e_21`，删除计数均值为 `0`，行值为 `21`。MSA 行数预算 `B = model.num_msa`，默认 `1024`。
 
 - `af3` 在每轮循环中使用 AF3 的 Gumbel 随机重排，再截取至多 `B` 行。
-- `fixed` 要求 `msa_crop_size ≥ B`。合并后的有效行数不超过 `B` 时保留原顺序，否则用 `PCG64` 均匀无放回抽取 `B` 行。各步、各轮循环、评分、重算与恢复均复用同一选择。快照记录 `msa_selection_digests`。
+- `fixed` 要求 `msa_crop_size ≥ B`。合并后的有效行数不超过 `B` 时保留原顺序，否则用 `PCG64` 均匀无放回抽取 `B` 行。各步、各轮循环、评分、重算与恢复均复用同一选择。准备后的静态输入为每个状态记录 `msa_selection_digest`（并计入恢复时校验的问题摘要）。
 
 <details>
 <summary>固定采样的种子</summary>
@@ -89,6 +89,8 @@ C[i, j] = pair_valid_mask[i, j] · ∑(b = 0..18) P[i, j, b]
 
 有效性掩码包含对角线。镜像反射不会改变两两距离。
 
+**距离窗口**　上式定义了 AF3 输出的 `contact_probs`。除多态设计外，六项任务按分箱**下界**选取整箱，首箱下界按 0 计。例如，口袋设计和小分子结合蛋白设计的默认窗口 `[2.3125, 8)` 包含第 1 至 19 箱。第 19 箱覆盖 `(7.9375, 8.25]` Å，计算时整箱计入。[多态设计](../../examples/sbp/method.zh-CN.md)在开态边界处做线性插值，闭态按分箱上界判断。
+
 ## 序列表示
 
 设 `X` 为 `L_v × 20` 的变量，`α > 0` 为缩放因子，`τ > 0` 为温度，`b` 为可选偏置，`M` 为允许项掩码。软表示权重 `w_s` 和离散表示权重 `w_h` 都在 `[0, 1]` 内。下式对应 `engine/representation.py`。
@@ -124,7 +126,7 @@ colabdesign_1based  u = (j + 1) / L
 switchcraft_0based  u = j / L
 ```
 
-`ParamCurve` 起点为 `s`，终点 `e` 默认等于 `s`。指数曲线要求两端都为正数。
+`ParamCurve` 起点为 `s`，终点 `e` 默认等于 `s`。指数曲线要求两端都为正数。`recycle_count` 的插值结果取最近整数，恰好在两个整数中间时取偶数。
 
 ```text
 constant         s
@@ -148,7 +150,7 @@ dL/dθ = ∂L/∂θ + (∂R/∂θ)^T · [
 ]
 ```
 
-重复绑定的槽位通过 scatter-add 累加各处贡献。`joint` 对全部状态一起使用 `jax.value_and_grad`。`two_pass` 逐状态计算 VJP，同时保留非线性的跨状态损失项。显式指定 `run.vjp_mode` 时以该值为准。下表仅适用于 `auto`。
+重复绑定的槽位通过 scatter-add 累加各处贡献。`joint` 对全部状态一起使用 `jax.value_and_grad`。`two_pass` 逐状态计算 VJP，同时保留非线性的跨状态损失项。它逐个释放各状态的自动微分中间量，但仍保留各状态的输出以计算总损失。显式指定 `run.vjp_mode` 时以该值为准。下表仅适用于 `auto`。
 
 | 精度档位 | `model.execution_mode` | `joint` | `two_pass` |
 | --- | --- | --- | --- |

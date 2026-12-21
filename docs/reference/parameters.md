@@ -1,16 +1,16 @@
 # Engine configuration reference
 
-This page covers all 225 entries of `hallucination_lab.config.CONFIG_SCHEMA` for `version = 1`. For compact `hl` task files, start with [inputs](../user-guide/inputs.md) and the [task guides](../README.md). The tables below describe the full engine configuration after task-specific options have been translated.
+This page covers the full `version = 1` engine configuration fields accepted by `hallucination_lab.config.resolve_config` and `hl.Task("engine", ...)`. For compact `hl` task files, start with [inputs](../user-guide/inputs.md) and the [task guides](../README.md). The tables below describe the full engine configuration after task-specific options have been translated.
 
 [run](#run) · [model](#model) · [precision](#precision) · [problem](#problem) · [loss](#loss) · [eval](#eval) · [optimizer](#optimizer) · [schedule](#schedule)
 
 ## Reading the tables
 
-- Select a section, then find the field by name. **Required** applies when the enclosing table or variant is in use. A dagger (†) marks fields that cannot be changed through overrides.
-- Defaults are schema values before resolution. `None` means unset and allows Python `None`. Omit that field in TOML. `[]` and `{}` indicate an empty list and table. String values need quotes in TOML, booleans use `true` and `false`. Numeric inputs must be finite.
-- Explicit `--set KEY=TOML_VALUE` or `Request.overrides` wins over the UTF-8 TOML file or Python mapping, then defaults apply. Environment variables do not implicitly override engine fields. `ResolvedConfig.effective` shows resolved values, `sources` records their origins.
-- Relative paths in TOML use the file's directory. Inline mappings and single-task overrides use the working directory or `inputs["base_dir"]`. [Batch overrides](api.md) resolve per task.
-- In schema paths, `[]` denotes an array element. For example, `problem.states[].chains[]` is written as `[[problem.states.chains]]`. CLI overrides cannot address an array element by index. Edit the TOML or replace the whole array.
+- Select a section, then find the field by name. **Required** applies when the enclosing table or variant is in use.
+- Defaults are configuration values before resolution. `None` means unset and allows Python `None`. Omit that field in TOML. `[]` and `{}` indicate an empty list and table. String values need quotes in TOML, booleans use `true` and `false`. Numeric inputs must be finite.
+- Configurations come from a UTF-8 TOML file (loaded via `hl.load` / `hl check` / `hl run`) or a Python mapping passed to `hl.Task("engine", ...)` or `resolve_config(config=..., base_dir=...)`. `ResolvedConfig.effective` holds the normalized values and `precision_policy` holds the resolved precision settings. Environment variables do not implicitly override engine fields, except `HL_WEIGHTS_PATH` (or saved `.venv/hl-paths/HL_WEIGHTS_PATH`) filling an omitted `model.weights_path` in `Task`.
+- Relative paths in TOML resolve from the file's directory. Python mappings resolve from `base_dir` (defaulting to the working directory).
+- In section paths below, `[]` denotes an array element. For example, `problem.states[].chains[]` is written as `[[problem.states.chains]]` in TOML.
 
 ## version
 
@@ -18,7 +18,7 @@ The root field must precede the first TOML table.
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |
-| `version` † | `int` | **Required** | Only the integer `1` is accepted |
+| `version` | `int` | **Required** | Only the integer `1` is accepted |
 
 ## run
 
@@ -29,22 +29,22 @@ The [mathematics page](../developer-guide/math.md) describes when an automatic V
 | `root_seed` | `int` | `0` | Initialization and optimization seed |
 | `eval_seed` | `int` | `None` | Evaluation seed, defaults to `root_seed` |
 | `vjp_mode` | `str` | `'auto'` | Reverse-mode strategy · `auto`, `joint`, `two_pass` |
-| `retain_distograms` | `bool` | `true` | Save distance distributions. Required true for persistent runs. |
+| `retain_distograms` | `bool` | `true` | Save per-step distance distributions (`distograms-<step>.npz` for saved runs) |
 | `return_aux_embeddings` | `bool` | `false` | Expose single and pair embeddings to the loss |
 
 ## model
 
-For engine requests the default implementation is `balanced_cuda`. The task-level `backend="auto"` also checks the installation. The [architecture guide](../developer-guide/architecture.md) explains how to verify the actual backend.
+In full `version = 1` configurations the default implementation is `balanced_cuda`. The task-level `backend="auto"` also checks the local installation and falls back to `native` when CUDA is incompatible or unavailable. The [architecture guide](../developer-guide/architecture.md) explains how to verify the actual backend.
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |
-| `backend` † | `str` | `'af3'` | Only `af3` |
+| `backend` | `str` | `'af3'` | Only `af3` |
 | `implementation` | `str` | `'balanced_cuda'` | Backend implementation · `native`, `balanced_jax`, `balanced_cuda`, `fast` |
 | `execution_mode` | `str` | `'auto'` | Automatic VJP selection on accelerated backends · `auto`, `speed`, `memory` |
 | `cuda_grad_precision` | `str` | `None` | Final CUDA pass only, forward and backward · `bf16`, `tf32`, `fp32` |
-| `compute_backend` | `str` | `'pr2_m2'` | Low-level execution path, normally derived · `native`, `pr2_m1`, `pr2_m2` |
+| `compute_backend` | `str` | `'cached_remat'` | Low-level execution path, normally derived · `native`, `cached`, `cached_remat` |
 | `weights_path` | `path` | `None` | Readable AF3 weights file or directory |
-| `model_name` † | `str` | `None` | Nonempty name when selecting from a directory |
+| `model_name` | `str` | `None` | Nonempty name when selecting from a directory |
 | `msa_sampling` | `str` | `'af3'` | Per-recycle or fixed MSA rows · `af3`, `fixed` |
 | `num_msa` | `int` | `1024` | MSA row budget ≥ 1, within the MSA bucket |
 | `remat_pairformer` | `bool` | `true` | Recompute Pairformer intermediates |
@@ -54,7 +54,7 @@ An omitted `cuda_grad_precision` resolves to `tf32` for `balanced_cuda` and `bf1
 
 ## precision
 
-The schema lists all supported data types across adapters. The standard AF3 trunk rejects `float64` for `model_compute_dtype`, `model_weights_storage_dtype`, `param_dtype` and `output_dtype`. A `float64` loss is allowed if the other types are supported.
+The configuration accepts the data types below across adapters. The standard AF3 trunk rejects `float64` for `model_compute_dtype`, `model_weights_storage_dtype`, `param_dtype` and `output_dtype`. A `float64` loss is allowed if the other types are supported.
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |
@@ -73,7 +73,7 @@ The schema lists all supported data types across adapters. The standard AF3 trun
 <details>
 <summary>When the resolved tier differs from the default</summary>
 
-An explicit implementation determines its tier. If `precision.tier`, `model.implementation` and `model.cuda_grad_precision` are all omitted, an explicit `model.compute_backend`, a `model_compute_dtype` other than `bfloat16` or `model_weights_storage_dtype="float64"` selects legacy `native` defaults. Adapter validation still applies. The low-level `pr2_m1` path caches static inputs, while `pr2_m2` also recomputes MSA and template intermediates.
+An explicit implementation determines its tier. If `precision.tier`, `model.implementation` and `model.cuda_grad_precision` are all omitted, an explicit `model.compute_backend`, a `model_compute_dtype` other than `bfloat16` or `model_weights_storage_dtype="float64"` selects `native` defaults. The low-level `cached` path caches static inputs, while `cached_remat` also recomputes MSA and template intermediates.
 
 </details>
 
@@ -83,7 +83,7 @@ The default alphabet is the ordered list `A R N D C Q E G H I L K M F P S T W Y 
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |
-| `aa_alphabet` † | `list[str]` | AF3 order | Permutation of all 20 standard letters |
+| `aa_alphabet` | `list[str]` | AF3 order | Permutation of all 20 standard letters |
 | `design_vars` | `table` | `{}` | Map each `var_id` to a positive length `L_v` |
 | `init_mode` | `str` | `'random'` | Initial variable source · `random`, `sequence`, `explicit` |
 | `init_sequence_logit` | `float` | `5.0` | Logit assigned to the initial sequence |
@@ -174,15 +174,15 @@ Replace `<name>` with the reference key. These records are separate from model t
 
 ## loss
 
-Declare the implementation identity and parameters here. Supply the implementation separately through [extension bindings](api.md).
+Declare the implementation identity and parameters here. For non-built-in losses, supply the implementation through [callbacks and extensions](api.md).
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |
-| `id` † | `str` | **Required** | Nonempty loss identifier |
-| `version` † | `str` | **Required** | Nonempty loss version |
+| `id` | `str` | **Required** | Nonempty loss identifier |
+| `version` | `str` | **Required** | Nonempty loss version |
 | `params` | `table` | `{}` | JSON-compatible parameters matching metadata |
 | `direction` | `str` | `None` | Optimization requires `minimize` · `minimize`, `maximize` |
-| `comparability_scope` † | `str` | `None` | Nonempty scope matching `LossMetadata` |
+| `comparability_scope` | `str` | `None` | Nonempty scope matching `LossMetadata` |
 
 ## eval
 
@@ -197,23 +197,23 @@ Declare the implementation identity and parameters here. Supply the implementati
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |
-| `id` † | `str` | **Required** | Nonempty loss identifier |
-| `version` † | `str` | **Required** | Nonempty loss version |
+| `id` | `str` | **Required** | Nonempty loss identifier |
+| `version` | `str` | **Required** | Nonempty loss version |
 | `params` | `table` | `{}` | JSON-compatible parameters matching metadata |
 | `direction` | `str` | `None` | Scoring direction matching metadata · `minimize`, `maximize` |
-| `comparability_scope` † | `str` | `None` | Nonempty scope matching `LossMetadata` |
+| `comparability_scope` | `str` | `None` | Nonempty scope matching `LossMetadata` |
 
 ## optimizer
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |
-| `id` † | `str` | `'hallucination_lab.adam'` | Nonempty optimizer identifier |
-| `version` † | `str` | `'1.0.0'` | Nonempty implementation version, `1.0.0` for built-ins |
+| `id` | `str` | `'hallucination_lab.adam'` | Nonempty optimizer identifier |
+| `version` | `str` | `'1.0.0'` | Nonempty implementation version, `1.0.0` for built-ins |
 | `params` | `table` | `{}` | JSON-compatible parameters matching metadata |
-| `state_version` † | `int` | `None` | State version ≥ 1, fixed at 1 for built-ins |
-| `restore_compatibility` † | `str` | `None` | Nonempty restore compatibility identifier |
+| `state_version` | `int` | `None` | State version ≥ 1, fixed at 1 for built-ins |
+| `restore_compatibility` | `str` | `None` | Nonempty restore compatibility identifier |
 
-The schema path `optimizer.<id>.params.*` corresponds to `[optimizer.params]` after selecting `optimizer.id`. For example, `optimizer.params.learning_rate` is the override key for either built-in optimizer.
+Put optimizer-specific parameters under `[optimizer.params]` matching the selected `optimizer.id` (for example `learning_rate` for either built-in optimizer).
 
 ### `hallucination_lab.adam`
 
@@ -243,7 +243,7 @@ The schema path `optimizer.<id>.params.*` corresponds to `[optimizer.params]` af
 
 ## schedule
 
-`kind` chooses the available fields. For `constant` and the three presets, put the fields directly under `[schedule]`. For example, the schema entry `schedule.constant.total_steps` corresponds to `schedule.total_steps`. For `phased`, each phase goes under `[[schedule.phases]]`.
+`kind` chooses the available fields. For `constant` and the three presets, put the fields directly under `[schedule]` (for example `total_steps` under `[schedule]`). For `phased`, each phase goes under `[[schedule.phases]]`.
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |
@@ -288,7 +288,7 @@ Fields marked with `curve` also accept a parameter curve. The same bounds apply 
 
 ### `schedule.curve`
 
-This schema group describes the value of a phase field. For example, `{ curve = "linear", start = 1.0, end = 0.01 }` is an inline table. There is no separate `[schedule.curve]` section. See [progress and interpolation](../developer-guide/math.md).
+This table describes the inline curve value of a phase field. For example, `{ curve = "linear", start = 1.0, end = 0.01 }` is an inline table. There is no separate `[schedule.curve]` section. See [progress and interpolation](../developer-guide/math.md).
 
 | Field | Type | Default | Meaning and constraints |
 | --- | --- | --- | --- |

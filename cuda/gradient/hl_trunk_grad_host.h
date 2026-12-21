@@ -1,6 +1,4 @@
-// Pure CPU C++17 validation and reference pullback helpers for
-// the final trunk pass. Kept free of CUDA headers so contract tests
-// compile and run on CPU-only hosts without nvcc.
+// Host-side validation for the final trunk pass.
 #pragma once
 
 #include <cmath>
@@ -20,8 +18,7 @@ inline bool validPrecision(int32_t prec, uint32_t real_bytes) {
 }
 
 inline bool validSoftKind(int32_t kind) {
-  return kind == HL_GRAD_SOFT_FROM_HYBRID_DIR || kind == HL_GRAD_SOFT_DENSE_HYBRID ||
-         kind == HL_GRAD_SOFT_RAW_SEQ;
+  return kind == HL_GRAD_SOFT_DENSE_HYBRID || kind == HL_GRAD_SOFT_RAW_SEQ;
 }
 
 inline bool validPairDtype(int32_t dtype, bool allow_none) {
@@ -233,7 +230,6 @@ inline bool checkDesignChemistryHost(const std::vector<int32_t>& design_mask,
 inline bool validateSoftInputDescriptor(const HlGradSoftInput* soft,
                                         int32_t active_tokens,
                                         int32_t active_msa_rows,
-                                        bool has_hybrid_overlay,
                                         std::string& err) {
   if (!soft) { err = "soft input descriptor is null"; return false; }
   if (soft->struct_size != sizeof(HlGradSoftInput)) { err = "soft.struct_size mismatch"; return false; }
@@ -242,20 +238,6 @@ inline bool validateSoftInputDescriptor(const HlGradSoftInput* soft,
   if (soft->template_gradient < -1 || soft->template_gradient > 1) {
     err = "soft.template_gradient must be -1, 0, or 1";
     return false;
-  }
-  if (soft->kind == HL_GRAD_SOFT_FROM_HYBRID_DIR) {
-    if (!has_hybrid_overlay) {
-      err = "HL_GRAD_SOFT_FROM_HYBRID_DIR requested without a loaded hybrid.* overlay";
-      return false;
-    }
-    if (soft->tokens != 0 && soft->tokens != active_tokens) { err = "soft.tokens mismatch"; return false; }
-    if (soft->msa_rows != 0 && soft->msa_rows != active_msa_rows) { err = "soft.msa_rows mismatch"; return false; }
-    if (soft->pseudo_seq || soft->pseudo20 || soft->profile_seq || soft->target_token_feat || soft->msa_feat ||
-        soft->msa_mask || soft->msa_soft_mask) {
-      err = "HL_GRAD_SOFT_FROM_HYBRID_DIR does not accept override tensor pointers";
-      return false;
-    }
-    return true;
   }
   if (soft->tokens != active_tokens) {
     err = "soft.tokens (" + std::to_string(soft->tokens) + ") != carrier tokens (" +
@@ -341,139 +323,6 @@ inline bool validateOutputs(const HlGradOutputs* out,
     return false;
   }
   return true;
-}
-
-// Bit-exact BF16 -> FP32 widening via zero-extended low 16 bits.
-inline float bf16BitsToFloat(uint16_t bits) {
-  const uint32_t word = static_cast<uint32_t>(bits) << 16;
-  float out = 0.0f;
-  std::memcpy(&out, &word, sizeof(out));
-  return out;
-}
-
-// Exact CPU reference for grad/af3embed.cuh symScaleK (both forward and adjoint).
-template <class T>
-inline void refSymmetrizeScale(const T* in, T* out, int32_t n, int32_t bins, T scale) {
-  const size_t N = static_cast<size_t>(n);
-  const size_t B = static_cast<size_t>(bins);
-  for (size_t i = 0; i < N; ++i) {
-    for (size_t j = 0; j < N; ++j) {
-      const size_t ij = (i * N + j) * B;
-      const size_t ji = (j * N + i) * B;
-      for (size_t b = 0; b < B; ++b) {
-        out[ij + b] = scale * (in[ij + b] + in[ji + b]);
-      }
-    }
-  }
-}
-
-// Exact CPU reference for soft target_token_feat [N, 63] and msa_soft_mask [S, N].
-inline void refBuildSoftTargetTokenFeat(int32_t n,
-                                        const int32_t* carrier_aatype,
-                                        const float* carrier_profile,
-                                        const float* del_mean,
-                                        const int32_t* design_mask,
-                                        const float* pseudo_full,
-                                        const float* profile_full,
-                                        int32_t profile_mode,
-                                        float* out_target_tok63) {
-  for (int32_t i = 0; i < n; ++i) {
-    const bool active = design_mask[i] != 0;
-    float* dst = out_target_tok63 + static_cast<size_t>(i) * HL_GRAD_TARGET_TOKEN_WIDTH;
-    for (int c = 0; c < HL_GRAD_RESTYPE_WIDTH; ++c) {
-      dst[c] = active ? pseudo_full[static_cast<size_t>(i) * 31 + c] : (carrier_aatype[i] == c ? 1.0f : 0.0f);
-    }
-    const float* prof_src = (profile_mode == HL_TRUNK_PROFILE_REPLACE && profile_full != nullptr)
-                                ? profile_full
-                                : pseudo_full;
-    const bool replace_prof = active && (profile_mode != HL_TRUNK_PROFILE_NATIVE);
-    for (int c = 0; c < HL_GRAD_RESTYPE_WIDTH; ++c) {
-      dst[31 + c] = replace_prof ? prof_src[static_cast<size_t>(i) * 31 + c]
-                                 : carrier_profile[static_cast<size_t>(i) * 31 + c];
-    }
-    dst[62] = del_mean[i];
-  }
-}
-
-inline void refBuildMsaSoftMask(int32_t s,
-                                int32_t n,
-                                const float* msa_mask,
-                                const int32_t* design_mask,
-                                bool query_only_msa,
-                                float* out_soft_mask) {
-  for (int32_t r = 0; r < s; ++r) {
-    for (int32_t i = 0; i < n; ++i) {
-      const size_t idx = static_cast<size_t>(r) * static_cast<size_t>(n) + static_cast<size_t>(i);
-      const bool row_on = query_only_msa ? (msa_mask[idx] > 0.0f) : (r == 0);
-      out_soft_mask[idx] = (design_mask[i] != 0 && row_on) ? 1.0f : 0.0f;
-    }
-  }
-}
-
-// Exact CPU reference matching the CUDA pullback kernels in hl_trunk_grad.cu:
-//   d_msa_soft[i, c] = sum_s msa_soft_mask[s, i] * d_msa_embed[s, i, c]
-//   d_msa_pseudo[i, k] = sum_c d_msa_soft[i, c] * msa_w[k, c]   (k in 0..30)
-//   d_pseudo_full[i, k] = I(design_mask[i]) * (d_tf[i, k] + d_msa_pseudo[i, k]
-//                          + I(fold_profile) * d_tf[i, 31 + k])
-//   d_profile_full[i, k] = I(design_mask[i] && replace && !tie_profile) * d_tf[i, 31 + k]
-//   d_pseudo20[r, k] = d_pseudo_full[design_tokens[r], k]       (k in 0..19)
-inline void refPullbackToPseudo(int32_t s,
-                                int32_t n,
-                                int32_t cm,
-                                const float* d_target_feat,
-                                int32_t target_stride,
-                                const float* d_msa_embed,
-                                const float* msa_soft_mask,
-                                const float* msa_w,
-                                const int32_t* design_mask,
-                                const std::vector<int32_t>& design_tokens,
-                                int32_t profile_mode,
-                                bool tie_profile_to_pseudo,
-                                float* d_pseudo_full_out,
-                                float* d_profile_full_out,
-                                float* d_pseudo20_out) {
-  const bool fold_prof = (profile_mode == HL_TRUNK_PROFILE_QUERY_ONLY) ||
-                         (profile_mode == HL_TRUNK_PROFILE_REPLACE && tie_profile_to_pseudo);
-  const bool emit_prof = (profile_mode == HL_TRUNK_PROFILE_REPLACE && !tie_profile_to_pseudo);
-  std::vector<double> d_msa_tok(static_cast<size_t>(cm), 0.0);
-  std::vector<float> full(static_cast<size_t>(n) * 31u, 0.0f);
-  for (int32_t i = 0; i < n; ++i) {
-    const bool active = design_mask[i] != 0;
-    const float* dtf_row = d_target_feat + static_cast<size_t>(i) * static_cast<size_t>(target_stride);
-    if (active) {
-      std::fill(d_msa_tok.begin(), d_msa_tok.end(), 0.0);
-      for (int32_t r = 0; r < s; ++r) {
-        const float w = msa_soft_mask[static_cast<size_t>(r) * static_cast<size_t>(n) + static_cast<size_t>(i)];
-        if (w == 0.0f) continue;
-        const float* dm_row = d_msa_embed + (static_cast<size_t>(r) * static_cast<size_t>(n) + static_cast<size_t>(i)) *
-                                                static_cast<size_t>(cm);
-        for (int32_t c = 0; c < cm; ++c) d_msa_tok[static_cast<size_t>(c)] += static_cast<double>(w) * dm_row[c];
-      }
-      for (int k = 0; k < 31; ++k) {
-        double g = static_cast<double>(dtf_row[k]);
-        if (fold_prof) g += static_cast<double>(dtf_row[31 + k]);
-        const float* w_row = msa_w + static_cast<size_t>(k) * static_cast<size_t>(cm);
-        for (int32_t c = 0; c < cm; ++c) g += d_msa_tok[static_cast<size_t>(c)] * w_row[c];
-        full[static_cast<size_t>(i) * 31u + static_cast<size_t>(k)] = static_cast<float>(g);
-      }
-    }
-    if (d_profile_full_out) {
-      for (int k = 0; k < 31; ++k) {
-        d_profile_full_out[static_cast<size_t>(i) * 31u + static_cast<size_t>(k)] =
-            (active && emit_prof) ? dtf_row[31 + k] : 0.0f;
-      }
-    }
-  }
-  if (d_pseudo_full_out) {
-    std::memcpy(d_pseudo_full_out, full.data(), full.size() * sizeof(float));
-  }
-  if (d_pseudo20_out) {
-    for (size_t r = 0; r < design_tokens.size(); ++r) {
-      const size_t tok = static_cast<size_t>(design_tokens[r]);
-      std::memcpy(d_pseudo20_out + r * HL_GRAD_PSEUDO20_WIDTH, full.data() + tok * 31u,
-                  HL_GRAD_PSEUDO20_WIDTH * sizeof(float));
-    }
-  }
 }
 
 }  // namespace hl_grad

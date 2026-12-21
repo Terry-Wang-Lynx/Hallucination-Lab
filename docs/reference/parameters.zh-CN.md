@@ -1,16 +1,16 @@
 # 引擎配置参数
 
-本页覆盖 `version = 1` 的 `hallucination_lab.config.CONFIG_SCHEMA` 全部 225 个条目。编写 `hl` 简版任务文件时，请先看[输入说明](../user-guide/inputs.zh-CN.md)和[任务指南](../README.zh-CN.md)。下表描述任务专用选项转换后的完整引擎配置。
+本页覆盖 `hallucination_lab.config.resolve_config` 与 `hl.Task("engine", ...)` 接受的完整 `version = 1` 引擎配置字段。编写 `hl` 简版任务文件时，请先看[输入说明](../user-guide/inputs.zh-CN.md)和[任务指南](../README.zh-CN.md)。下表描述任务专用选项转换后的完整引擎配置。
 
 [run](#run) · [model](#model) · [precision](#precision) · [problem](#problem) · [loss](#loss) · [eval](#eval) · [optimizer](#optimizer) · [schedule](#schedule)
 
 ## 如何查表
 
-- 先找配置节，再查字段名。**必填**适用于正在使用的表或分支。带 † 的字段不能通过覆盖项修改。
+- 先找配置节，再查字段名。**必填**适用于正在使用的表或分支。
 - 默认值为配置解析前的值。`None` 表示未设置，Python 可传 `None`，TOML 中应省略此字段。`[]` 和 `{}` 表示空列表和空表。TOML 字符串需加引号，布尔值写作 `true` 或 `false`。数值必须有限。
-- 显式 `--set KEY=TOML_VALUE` 或 `Request.overrides` 优先于 UTF-8 TOML 文件或 Python 映射，缺省时使用默认值。环境变量不会隐式覆盖引擎字段。`ResolvedConfig.effective` 显示生效值，`sources` 记录来源。
-- TOML 中的相对路径以文件所在目录为基准。内联映射和单任务覆盖项使用工作目录或 `inputs["base_dir"]`。[批次覆盖项](api.zh-CN.md)按任务分别解析。
-- 配置定义中的 `[]` 表示数组元素。例如 `problem.states[].chains[]` 在 TOML 中写成 `[[problem.states.chains]]`。命令行覆盖项不能按下标指定元素。请编辑 TOML 或替换整个数组。
+- 配置来自 UTF-8 TOML 文件（通过 `hl.load` / `hl check` / `hl run` 读取），或传给 `hl.Task("engine", ...)` / `resolve_config(config=..., base_dir=...)` 的 Python 映射。`ResolvedConfig.effective` 保存规范化后的生效值，`precision_policy` 保存生效精度策略。环境变量不会隐式覆盖引擎字段，但 `Task` 在未设 `model.weights_path` 时会使用 `HL_WEIGHTS_PATH`（或 `.venv/hl-paths/HL_WEIGHTS_PATH`）。
+- TOML 中的相对路径以文件所在目录为基准；Python 映射以 `base_dir`（默认为当前工作目录）为基准。
+- 下方路径中的 `[]` 表示数组元素。例如 `problem.states[].chains[]` 在 TOML 中写成 `[[problem.states.chains]]`。
 
 ## version
 
@@ -18,7 +18,7 @@
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |
-| `version` † | `int` | **必填** | 只接受整数 `1` |
+| `version` | `int` | **必填** | 只接受整数 `1` |
 
 ## run
 
@@ -29,22 +29,22 @@
 | `root_seed` | `int` | `0` | 初始化和优化的种子 |
 | `eval_seed` | `int` | `None` | 评估种子，默认沿用 `root_seed` |
 | `vjp_mode` | `str` | `'auto'` | 反向求导策略 · `auto`、`joint`、`two_pass` |
-| `retain_distograms` | `bool` | `true` | 保留距离分布，持久化运行时必须为真。 |
+| `retain_distograms` | `bool` | `true` | 保存每步的距离分布（持久化运行时写为 `distograms-<step>.npz`） |
 | `return_aux_embeddings` | `bool` | `false` | 向损失函数提供 single 和 pair 表征 |
 
 ## model
 
-引擎请求默认使用 `balanced_cuda`。任务层的 `backend="auto"` 还会检查安装环境。如何核实实际后端见[架构指南](../developer-guide/architecture.zh-CN.md)。
+完整 `version = 1` 配置默认使用 `balanced_cuda`。任务层的 `backend="auto"` 还会检查本机安装环境，在 CUDA 不兼容或不可用时改选 `native`。如何核实实际后端见[架构指南](../developer-guide/architecture.zh-CN.md)。
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |
-| `backend` † | `str` | `'af3'` | 仅支持 `af3` |
+| `backend` | `str` | `'af3'` | 仅支持 `af3` |
 | `implementation` | `str` | `'balanced_cuda'` | 后端实现 · `native`、`balanced_jax`、`balanced_cuda`、`fast` |
 | `execution_mode` | `str` | `'auto'` | 加速后端的自动 VJP 选择 · `auto`、`speed`、`memory` |
 | `cuda_grad_precision` | `str` | `None` | 只用于 CUDA 最后一轮前向与反向 · `bf16`、`tf32`、`fp32` |
-| `compute_backend` | `str` | `'pr2_m2'` | 底层执行路径，通常自动推导 · `native`、`pr2_m1`、`pr2_m2` |
+| `compute_backend` | `str` | `'cached_remat'` | 底层执行路径，通常自动推导 · `native`、`cached`、`cached_remat` |
 | `weights_path` | `path` | `None` | 可读的 AF3 权重文件或目录 |
-| `model_name` † | `str` | `None` | 从权重目录选择模型时使用的非空名称 |
+| `model_name` | `str` | `None` | 从权重目录选择模型时使用的非空名称 |
 | `msa_sampling` | `str` | `'af3'` | 逐轮采样或固定 MSA 行 · `af3`、`fixed` |
 | `num_msa` | `int` | `1024` | MSA 行数预算 ≥ 1，不超过分桶容量 |
 | `remat_pairformer` | `bool` | `true` | 重新计算 Pairformer 中间量 |
@@ -54,7 +54,7 @@
 
 ## precision
 
-配置定义列出各适配器可使用的数据类型。标准 AF3 主干的 `model_compute_dtype`、`model_weights_storage_dtype`、`param_dtype` 和 `output_dtype` 均不接受 `float64`。其余类型受支持时，损失可使用 `float64`。
+配置支持各适配器可使用的以下数据类型。标准 AF3 主干的 `model_compute_dtype`、`model_weights_storage_dtype`、`param_dtype` 和 `output_dtype` 均不接受 `float64`。其余类型受支持时，损失可使用 `float64`。
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |
@@ -73,7 +73,7 @@
 <details>
 <summary>何时会改变默认精度档位</summary>
 
-显式指定实现会决定精度档位。若同时省略 `precision.tier`、`model.implementation` 和 `model.cuda_grad_precision`，以下任一项会触发旧版 `native` 默认值。显式指定 `model.compute_backend`，选择非 `bfloat16` 的 `model_compute_dtype`，或设置 `model_weights_storage_dtype="float64"`。适配器仍会检查类型。底层路径 `pr2_m1` 缓存静态输入，`pr2_m2` 还会重新计算 MSA 和模板中间量。
+显式指定实现会决定精度档位。若同时省略 `precision.tier`、`model.implementation` 和 `model.cuda_grad_precision`，以下任一项会触发 `native` 默认值。显式指定 `model.compute_backend`，选择非 `bfloat16` 的 `model_compute_dtype`，或设置 `model_weights_storage_dtype="float64"`。底层路径 `cached` 缓存静态输入，`cached_remat` 还会重新计算 MSA 和模板中间量。
 
 </details>
 
@@ -83,7 +83,7 @@
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |
-| `aa_alphabet` † | `list[str]` | AF3 顺序 | 20 种标准氨基酸字母的一个排列 |
+| `aa_alphabet` | `list[str]` | AF3 顺序 | 20 种标准氨基酸字母的一个排列 |
 | `design_vars` | `table` | `{}` | 将各 `var_id` 映射到正整数长度 `L_v` |
 | `init_mode` | `str` | `'random'` | 初始变量来源 · `random`、`sequence`、`explicit` |
 | `init_sequence_logit` | `float` | `5.0` | 初始序列对应的 logit 值 |
@@ -174,15 +174,15 @@
 
 ## loss
 
-在此声明实现标识与参数，通过[扩展绑定](api.zh-CN.md)另行提供实现。
+在此声明实现标识与参数。非内置损失需通过[回调与扩展](api.zh-CN.md)另行提供实现。
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |
-| `id` † | `str` | **必填** | 非空损失标识 |
-| `version` † | `str` | **必填** | 非空损失版本 |
+| `id` | `str` | **必填** | 非空损失标识 |
+| `version` | `str` | **必填** | 非空损失版本 |
 | `params` | `table` | `{}` | 与元数据一致的参数，须能用 JSON 表示 |
 | `direction` | `str` | `None` | 优化要求 `minimize` · `minimize`、`maximize` |
-| `comparability_scope` † | `str` | `None` | 与 `LossMetadata` 一致的非空可比范围 |
+| `comparability_scope` | `str` | `None` | 与 `LossMetadata` 一致的非空可比范围 |
 
 ## eval
 
@@ -197,23 +197,23 @@
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |
-| `id` † | `str` | **必填** | 非空损失标识 |
-| `version` † | `str` | **必填** | 非空损失版本 |
+| `id` | `str` | **必填** | 非空损失标识 |
+| `version` | `str` | **必填** | 非空损失版本 |
 | `params` | `table` | `{}` | 与元数据一致的参数，须能用 JSON 表示 |
 | `direction` | `str` | `None` | 与元数据一致的评分方向 · `minimize`、`maximize` |
-| `comparability_scope` † | `str` | `None` | 与 `LossMetadata` 一致的非空可比范围 |
+| `comparability_scope` | `str` | `None` | 与 `LossMetadata` 一致的非空可比范围 |
 
 ## optimizer
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |
-| `id` † | `str` | `'hallucination_lab.adam'` | 非空优化器标识 |
-| `version` † | `str` | `'1.0.0'` | 非空实现版本，内置实现为 `1.0.0` |
+| `id` | `str` | `'hallucination_lab.adam'` | 非空优化器标识 |
+| `version` | `str` | `'1.0.0'` | 非空实现版本，内置实现为 `1.0.0` |
 | `params` | `table` | `{}` | 与元数据一致的参数，须能用 JSON 表示 |
-| `state_version` † | `int` | `None` | 状态版本 ≥ 1，内置实现只接受 1 |
-| `restore_compatibility` † | `str` | `None` | 非空恢复兼容性标识 |
+| `state_version` | `int` | `None` | 状态版本 ≥ 1，内置实现只接受 1 |
+| `restore_compatibility` | `str` | `None` | 非空恢复兼容性标识 |
 
-根据 `optimizer.id` 选定实现后，配置定义中的 `optimizer.<id>.params.*` 对应 TOML 的 `[optimizer.params]`。例如，两种内置优化器都用 `optimizer.params.learning_rate` 作为覆盖键。
+选定 `optimizer.id` 后，将对应优化器的参数写在 `[optimizer.params]` 下（例如两种内置优化器均接受 `learning_rate`）。
 
 ### `hallucination_lab.adam`
 
@@ -243,7 +243,7 @@
 
 ## schedule
 
-`kind` 决定可用字段。`constant` 和三种预设的字段都直接写在 `[schedule]` 中。例如，定义中的 `schedule.constant.total_steps` 对应实际路径 `schedule.total_steps`。使用 `phased` 时，每个阶段写在 `[[schedule.phases]]` 下。
+`kind` 决定可用字段。`constant` 和三种预设的字段都直接写在 `[schedule]` 中（例如直接在 `[schedule]` 下写 `total_steps`）。使用 `phased` 时，每个阶段写在 `[[schedule.phases]]` 下。
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |
@@ -288,7 +288,7 @@
 
 ### `schedule.curve`
 
-此组描述阶段字段的取值。例如，`{ curve = "linear", start = 1.0, end = 0.01 }` 是一个内联表。配置文件中无需单独写 `[schedule.curve]`。另见[进度与插值](../developer-guide/math.zh-CN.md)。
+此表描述阶段字段的内联曲线写法。例如，`{ curve = "linear", start = 1.0, end = 0.01 }` 是一个内联表。配置文件中无需单独写 `[schedule.curve]`。另见[进度与插值](../developer-guide/math.zh-CN.md)。
 
 | 字段 | 类型 | 默认值 | 含义与约束 |
 | --- | --- | --- | --- |

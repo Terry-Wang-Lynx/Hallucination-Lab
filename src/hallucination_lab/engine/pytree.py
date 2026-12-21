@@ -8,6 +8,7 @@ probabilities and all differentiable auxiliary outputs visible to a loss.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import dataclasses
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -17,8 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from hallucination_lab.contracts import (
-    AF3BondArrays,
-    AF3TemplateArrays,
+    SCHEMA_VERSION,
     AtomicFeatureMode,
     BoolArray,
     DesignSpace,
@@ -30,7 +30,6 @@ from hallucination_lab.contracts import (
     ModelIdentityFeatures,
     MsaSamplingMode,
     RecycleGradMode,
-    SCHEMA_VERSION,
     SeqRepMode,
     SeqRepresentation,
     StateForwardOutput,
@@ -42,7 +41,6 @@ from hallucination_lab.contracts import (
     validate_aa_bias_shapes,
     validate_allowed_aa_mask_shapes,
 )
-
 
 # ---------------------------------------------------------------------------
 # Dtype & PyTree leaf helpers
@@ -83,21 +81,14 @@ def _is_inexact_array(x: Any) -> bool:
 
 
 def _to_jax_flattenable(obj: Any) -> Any:
-    """Convert MappingProxyType containers to plain dicts for JAX tree flattening."""
-    if isinstance(obj, MappingProxyType):
-        return {k: _to_jax_flattenable(v) for k, v in obj.items()}
-    if isinstance(obj, dict):
-        return {k: _to_jax_flattenable(v) for k, v in obj.items()}
-    if isinstance(obj, tuple) and type(obj) is tuple:
+    """Preserve insertion order when JAX flattens auxiliary mappings."""
+    if isinstance(obj, Mapping):
+        return OrderedDict((k, _to_jax_flattenable(v)) for k, v in obj.items())
+    if type(obj) is tuple:
         return tuple(_to_jax_flattenable(v) for v in obj)
     if isinstance(obj, list):
         return [_to_jax_flattenable(v) for v in obj]
     return obj
-
-
-def zeros_like_pytree(tree: Any) -> Any:
-    """Create a zero-filled PyTree matching ``tree`` leaf shapes and dtypes."""
-    return jax.tree_util.tree_map(jnp.zeros_like, tree)
 
 
 def add_pytrees(a: Any, b: Any) -> Any:
@@ -251,13 +242,6 @@ def pack_gather_info(g: GatherInfoArrays) -> GatherInfoNumeric:
     )
 
 
-def unpack_gather_info(n: GatherInfoNumeric) -> GatherInfoArrays:
-    return GatherInfoArrays(
-        gather_idxs=n.gather_idxs,
-        gather_mask=n.gather_mask,
-        input_shape=n.input_shape,
-    )
-
 
 @dataclasses.dataclass(frozen=True)
 class AtomFeaturesNumeric:
@@ -275,11 +259,7 @@ class AtomFeaturesNumeric:
     queries_to_token_atoms: GatherInfoNumeric
 
 
-jax.tree_util.register_dataclass(
-    AtomFeaturesNumeric,
-    data_fields=[f.name for f in dataclasses.fields(AtomFeaturesNumeric)],
-    meta_fields=[],
-)
+jax.tree_util.register_dataclass(AtomFeaturesNumeric)
 
 
 def pack_atom_features(atom_map: StepAtomMap) -> AtomFeaturesNumeric:
@@ -362,11 +342,7 @@ class StepFeaturesAux:
     bond_contact_matrix: Any = None
 
 
-jax.tree_util.register_dataclass(
-    StepFeaturesAux,
-    data_fields=[f.name for f in dataclasses.fields(StepFeaturesAux)],
-    meta_fields=[],
-)
+jax.tree_util.register_dataclass(StepFeaturesAux)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -437,55 +413,6 @@ def pack_step_features(
     )
     return diff, aux, meta
 
-
-def unpack_step_features(
-    diff: StepFeaturesDiff,
-    aux: StepFeaturesAux,
-    meta: StepFeaturesMeta,
-) -> StateStepFeatures:
-    """Reassemble ``StateStepFeatures`` from packed numeric PyTrees and host meta."""
-    return StateStepFeatures(
-        state_id=meta.state_id,
-        aatype_feat=diff.aatype_feat,
-        residue_index=aux.residue_index,
-        token_index=aux.token_index,
-        token_mask=aux.token_mask,
-        editable_token_mask=aux.editable_token_mask,
-        num_tokens=meta.num_tokens,
-        token_bucket=meta.token_bucket,
-        msa_static_rows=aux.msa_static_rows,
-        msa_mask=aux.msa_mask,
-        deletion_matrix=aux.deletion_matrix,
-        is_query_cell=aux.is_query_cell,
-        msa_query_seq_32=diff.msa_query_seq_32,
-        profile=diff.profile,
-        deletion_mean=aux.deletion_mean,
-        num_alignments=aux.num_alignments,
-        templates=AF3TemplateArrays(
-            aatype=aux.template_aatype,
-            atom_positions=aux.template_atom_positions,
-            atom_mask=aux.template_atom_mask,
-        ),
-        bonds=AF3BondArrays(
-            tokens_to_polymer_ligand_bonds=unpack_gather_info(
-                aux.tokens_to_polymer_ligand_bonds
-            ),
-            tokens_to_ligand_ligand_bonds=unpack_gather_info(
-                aux.tokens_to_ligand_ligand_bonds
-            ),
-        ),
-        topology_digest=meta.topology_digest,
-        atom_map_digest=meta.atom_map_digest,
-        identity_digest=meta.identity_digest,
-        atomic_feature_mode=meta.atomic_feature_mode,
-        seq_rep_mode=meta.seq_rep_mode,
-        msa_query_grad=meta.msa_query_grad,
-        profile_grad=meta.profile_grad,
-        msa_sampling=meta.msa_sampling,
-        msa_selection_digest=meta.msa_selection_digest,
-        diff_declaration=meta.diff_declaration,
-        version=meta.version,
-    )
 
 
 # --- StateForwardOutput: Complete differentiable Y_s + NonDiff + Meta ---
@@ -596,6 +523,8 @@ class ForwardOutputMeta:
     diff_declaration: DiffDeclaration
     aux_skeleton: AuxOutputSkeleton
     version: int = SCHEMA_VERSION
+    distogram_digests: tuple[str, str, str] | None = None
+    distogram_version: int = SCHEMA_VERSION
 
 
 def pack_forward_output(
@@ -625,6 +554,10 @@ def pack_forward_output(
         identity_digest=out.identity_digest,
         precision_policy_digest=out.precision_policy_digest,
         bin_endpoint_convention=out.distogram.bin_endpoint_convention,
+        distogram_digests=(
+            out.distogram.topology_digest, out.distogram.atom_map_digest, out.distogram.identity_digest,
+        ),
+        distogram_version=out.distogram.version,
         diff_declaration=out.diff_declaration,
         aux_skeleton=aux_skeleton,
         version=out.version,
@@ -638,17 +571,21 @@ def unpack_forward_output(
     meta: ForwardOutputMeta,
 ) -> StateForwardOutput:
     """Reassemble ``StateForwardOutput`` with exact ``aux_outputs`` and host digests."""
+    # Built-in outputs share these fields. Extensions may set them only on the distogram.
+    topology, atoms, identity = meta.distogram_digests or (
+        meta.topology_digest, meta.atom_map_digest, meta.identity_digest,
+    )
     dgram = DistogramOutput(
         logits=diff.logits,
         probs=diff.probs,
         bin_edges=non_diff.bin_edges,
         contact_probs=diff.contact_probs,
         pair_valid_mask=non_diff.pair_valid_mask,
-        topology_digest=meta.topology_digest,
-        atom_map_digest=meta.atom_map_digest,
-        identity_digest=meta.identity_digest,
+        topology_digest=topology,
+        atom_map_digest=atoms,
+        identity_digest=identity,
         bin_endpoint_convention=meta.bin_endpoint_convention,
-        version=meta.version,
+        version=meta.distogram_version,
     )
     return StateForwardOutput(
         state_id=meta.state_id,
@@ -683,11 +620,7 @@ class SeqRepNumeric:
     profile_seq: dict[VarId, Any]
 
 
-jax.tree_util.register_dataclass(
-    SeqRepNumeric,
-    data_fields=[f.name for f in dataclasses.fields(SeqRepNumeric)],
-    meta_fields=[],
-)
+jax.tree_util.register_dataclass(SeqRepNumeric)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -718,19 +651,7 @@ def pack_seq_rep(rep: SeqRepresentation) -> tuple[SeqRepNumeric, SeqRepMeta]:
 
 
 def unpack_seq_rep(num: SeqRepNumeric, meta: SeqRepMeta) -> SeqRepresentation:
-    return SeqRepresentation(
-        mode=meta.mode,
-        continuous_seq=num.continuous_seq,
-        probs=num.probs,
-        pssm=num.pssm,
-        hard_one_hot=num.hard_one_hot,
-        hard_aa_ids=meta.hard_aa_ids,
-        token_seq=num.token_seq,
-        msa_query_seq=num.msa_query_seq,
-        profile_seq=num.profile_seq,
-        diff_declaration=meta.diff_declaration,
-        version=meta.version,
-    )
+    return SeqRepresentation(**vars(num),**vars(meta))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -745,11 +666,7 @@ class SeqBindingNumeric:
     profile_seq: Any
 
 
-jax.tree_util.register_dataclass(
-    SeqBindingNumeric,
-    data_fields=[f.name for f in dataclasses.fields(SeqBindingNumeric)],
-    meta_fields=[],
-)
+jax.tree_util.register_dataclass(SeqBindingNumeric)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -761,33 +678,11 @@ class SeqBindingMeta:
 
 
 def pack_seq_binding(binding: StateSeqBinding) -> tuple[SeqBindingNumeric, SeqBindingMeta]:
-    num = SeqBindingNumeric(
-        continuous_seq=binding.continuous_seq,
-        probs=binding.probs,
-        pssm=binding.pssm,
-        token_seq=binding.token_seq,
-        msa_query_seq=binding.msa_query_seq,
-        profile_seq=binding.profile_seq,
-    )
-    meta = SeqBindingMeta(
-        state_id=binding.state_id,
-        hard_aa_ids=binding.hard_aa_ids,
-        diff_declaration=binding.diff_declaration,
-        version=binding.version,
-    )
-    return num, meta
+
+    num=SeqBindingNumeric(**{f.name:getattr(binding,f.name) for f in dataclasses.fields(SeqBindingNumeric)})
+    meta=SeqBindingMeta(**{f.name:getattr(binding,f.name) for f in dataclasses.fields(SeqBindingMeta)})
+    return num,meta
 
 
-def unpack_seq_binding(num: SeqBindingNumeric, meta: SeqBindingMeta) -> StateSeqBinding:
-    return StateSeqBinding(
-        state_id=meta.state_id,
-        continuous_seq=num.continuous_seq,
-        probs=num.probs,
-        pssm=num.pssm,
-        token_seq=num.token_seq,
-        msa_query_seq=num.msa_query_seq,
-        profile_seq=num.profile_seq,
-        hard_aa_ids=meta.hard_aa_ids,
-        diff_declaration=meta.diff_declaration,
-        version=meta.version,
-    )
+def unpack_seq_binding(num:SeqBindingNumeric,meta:SeqBindingMeta)->StateSeqBinding:
+    return StateSeqBinding(**vars(num), **vars(meta))

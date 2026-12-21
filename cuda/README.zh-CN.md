@@ -3,11 +3,9 @@
 本目录包含默认 `balanced_cuda` 后端和可选 `fast` 后端的 CUDA C++ 源码与构建脚本（`cuda/build.sh`）。
 
 <details>
-<summary>精度配置与封装脚本</summary>
+<summary>精度配置</summary>
 
 `balanced_cuda` 后端采用 `auto` 执行模式：前几轮不可微 recycle 使用 FP16/BF16，最后一轮可微 recycle 使用 TF32；序列变量、损失函数和默认优化器保持 FP32。
-
-本目录同时提供 `cuda/export_weights.py`，作为 `hallucination_lab.backends.cuda_weights` 的命令行封装脚本。
 
 </details>
 
@@ -16,7 +14,7 @@
 - Linux x86-64 与 NVIDIA GPU（已在 RTX 4090、`sm_89` 上测试）。
 - CUDA 13 工具链（`nvcc`、`libcudart`、`libcublas`、`libcublasLt`）。若 `nvcc` 不在 `/usr/local/cuda-13.0/bin`、`/usr/local/cuda/bin` 或 `PATH` 中，请设置 `NVCC=/path/to/nvcc`。
 - 已获授权的官方 AlphaFold 3 权重文件（未压缩的 `af3.bin`）。若为 `af3.bin.zst`，先用 `zstd -d af3.bin.zst -o af3.bin` 解压。
-- Python 3.12 和 `numpy`（用于权重转换），以及已安装的 `hallucination-lab` wheel 或完整仓库/解压源码包中的同级 `src/` 目录。权重转换不导入 JAX、AlphaFold 3 或 `libcifpp`。
+- 权重转换使用 Python 3.12 和 NumPy。请先安装 Hallucination Lab，或在仓库根目录设置 `export PYTHONPATH="$PWD/src"`。
 
 ## 构建 CUDA 库
 
@@ -40,7 +38,7 @@ bash cuda/build.sh --arch 89 --bundle-cuda-runtime build/cuda
 在 Hallucination Lab 仓库根目录检查 Linux x86-64、NVIDIA GPU 架构以及 CUDA 13 的 nvcc（或 NVCC 环境变量）。
 若主机不兼容或缺少 nvcc，请停止并报告缺失项。
 满足条件后，按匹配架构执行 bash cuda/build.sh --arch <sm_arch> build/cuda（仅在我明确要求时再加 --bundle-cuda-runtime）。
-确认 build/cuda/libhl_af3_trunk_r10.so、build/cuda/libhl_af3_grad_r10.so、build_receipt_trunk.json 和 build_receipt_grad.json 均已生成，并汇报输出目录和构建结果。
+确认 build/cuda/libhl_af3_trunk_r10.so 和 build/cuda/libhl_af3_grad_r10.so 均已生成，并汇报输出目录和构建结果。
 ```
 
 </details>
@@ -49,25 +47,16 @@ bash cuda/build.sh --arch 89 --bundle-cuda-runtime build/cuda
 
 - `build/cuda/libhl_af3_trunk_r10.so` — 前向 recycle 前缀运行时
 - `build/cuda/libhl_af3_grad_r10.so` — 最后一轮可微前向/反向运行时
-- `build/cuda/build_receipt_trunk.json` 与 `build/cuda/build_receipt_grad.json` — 构建回执
 
 ## 转换并核验 AF3 权重
 
-安装 wheel 后（推荐），无需源码仓库即可转换和核验权重。除非传入 `--no-verify`，否则 `export-weights` 会自动执行核验。
+安装后，运行以下命令转换权重。转换时会自动核验分片。如需单独检查已有目录，将 `export-weights` 换成 `verify-weights`。
 
 ```bash
 python -m hallucination_lab.backends.cuda_weights export-weights /path/to/af3.bin /path/to/cuda_weights
-python -m hallucination_lab.backends.cuda_weights verify-weights /path/to/af3.bin /path/to/cuda_weights
 ```
 
-尚未安装 wheel 时，可在完整源码仓库或解压后的源码包根目录运行 `cuda/export_weights.py`。该脚本会从同级 `../src` 导入代码，需要 `cuda/` 同级存在 `src/` 或已安装 wheel。
-
-```bash
-python cuda/export_weights.py /path/to/af3.bin build/cuda/weights
-python cuda/export_weights.py --verify /path/to/af3.bin build/cuda/weights
-```
-
-> **AI 提示词 · 核验已转换权重：** 激活 `.venv`，对我的 `af3.bin` 和现有 CUDA 权重目录运行 `python -m hallucination_lab.backends.cuda_weights verify-weights`（或 `python cuda/export_weights.py --verify`），不要重新导出或覆盖权重分片。汇报核验是否通过以及权重目录路径。
+> **AI 提示词 · 核验已转换权重：** 激活 `.venv`，对我的 `af3.bin` 和现有 CUDA 权重目录运行 `python -m hallucination_lab.backends.cuda_weights verify-weights`，不要重新导出或覆盖权重分片。汇报核验是否通过以及权重目录路径。
 
 ## 配置环境变量
 
@@ -89,29 +78,10 @@ export HALLUCINATION_LAB_CUDA_WEIGHTS_DIR=/path/to/cuda_weights
 
 在 `balanced_cuda` 和 `fast` 下，省略 `recycle_grad_mode` 时默认为 `last_only`：前几轮 recycle 不求梯度，仅最后一轮可微。
 
-多轮 recycle 的原生 CUDA（`recycle_count > 0`）配合 `model.num_msa > 1` 时要求 `model.msa_sampling = "fixed"`。满足以下任一条件时，运行会回退到 JAX：
-
-- 未设置 `HALLUCINATION_LAB_CUDA_DIR`。
-- `recycle_count > 0` 且显式指定 `recycle_grad_mode = "full"`。
-- `recycle_count > 0`、`model.num_msa > 1` 且 `model.msa_sampling = "af3"`。
-- `model.num_msa > 1024`。
-- `run.return_aux_embeddings = true`。
-
-<details>
-<summary>预检预览、回退原因与清单溯源</summary>
-
-当 `recycle_count > 0`、`model.num_msa > 1` 且 `model.msa_sampling = "af3"` 时，引擎回退到 JAX，并记录 `af3_random_msa_multirecycle_unsupported_by_fast_cuda` 及 `actual_cuda_grad_precision = null`。
-
-`hallucination-lab check` 仅检查配置，不验证本地 CUDA `.so` 文件是否存在或能否加载。
-
-- 单任务预检在 `payload.execution_preview` 中汇报 `planned_backend` 与 `config_fallback_reason`。
-- 批量预检在 `payload.batch_preview.backend_plan.tasks[task_id]` 中汇报 `planned_backend` 与 `fallback_reason`。
-
-执行结束后，运行清单会在 `provenance.fast_cuda_execution` 和 `provenance.model.effective_kernel_policy` 中记录已加载的库、SHA-256 摘要、精度及运行时回退信息。
-
-存在执行统计时，导出的 `report.md` 中的 `Execution Backend` 小节会汇总实现名称、后端、精度和回退状态，不打印 `.so` 哈希。
-
-</details>
+使用多行 MSA 并运行多轮 recycle 时，CUDA 后端要求固定采样。
+运行 `hl check FILE --json` 查看选中的后端和 `execution_preview`。
+CUDA 不可用或配置不兼容时，自动模式选择 Native。显式指定 CUDA 时会提示冲突。
+运行结束后，`summary.json` 和 `report.md` 会显示实际后端及回退原因。
 
 ## 第三方代码
 

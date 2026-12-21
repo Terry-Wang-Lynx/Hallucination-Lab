@@ -41,11 +41,11 @@ Check progress with `hl status runs/<name>`. During a resume, files from a previ
 Use `hl status runs/batch` for a batch. Completed results remain available even if another task fails.
 
 <details>
-<summary>Technical details and engine exports</summary>
+<summary>Technical details and exports</summary>
 
 - **Actual backend**: The status line in `report.md` and `summary.json` record which backend actually ran (and any fallback reason), separate from the planned backend shown by `hl check`.
-- **Internal state**: Each run directory keeps a hidden `.internal/` folder used by `hl status` and `--resume`. Leave it in place if you plan to inspect or resume the run.
-- **Scoring and engine exports**: For exact score and ranking definitions, see [Mathematical definitions](../developer-guide/math.md). For lower-level `hallucination-lab export` bundles, see [CLI reference](../reference/cli.md).
+- **Run state files**: Each saved run directory keeps `task.json` (task identity and `run_id`), `.lock` (active process lock checked for `liveness`), `checkpoint.npz` (latest resumable snapshot while unfinished; removed after `COMPLETED`), and optional `distograms-<step>.npz` files (when `run.retain_distograms = true`). Leave `task.json` and `checkpoint.npz` in place if you plan to inspect or resume the run.
+- **Scoring and standalone exports**: For exact score and ranking definitions, see [Mathematical definitions](../developer-guide/math.md). To export a standalone copy of a finished run to a new folder, use `RunResult.export(directory)` in the [Python API](../reference/api.md).
 
 </details>
 
