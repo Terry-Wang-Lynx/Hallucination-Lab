@@ -18,18 +18,16 @@ hl doctor
 <summary>AI 提示词 · 安装并自检</summary>
 
 ```text
-请安装并检查 Hallucination Lab，不要启动任何设计任务。
-先检查 Linux、uv、Python 3.12、NVIDIA 驱动和 GPU。
-优先复用本地仓库；若没有，请克隆
+安装 Hallucination Lab 并检查环境，不要启动设计任务。
+检查 Linux、uv、Python 3.12、NVIDIA 驱动和 GPU。优先复用本地仓库，否则克隆
 https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
 
-如已有 .venv，先激活并运行 `hl doctor`。若显示 Ready，直接复用，跳过安装。
-只做静态配置检查时跳过两个资源路径。完整安装时检查 GPU、HL_AF3_ENV 和
-HL_WEIGHTS_PATH，只询问缺少的路径。必要资源不足时停下并说明原因。
+已有 .venv 时先激活并运行 `hl doctor --json`，若 `status` 为 Ready 直接复用。
+仅静态检查配置时跳过资源路径。完整安装时核对 GPU、HL_AF3_ENV 和 HL_WEIGHTS_PATH，
+只问缺少的路径，资源不足则停止说明。
 
-需要安装时，在仓库根目录运行一次 `bash install.sh`，再运行
-`source .venv/bin/activate` 和 `hl doctor`。
-修复项目内的安装问题并复检，最后回报就绪状态、安装目录、可用后端和剩余缺口。
+需要安装时在仓库根目录运行 `bash install.sh`，激活 .venv 后复跑 `hl doctor --json`，
+汇报 `status`、安装目录、`native`/`cuda` 和 `message`。
 ```
 
 </details>
@@ -38,7 +36,7 @@ HL_WEIGHTS_PATH，只询问缺少的路径。必要资源不足时停下并说�
 
 ## 环境自检
 
-`hl doctor` 只读运行，不会占用 GPU 显存。可用 `--model-path /path/to/af3.bin` 临时检查其他权重路径。在集群上，请在分配到的 GPU 计算节点运行。
+`hl doctor` 只读运行，不会占用 GPU 显存。可用 `--model-path /path/to/af3.bin` 临时检查其他权重路径，加 `--json` 可输出结构化字段（`status`、`native`、`cuda`、`weights_path`、`message`）。在集群上，请在分配到的 GPU 计算节点运行。
 
 ```bash
 source .venv/bin/activate
@@ -48,7 +46,7 @@ hl doctor
 **AI 提示词 · 检查运行环境**
 
 ```text
-在 Hallucination Lab 仓库根目录激活 .venv，只读执行 `hl doctor`。回报状态行、Native 与 CUDA 可用性、权重路径及提示信息，不修改文件，也不启动任务。
+在 Hallucination Lab 仓库根目录激活 .venv，只读执行 `hl doctor --json`。回报 `status`、`native`、`cuda`、`weights_path` 和 `message`，不修改文件也不启动任务。
 ```
 
 | 状态 | 下一步 |

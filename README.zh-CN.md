@@ -42,18 +42,16 @@ hl doctor
 <summary>AI 提示词 · 安装并自检</summary>
 
 ```text
-请在这台机器上安装 Hallucination Lab 并检查环境，不要运行设计任务。
-先检查 Linux、uv、Python 3.12、NVIDIA 驱动和 GPU。优先复用本地仓库；若没有，请克隆
+安装 Hallucination Lab 并检查环境，不要启动设计任务。
+检查 Linux、uv、Python 3.12、NVIDIA 驱动和 GPU。优先复用本地仓库，否则克隆
 https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
 
-如已有 .venv，先激活并运行 `hl doctor`。若显示 Ready，直接复用，跳过安装。
-只做静态配置检查时跳过两个资源路径。完整安装时检查 GPU、HL_AF3_ENV 和
-HL_WEIGHTS_PATH，只询问缺少的路径。必要资源不足时停下并说明原因。
+已有 .venv 时先激活并运行 `hl doctor --json`，若 `status` 为 Ready 直接复用。
+仅静态检查配置时跳过资源路径。完整安装时核对 GPU、HL_AF3_ENV 和 HL_WEIGHTS_PATH，
+只问缺少的路径，资源不足则停止说明。
 
-需要安装时，在仓库根目录运行一次 `bash install.sh`，再运行
-`source .venv/bin/activate` 和 `hl doctor`。
-修复项目内的配置问题后复查，最后报告 `hl doctor` 状态（Ready、Check only 或 Missing）、
-安装目录、可用后端和仍缺少的条件。
+需要安装时在仓库根目录运行 `bash install.sh`，激活 .venv 后复跑 `hl doctor --json`，
+汇报 `status`、安装目录、`native`/`cuda` 和 `message`。
 ```
 
 </details>
@@ -87,7 +85,7 @@ hl run examples/denovo/example.toml
 
 运行结束后，查看终端打印目录里的这两个文件（首次为 `runs/demo-denovo/`，同名重复运行顺延 `-1`、`-2` 等）：
 
-- [`report.md`](docs/user-guide/report.zh-CN.md) — 运行汇总和每条序列对应的步号（链接为模拟示例）。
+- [`report.md`](docs/user-guide/report.zh-CN.md) — 运行汇总、**Final**/**Best** 对照表和 `history.svg` 分数图（无评估记录时无图。链接为模拟示例）。
 - `sequences.fasta` — 最后一步的序列（**Final**）和评分最低的序列（**Best**，同分取最早一步）。
 
 ### 使用自己的数据
@@ -99,7 +97,7 @@ hl init --name my-run --custom
 hl check my-run.toml
 ```
 
-仅当最后一行以 `Native available` 或 `Native and Balanced CUDA available` 开头时再运行。出现 `Static checks only` 等其他提示请停止。
+运行前确认任务已就绪（脚本或助手可用 `hl check my-run.toml --json`，检查 `ready` 为 `true`，未就绪时查看 `message`）。
 
 ```bash
 hl run my-run.toml
@@ -109,17 +107,15 @@ hl run my-run.toml
 <summary>AI 提示词 · 用我的输入运行</summary>
 
 ```text
-请根据我的目标，用 Hallucination Lab 完成一次设计。
-先阅读 examples/README.zh-CN.md 选择合适的任务，只询问缺少的目标、输入文件和设置。
-在仓库根目录激活 .venv，按对应指南新建配置文件（例如 my-run.toml）并使用新的运行名，
-不覆盖已有文件。
+请用我的输入运行 Hallucination Lab 设计任务。
+阅读 examples/README.zh-CN.md 选择任务，只问缺少的目标、文件或设置。激活 .venv，
+新建配置文件（如 my-run.toml）且不覆盖已有文件。
 
-先运行 `hl check my-run.toml`（如保存为其他文件名，替换为对应路径），不要把 `hl check`
-当成已完成的运行。仅当最后一行以 `Native available` 或
-`Native and Balanced CUDA available` 开头时再运行 `hl run my-run.toml` 并等待完成。
-出现 `Static checks only` 等其他提示时停止并报告，不要运行。校验失败时先和我核对修正后再检查。报告最终状态、实际后端以及终端打印目录中的
-report.md 和 sequences.fasta 路径，说明 Final 和 Best。若受阻或停止，说明停在
-哪一步和原因。
+先运行 `hl check <文件> --json`，不要把检查当成已完成运行。仅当 `ready` 为 true 时再运行
+`hl run <文件>`。
+若校验报错，报告 `error.message` 并停止。若 `ready` 为 false，报告 `message` 并停止。等待完成，
+按终端打印目录核对 report.md 和 sequences.fasta，汇报最终状态、实际后端、两个路径及
+Final/Best。若停止或失败，说明原因。
 ```
 
 </details>

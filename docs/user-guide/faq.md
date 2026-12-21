@@ -5,11 +5,11 @@
 
 ```text
 Locate the reported Hallucination Lab error using the current docs, task files,
-and run status/logs. Fix project-local configuration or dependency issues
-without deleting existing runs, then re-run only the failed read-only check
-(`hl doctor`, `hl check`, or `hl status`). Do not launch a GPU run unless I ask.
-Report the root cause, changes made, verification output, and any remaining
-issue.
+and run status/logs. Fix project-local config or dependency issues without
+deleting existing runs, then re-run only the failed read-only check
+(`hl doctor --json`, `hl check <file> --json`, or `hl status <dir> --json`).
+Do not launch a GPU run unless asked. Report the root cause, changes, check
+output, and any remaining issue.
 ```
 
 </details>
@@ -26,7 +26,7 @@ hl doctor
 **AI prompt · Activate and check**
 
 ```text
-Activate .venv in the Hallucination Lab repository root and run `hl doctor` (read-only). Report dependency, GPU, and weights status without modifying files or starting a run.
+Activate .venv in the Hallucination Lab repository root and run `hl doctor --json` (read-only). Report `status`, `native`, `cuda`, `weights_path`, and `message` without modifying files or starting a run.
 ```
 
 If `.venv` does not exist, confirm you are in the repository root and finish [Installation](../getting-started/install.md).
@@ -44,7 +44,7 @@ Run `hl check my-run.toml` and check the resolved paths and error field.
 **AI prompt · Check configuration only**
 
 ```text
-Activate .venv in the repository root and run `hl check my-run.toml`. Report resolved input paths, planned backend, output directory, and every validation error without starting a run.
+Activate .venv in the repository root and run `hl check my-run.toml --json`. Report `inputs`, `backend`, `output_dir`, `ready`, and `message` (or every validation error) without starting a run.
 ```
 
 Common causes:
@@ -62,11 +62,10 @@ Common causes:
 <summary>AI prompt · Copy config with a new name</summary>
 
 ```text
-Inspect my task TOML and existing output folders without modifying or deleting
-previous runs. Copy the configuration to a new TOML file with an unused `name`,
-activate .venv, and run `hl check` on the copy to confirm all inputs resolve to
-the same files. Return the new config path and planned output directory without
-starting a run.
+Inspect my task TOML and existing output folders without modifying previous
+runs. Copy it to a new TOML with an unused `name`, activate .venv, and run
+`hl check <copy> --json` to confirm `inputs` match. Return the new config path
+and `output_dir` without starting a run.
 ```
 
 </details>
@@ -82,7 +81,7 @@ hl status runs/my-run
 **AI prompt · Check progress (read-only)**
 
 ```text
-Activate .venv in the repository root and run `hl status runs/my-run` (or the directory I specify) in read-only mode. Report status, step progress, liveness, and the first error if failed. Do not resubmit or start a run.
+Activate .venv in the repository root and run `hl status runs/my-run --json` (or the directory I specify) in read-only mode. Report `status`, step progress, `liveness`, and `error` if failed. Do not resubmit or start a run.
 ```
 
 ## `--resume` refuses to continue

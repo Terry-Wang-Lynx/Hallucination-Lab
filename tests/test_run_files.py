@@ -91,7 +91,9 @@ def test_files_and_memory_share_whole_records_and_break_ties_early(
     assert memory.report_path is None and memory.run_dir is None
 
 
-def test_open_run_reads_live_commits_and_ignores_a_previous_attempt(tmp_path, build_complete_run):
+def test_open_run_reads_live_commits_and_ignores_a_previous_attempt(tmp_path, build_complete_run, capsys):
+    from hallucination_lab.commands import main
+
     original = _attempt(tmp_path, 1)
     build_complete_run(original, run_id="id1", run_status=RunStatus.INTERRUPTED, scores=(3, 1, 2))
     partial = _publish(tmp_path, original)
@@ -105,6 +107,11 @@ def test_open_run_reads_live_commits_and_ignores_a_previous_attempt(tmp_path, bu
         live = open_run(tmp_path)
         assert live.status == "RUNNING" and live.liveness == "alive"
         assert live.step == 2 and live.best.step == 1 and live.report_path is None
+        assert partial.report_path.is_file() and partial.sequences_path.is_file()
+        assert main(["status", str(tmp_path), "--json"]) == 0
+        status = json.loads(capsys.readouterr().out)
+        assert status["attempt"] == 2 and status["liveness"] == "alive"
+        assert status["report_path"] is None and status["sequences_path"] is None
         run["publish"](RunStatus.COMPLETED)
     finally:
         run["store"].close()
@@ -181,3 +188,162 @@ def test_report_discloses_fallback_in_status_line(tmp_path, build_complete_run):
     assert "balanced_jax" in line and "cuda_unavailable" in line
     summary = _summary(result)
     assert summary["backend"] == "cuda" and summary["actual_backend"] == "jax_fallback"
+
+
+def test_report_table_and_history_svg_real_outputs(tmp_path, build_complete_run, monkeypatch):
+    import xml.etree.ElementTree as ET
+    import hallucination_lab.results.run as run_mod
+
+    original = conftest.make_candidate
+
+    def two_chains(seq, state_ids):
+        candidate = original(seq, state_ids)
+        return replace(
+            candidate, seq_digest="",
+            state_chain_seqs={sid: {"A": seq, "B": seq[::-1]} for sid in state_ids},
+        )
+
+    monkeypatch.setattr(conftest, "make_candidate", two_chains)
+
+    written = []
+    orig_write_bytes = run_mod.atomic_write_bytes
+    orig_write_json = run_mod.atomic_write_json
+
+    def track_bytes(target, data, **kwargs):
+        written.append(target.name)
+        return orig_write_bytes(target, data, **kwargs)
+
+    def track_json(target, payload, **kwargs):
+        written.append(target.name)
+        return orig_write_json(target, payload, **kwargs)
+
+    monkeypatch.setattr(run_mod, "atomic_write_bytes", track_bytes)
+    monkeypatch.setattr(run_mod, "atomic_write_json", track_json)
+
+    internal = _attempt(tmp_path, 1)
+    build_complete_run(internal, run_id="id1", direction="minimize", scores=(-1.5, -3.25, -2.0))
+    saved = _publish(tmp_path, internal)
+
+    assert "history.svg" in written and written[-1] == "summary.json"
+    assert written.index("history.svg") < written.index("summary.json")
+
+    report = saved.report_path.read_text(encoding="utf-8")
+    table = (
+        "| Record | Step | Score | FASTA record |\n"
+        "| --- | ---: | ---: | --- |\n"
+        f"| **Final** | 2 | {saved.final.score} | `final_A`, `final_B` |\n"
+        f"| **Best** | 1 | {saved.best.score} | `best_A`, `best_B` |"
+    )
+    chart_link = "![Score history across 3 completed evaluations (steps 0 to 2)](history.svg)"
+    assert table in report and chart_link in report
+    assert report.index(table) < report.index(chart_link) < report.index("## Final")
+
+    svg_path = tmp_path / "history.svg"
+    assert svg_path.is_file()
+    svg_text = svg_path.read_text(encoding="utf-8")
+    assert "nan" not in svg_text.lower() and "inf" not in svg_text.lower()
+    root = ET.fromstring(svg_text)
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    polylines = root.findall(".//svg:polyline", ns)
+    assert len(polylines) == 1
+    assert len(polylines[0].attrib["points"].split()) == 3
+    assert "Best: step 1 (-3.25)" in svg_text and "Final: step 2 (-2)" in svg_text
+    assert "Score" in svg_text and "Step" in svg_text
+
+
+def test_history_svg_edge_cases_and_no_reranking(tmp_path, build_complete_run):
+    import xml.etree.ElementTree as ET
+    from hallucination_lab.results.history_svg import render_history_svg
+    from hallucination_lab.results.run import _report
+
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+
+    # Identical scores: flat curve, ties stay at earliest step without reranking.
+    flat_dir = tmp_path / "flat"
+    flat_dir.mkdir()
+    internal = _attempt(flat_dir, 1)
+    build_complete_run(internal, run_id="id1", direction="minimize", scores=(2.5, 2.5, 2.5))
+    flat = _publish(flat_dir, internal)
+    flat_svg = (flat_dir / "history.svg").read_text(encoding="utf-8")
+    flat_root = ET.fromstring(flat_svg)
+    assert len(flat_root.findall(".//svg:polyline", ns)[0].attrib["points"].split()) == 3
+    assert "Best: step 0 (2.5)" in flat_svg and "Final: step 2 (2.5)" in flat_svg
+
+    # Final and Best coincide at last step.
+    coincide_dir = tmp_path / "coincide"
+    coincide_dir.mkdir()
+    internal = _attempt(coincide_dir, 1)
+    build_complete_run(internal, run_id="id1", direction="minimize", scores=(3.0, 2.0, 1.0))
+    coincide = _publish(coincide_dir, internal)
+    assert coincide.final == coincide.best == coincide.history[-1]
+    coincide_svg = (coincide_dir / "history.svg").read_text(encoding="utf-8")
+    ET.fromstring(coincide_svg)
+    assert "Best &amp; Final: step 2 (1)" in coincide_svg
+
+    # Single completed point and unavailable Best (early stop without reranking).
+    single = replace(coincide, status="STOPPED", history=(coincide.history[0],),
+                     final=coincide.history[0], best=None, stopped_early=True)
+    single_report, _ = _report(single)
+    assert "| **Final** | 0 | 3.0 | `final_A` |" in single_report
+    assert "| **Best** |" not in single_report
+    assert "![Score history (1 completed evaluation at step 0)](history.svg)" in single_report
+    single_svg = render_history_svg(single.history, final=single.final, best=single.best)
+    assert single_svg is not None
+    single_root = ET.fromstring(single_svg)
+    assert single_root.findall(".//svg:polyline", ns) == []
+    assert "Final: step 0 (3)" in single_svg and "Best" not in single_svg
+
+    # Empty history produces no chart link and no SVG.
+    empty = replace(coincide, status="FAILED", history=(), final=None, best=None)
+    empty_report, _ = _report(empty)
+    assert "No evaluations were completed." in empty_report
+    assert "history.svg" not in empty_report and "| Record |" not in empty_report
+    assert render_history_svg(empty.history, final=empty.final, best=empty.best) is None
+
+
+def test_history_svg_recovery_old_report_compat_and_stale_cleanup(tmp_path, build_complete_run):
+    # Publish attempt 1 with history and chart.
+    first = _attempt(tmp_path, 1)
+    full = build_complete_run(first, run_id="id1", scores=(3.0, 1.0, 2.0))
+    saved = _publish(tmp_path, first)
+    svg_path = tmp_path / "history.svg"
+    assert svg_path.is_file() and open_run(tmp_path) == saved
+
+    # Missing history.svg invalidates publication so resume/publish can restore it.
+    svg_path.unlink()
+    assert open_run(tmp_path).report_path is None
+    restored = _publish(tmp_path, first)
+    assert svg_path.is_file() and open_run(tmp_path) == restored
+
+    # An older report without a history.svg link remains readable when history.svg is absent.
+    saved.report_path.write_text("# sample\n\nLegacy report without chart.\n", encoding="utf-8")
+    svg_path.unlink()
+    assert open_run(tmp_path).report_path == saved.report_path
+
+    # Re-publish attempt 1 so history.svg exists, then publish attempt 2 with zero evaluations.
+    _publish(tmp_path, first)
+    assert svg_path.is_file()
+    source = load_run_state(full["run_dir"])
+    second = _attempt(tmp_path, 2)
+    store = JobStore.create_exclusive(second, run_id="id2")
+    try:
+        for path in source.manifest["artifacts"]["static_files"]:
+            store.write_static_json(path, json.loads((source.run_dir / path).read_text()))
+        store.publish_revision(
+            run_status=RunStatus.FAILED, config_digest=source.manifest["config_digest"],
+            input_digest=source.manifest["input_digest"],
+            eval_protocol_digest=full["proto"].eval_protocol_digest,
+            provenance=source.manifest["provenance"], resumable=False, non_resumable_reasons=["test"],
+            latest_commit_seq=None, num_commits=0, final_result=None, best_result=None,
+            exportable=False, stopped_early=False, planned_total_steps=2,
+        )
+    finally:
+        store.close()
+    failed = _publish(tmp_path, second)
+    assert failed.history == () and not svg_path.exists()
+    assert "history.svg" not in failed.report_path.read_text(encoding="utf-8")
+    assert open_run(tmp_path) == failed
+
+    # A stale history.svg next to a zero-history run is rejected rather than silently accepted.
+    svg_path.write_text("<svg/>", encoding="utf-8")
+    assert open_run(tmp_path).report_path is None

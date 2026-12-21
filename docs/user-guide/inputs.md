@@ -18,11 +18,10 @@ hl init --task binder --example -o demo-binder.toml
 
 ```text
 Activate .venv in the Hallucination Lab repository root.
-Create a TOML task file for my goal and input files using `hl init` (or write a
-new TOML file without overwriting any existing file). Ask only for missing
-choices. Then run `hl check` on the saved file and report the saved path,
-resolved inputs, planned backend, expected output directory, and any field that
-needs attention. Do not start a run.
+Create a new TOML task file for my goal and inputs using `hl init` (never
+overwrite existing files). Ask only for missing choices. Run `hl check <file> --json`
+and report the saved path, `inputs`, `backend`, `output_dir`, `ready`, and
+`message` (or validation errors). Do not start a run.
 ```
 
 </details>
@@ -60,7 +59,7 @@ hl check my-run.toml
 **AI prompt · Validate configuration only**
 
 ```text
-Activate .venv in the repository root and run `hl check my-run.toml`. Report the resolved input files, planned backend, step count, output directory, and any validation error. Do not start a run and do not report this check as a completed run.
+Activate .venv in the repository root and run `hl check my-run.toml --json`. Report `inputs`, `backend`, `total_steps`, `output_dir`, `ready`, and `message` (or any validation error). Do not start a run or report this check as a completed run.
 ```
 
 Unknown field names and incomplete custom inputs fail during `hl check` instead of falling back silently to bundled examples. `hl run` repeats the same check before starting.

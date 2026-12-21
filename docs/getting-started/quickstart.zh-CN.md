@@ -18,14 +18,11 @@ hl doctor
 <summary>AI 提示词 · 安装并自检</summary>
 
 ```text
-请安装并检查 Hallucination Lab，不要启动任何设计任务。
-优先复用本地仓库；若没有，请克隆
+安装 Hallucination Lab，不要启动设计任务。优先复用本地仓库，否则克隆
 https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
-
-如已有 .venv，先激活并运行 `hl doctor`。否则按安装指南核对 HL_AF3_ENV 和
-HL_WEIGHTS_PATH，只询问缺少的路径，再运行 `bash install.sh`。若主机或 GPU
-不满足条件，停止并说明原因。最后激活 .venv 执行 `hl doctor`，回报就绪状态、
-可用后端和剩余缺口。
+已有 .venv 时先激活并运行 `hl doctor --json`，若 `status` 为 Ready 直接复用。
+否则核对 HL_AF3_ENV 和 HL_WEIGHTS_PATH，只问缺少的路径。不满足条件则停止说明，
+满足则运行 `bash install.sh` 并复检，回报 `status`、`native`/`cuda` 和 `message`。
 ```
 
 </details>
@@ -41,7 +38,7 @@ hl check examples/denovo/example.toml
 **AI 提示词 · 预检示例**
 
 ```text
-在仓库根目录激活 .venv 并执行 `hl check examples/denovo/example.toml`。回报计划后端、步数、输出目录和就绪提示；不要启动计算，也不要把检查结果报成已完成运行。
+在仓库根目录激活 .venv 并执行 `hl check examples/denovo/example.toml --json`。回报 `backend`、`total_steps`、`output_dir`、`ready` 和 `message`。不要启动计算，也不要把检查报成已完成运行。
 ```
 
 `hl check` 不创建文件，也不加载权重。它会显示任务名（`demo-denovo`）、计划动作（`run`）、计划后端（`cuda` 或 `native`）、步数（`100`）和输出目录（`runs/demo-denovo`）。
@@ -85,7 +82,7 @@ Liveness ended
 
 使用 Native（JAX）时，状态行会显示 `Actual backend jax_xla_tokamax_triton_cublas · Implementation native`。
 
-打开本次打印的 `Output` 目录下的 `report.md` 和 `sequences.fasta`：
+打开本次打印的 `Output` 目录下的 `report.md`（含 **Final**/**Best** 对照表和 `history.svg` 分数图）与 `sequences.fasta`：
 
 - **Final**（`final_A`）是最后一个已完成步骤的序列。
 - **Best**（`best_A`）是分数最低且最早出现的步骤的序列。
@@ -93,7 +90,8 @@ Liveness ended
 **AI 提示词 · 读取示例报告**
 
 ```text
-以只读方式打开本次打印的 `Output` 目录。如缺少路径，只询问路径。读取 `report.md` 和 `sequences.fasta`，回报运行状态、实际后端、Final 与 Best 各自来自哪一步以及两条序列是否相同；不要修改文件或重新运行。
+对指定的输出目录只读运行 `hl status <目录> --json`，汇报 `status` 和 `actual_backend`。
+仅当本轮返回 `report_path` 和 `sequences_path` 时读取这两个文件，对比 Final 和 Best 的步号、分数和序列。
 ```
 
 如果想在无 GPU 和权重的环境下验证底层引擎接口，请看[引擎示例](../../examples/engine/README.zh-CN.md)和[命令行参考](../reference/cli.zh-CN.md)。

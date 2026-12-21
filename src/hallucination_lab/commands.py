@@ -1,9 +1,12 @@
-"""Human-readable commands sharing the Python Task and RunResult APIs."""
+"""Human-readable and JSON commands sharing the Python Task and RunResult APIs."""
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
+from enum import Enum
 from itertools import count
+import json
 from pathlib import Path
 import sys
 
@@ -26,6 +29,7 @@ def _arguments(argv):
     inputs.add_argument("--custom", dest="mode", action="store_const", const="custom",
                         help="Prompt for your inputs. Enter file paths relative to the output TOML.")
     inputs.add_argument("--length", type=int, help="Set the length for a denovo task")
+    json_commands = [doctor]
     for command, help_text in (("check", "Preview a task without writing results"),
                                ("run", "Check and run one or more tasks in order")):
         sub = commands.add_parser(command, help=help_text)
@@ -33,8 +37,12 @@ def _arguments(argv):
         sub.add_argument("--backend", help="Override the file setting (auto, native, cuda or advanced backend)")
         sub.add_argument("--resume", nargs="?", const=True, default=False, type=Path, metavar="DIR",
                          help="Resume matching runs. For a single task specify DIR to resolve ambiguity.")
+        if command == "check":
+            json_commands.append(sub)
     status = commands.add_parser("status", help="Show progress and results for a saved run")
     status.add_argument("directory", metavar="DIR", type=Path)
+    for sub in (*json_commands, status):
+        sub.add_argument("--json", action="store_true", help="Print one JSON object to stdout")
     # A bare --resume may precede the input TOML files.
     if "--resume" in argv:
         i = argv.index("--resume")
@@ -43,15 +51,43 @@ def _arguments(argv):
     return parser.parse_args(argv)
 
 
+def _json_default(value):
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, Enum):
+        return value.value
+    raise TypeError(f"Cannot encode {type(value).__name__} as JSON.")
+
+
+def _emit_json(payload):
+    print(json.dumps(payload, default=_json_default, allow_nan=False), flush=True)
+
+
+def _error_info(exc):
+    info = {"type": type(exc).__name__, "message": _message(exc)}
+    diagnostic = getattr(exc, "diagnostic", None)
+    if diagnostic is not None:
+        info["code"] = diagnostic.code.value
+        info["phase"] = diagnostic.phase
+        if diagnostic.field is not None:
+            info["field"] = diagnostic.field
+    return info
+
+
 def _doctor(args):
     from hallucination_lab.environment import doctor
 
     result = doctor(args.model_path) if args.model_path else doctor()
-    print(result["status"])
-    for key, label in (("native", "Native"), ("cuda", "CUDA")):
-        print(label, "available" if result[key] else "unavailable")
-    print("Weights", result["weights_path"] or "not set")
-    print(result["message"])
+    if args.json:
+        _emit_json(result)
+    else:
+        print(result["status"])
+        for key, label in (("native", "Native"), ("cuda", "CUDA")):
+            print(label, "available" if result[key] else "unavailable")
+        print("Weights", result["weights_path"] or "not set")
+        print(result["message"])
     return int(result["status"] == "Missing")
 
 
@@ -68,64 +104,135 @@ def _preview(plan):
         print(plan["message"])
 
 
+def _check(args):
+    path, = args.files
+    resolved = path.resolve()
+    if not args.json:
+        print("Task file", resolved, flush=True)
+    plan = hl.load(path).check(backend=args.backend, resume=args.resume)
+    if args.json:
+        _emit_json({"file": str(resolved), **plan})
+    else:
+        _preview(plan)
+    return 0
+
+
 def _progress(step, total):
     if step is None:
         return ""
     return f"Step {step}" if total is None else f"Step {step}/{total}"
 
 
-def _execution(result):
-    return {key: getattr(result, key, None)
-            for key in ("backend", "actual_backend", "actual_implementation", "fallback_reason")}
+def _record_summary(record):
+    return None if record is None else {"step": record.step, "score": record.score}
+
+
+def _result_data(result):
+    fields = (
+        "status", "attempt", "liveness", "backend", "actual_backend", "actual_implementation",
+        "fallback_reason", "step", "total_steps", "stop_reason", "error",
+    )
+    data = {key: getattr(result, key, None) for key in fields}
+    for key in ("report_path", "sequences_path"):
+        path = getattr(result, key, None)
+        data[key] = str(path) if path else None
+    for key in ("final", "best"):
+        data[key] = _record_summary(getattr(result, key, None))
+    return data
+
+
+def _render_result(data):
+    from hallucination_lab.results.run import backend_label
+
+    print(data["status"], backend_label(data))
+    if data["step"] is not None:
+        print(_progress(data["step"], data["total_steps"]))
+    for label, key in (("Final", "final"), ("Best", "best")):
+        record = data[key]
+        if record is not None:
+            print(label, "step", record["step"], "score", record["score"])
+    for label, key in (("Report", "report_path"), ("Sequences", "sequences_path"),
+                       ("Liveness", "liveness"), ("Stopped", "stop_reason")):
+        if data[key]:
+            print(label, data[key])
+    if data["error"]:
+        print("Error", data["error"], file=sys.stderr)
+
+
+def _batch_fields(data):
+    return {
+        key: data[key]
+        for key in ("status", "liveness", "backend", "actual_backend",
+                    "actual_implementation", "fallback_reason",
+                    "step", "total_steps", "report_path", "error")
+    }
 
 
 def _result(result):
+    data = _result_data(result)
+    _render_result(data)
+    return _batch_fields(data)
+
+
+def _batch_row(raw_row, path):
+    if not isinstance(raw_row, dict) or "file" not in raw_row or "status" not in raw_row:
+        raise ValueError(f"Invalid task record in {path}.")
+    row = dict(raw_row)
+    output = row.get("output_dir")
+    attempt = row.get("attempt")
+    row.setdefault("liveness", None)
+    if row["status"] not in ("CHECKED", "RUNNING"):
+        return row
+    # Until a resumed attempt starts, task.json can still point to the previous one.
+    row["liveness"] = None
+    if output and type(attempt) is int and (Path(output) / ".internal/task.json").is_file():
+        current = hl.open_run(output)
+        if current.attempt == attempt:
+            row.update(_batch_fields(_result_data(current)))
+    return row
+
+
+def _render_batch(data):
     from hallucination_lab.results.run import backend_label
 
-    step = result.step
-    total = result.total_steps
-    execution = _execution(result)
-    print(result.status, backend_label(execution))
-    if step is not None:
-        print(_progress(step, total))
-    for label, record in (("Final", result.final), ("Best", result.best)):
-        if record is not None:
-            print(label, "step", record.step, "score", record.score)
-    for label, key in (("Report", "report_path"), ("Sequences", "sequences_path"),
-                       ("Liveness", "liveness"), ("Stopped", "stop_reason")):
-        value = getattr(result, key, None)
-        if value:
-            print(label, value)
-    error = getattr(result, "error", None)
-    if error:
-        print("Error", error, file=sys.stderr)
-    return dict(status=result.status, **execution, step=step, total_steps=total,
-                report_path=str(result.report_path) if result.report_path else None, error=error)
+    print("Batch", data["status"])
+    for row in data["tasks"]:
+        parts = (
+            row["file"],
+            row["status"],
+            _progress(row.get("step"), row.get("total_steps")),
+            f"Liveness {row['liveness']}" if row.get("liveness") else "",
+            backend_label(row),
+            row.get("output_dir") or "",
+            row.get("error") or "",
+        )
+        print(" ".join(part for part in parts if part))
 
 
-def _status(directory):
-    from hallucination_lab.results.run import backend_label
+def _status(directory, *, as_json=False):
     from hallucination_lab.storage import read_json_strict
 
     path = directory / "batch_summary.json"
     if not path.is_file():
-        _result(hl.open_run(directory))
-        return
+        data = _result_data(hl.open_run(directory))
+        if as_json:
+            _emit_json(data)
+        else:
+            _render_result(data)
+        return 0
     summary, _ = read_json_strict(path, field="batch_summary.json")
+    if not isinstance(summary, dict):
+        raise ValueError(f"Invalid batch summary in {path}.")
     if "batch_status" in summary and "status" not in summary:
         raise ValueError(f"This is an engine batch. Read batch_status and tasks directly in {path}.")
-    print("Batch", summary["status"])
-    for row in summary["tasks"]:
-        output = row.get("output_dir")
-        if row["status"] == "CHECKED" and output and row.get("attempt"):
-            # During resume the previous attempt remains current until the new engine starts.
-            if (Path(output) / ".internal/task.json").is_file():
-                current = hl.open_run(output)
-                if current.attempt == row["attempt"]:
-                    row.update(status=current.status, step=current.step, total_steps=current.total_steps,
-                               error=current.error, **_execution(current))
-        progress = _progress(row.get("step"), row.get("total_steps"))
-        print(row["file"], row["status"], progress, backend_label(row), output or "", row.get("error") or "")
+    if "status" not in summary or not isinstance(summary.get("tasks"), list):
+        raise ValueError(f"Invalid batch summary in {path}.")
+    data = {**summary, "tasks": [_batch_row(row, path) for row in summary["tasks"]]}
+    if as_json:
+        _emit_json(data)
+    else:
+        _render_batch(data)
+    return 0
 
 
 def _batch_path():
@@ -227,6 +334,7 @@ def main(argv=None) -> int:
         args = _arguments(list(sys.argv[1:] if argv is None else argv))
     except SystemExit as exc:
         return int(exc.code)
+    as_json = bool(getattr(args, "json", False))
     try:
         if args.command == "doctor":
             return _doctor(args)
@@ -237,15 +345,17 @@ def main(argv=None) -> int:
         if args.command == "run":
             return _run(args)
         if args.command == "check":
-            path, = args.files
-            print("Task file", path.resolve(), flush=True)
-            _preview(hl.load(path).check(backend=args.backend, resume=args.resume))
-        else:
-            _status(args.directory)
-        return 0
+            return _check(args)
+        return _status(args.directory, as_json=as_json)
     except KeyboardInterrupt:
-        print("Interrupted", file=sys.stderr)
+        if as_json:
+            _emit_json({"error": {"type": "KeyboardInterrupt", "message": "Interrupted"}})
+        else:
+            print("Interrupted", file=sys.stderr)
         return 130
     except Exception as exc:
-        print(f"hl {args.command}: {_message(exc)}", file=sys.stderr)
+        if as_json:
+            _emit_json({"error": _error_info(exc)})
+        else:
+            print(f"hl {args.command}: {_message(exc)}", file=sys.stderr)
         return 1

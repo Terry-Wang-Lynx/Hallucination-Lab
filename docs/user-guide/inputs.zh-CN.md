@@ -18,9 +18,9 @@ hl init --task binder --example -o demo-binder.toml
 
 ```text
 在 Hallucination Lab 仓库根目录激活 .venv。
-按我的目标和输入文件，用 `hl init` 创建任务配置（或新建 TOML 文件，不得覆盖已有文件）。
-只询问缺少的选择。保存后对新文件执行 `hl check`，回报保存路径、解析后的输入文件、
-计划后端、预计输出目录和需要修改的字段。不要启动运行。
+按我的目标和输入用 `hl init` 新建任务 TOML（不覆盖已有文件），只问缺少的选择。
+保存后运行 `hl check <文件> --json`，回报保存路径、`inputs`、`backend`、`output_dir`、
+`ready` 和 `message`（或校验错误）。不要启动运行。
 ```
 
 </details>
@@ -58,7 +58,7 @@ hl check my-run.toml
 **AI 提示词 · 仅检查配置**
 
 ```text
-在仓库根目录激活 .venv 并执行 `hl check my-run.toml`。回报实际解析的输入文件、计划后端、步数、输出目录和校验错误；不要启动运行，也不要把检查报成已完成运行。
+在仓库根目录激活 .venv 并执行 `hl check my-run.toml --json`。回报 `inputs`、`backend`、`total_steps`、`output_dir`、`ready` 和 `message`（或校验错误）。不要启动运行，也不要把检查报成已完成运行。
 ```
 
 未知字段和不完整的自定义输入会在 `hl check` 直接报错，不会静默回退到内置示例。`hl run` 启动前也会执行同样的检查。

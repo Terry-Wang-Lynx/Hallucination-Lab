@@ -11,7 +11,7 @@ hl check my-run.toml
 **AI prompt · Check a task without running**
 
 ```text
-Activate .venv in the repository root and run `hl check my-run.toml`. Report the planned action, resolved inputs, planned backend, step count, output directory, and readiness message. Do not run the task and do not report this check as a run.
+Activate .venv in the repository root and run `hl check my-run.toml --json`. Report `action`, `inputs`, `backend`, `total_steps`, `output_dir`, `ready`, and `message`. Do not run the task or report this check as a run.
 ```
 
 `hl check` is read-only. It prints one of four planned actions:
@@ -23,7 +23,7 @@ Activate .venv in the repository root and run `hl check my-run.toml`. Report the
 | `restart` | With `--resume`, no snapshot was saved before stopping; will start a fresh attempt inside the same folder. |
 | `skip` | With `--resume`, the run is already `COMPLETED`. Running `hl run` with the same `--resume` writes any missing files without recomputing. |
 
-A new run is ready only when the final line of `hl check` starts with `Native available` or `Native and Balanced CUDA available`. Without a GPU or model weights, `hl check` still validates inputs and exits `0` with a message such as `Static checks only`. `hl run` exits before execution if anything is missing.
+Without a GPU or model weights, `hl check` still validates inputs and exits `0`. Confirm readiness before running—for scripts or agents, run `hl check my-run.toml --json` and check that `ready` is `true` (otherwise read `message`). `hl run` exits before execution if anything is missing.
 
 ## Run one task
 
@@ -36,13 +36,11 @@ hl run my-run.toml
 
 ```text
 Activate .venv in the Hallucination Lab repository root.
-Run `hl check my-run.toml` first. Run `hl run my-run.toml` only if the final
-line starts with `Native available` or `Native and Balanced CUDA available`.
-Stop and report any other message such as `Static checks only` without
-running. Wait for completion, verify the actual printed output directory,
-check that report.md and sequences.fasta exist, and report the final status,
-actual backend, and both file paths. Preserve any previous run folders. If it
-fails, report the status and error.
+Run `hl check my-run.toml --json` first. Run `hl run my-run.toml` only if
+`ready` is true.
+If validation fails, report `error.message` and stop. If `ready` is false, report `message` and stop. Wait for completion, verify report.md and sequences.fasta in the printed
+output directory, and report the final status, actual backend, and both paths.
+Preserve previous run folders. If it fails, report the status and error.
 ```
 
 </details>
@@ -84,13 +82,11 @@ hl run trial-a.toml trial-b.toml
 
 ```text
 Activate .venv in the Hallucination Lab repository root.
-Verify that each requested TOML file exists and passes `hl check` (ask me only
-if files or settings are missing; never overwrite prior runs). Then run the
-batch in order, for example:
-hl run trial-a.toml trial-b.toml
-Wait for the batch to finish, read the printed batch_summary.json, and report
-the overall batch status plus each task's status, output directory, report path,
-and any failure reason.
+Check each TOML file with `hl check <file> --json`. Ask only for missing inputs.
+Stop on a validation error (`error.message`) or a non-ready task (`message`).
+Once all tasks are ready, run the batch in order (e.g. `hl run trial-a.toml trial-b.toml`). When done,
+run `hl status <batch-dir> --json` and report batch `status` plus each item in
+`tasks` (`status`, `liveness` when available, `output_dir`, `report_path`, `error`).
 ```
 
 </details>
@@ -134,20 +130,16 @@ hl run --resume trial-a.toml trial-b.toml
 
 ```text
 Activate .venv in the Hallucination Lab repository root.
-Run `hl check` with `--resume` or `--resume DIR` first.
-Confirm the matched directory and planned action.
-If the action is `skip`, run `hl status` on that directory and confirm the
-listed `report.md` and `sequences.fasta` paths match the actual files there.
-If I only asked to check, report what you found and stop for any action.
-Otherwise take only the matched action.
-For `skip`, report the results and stop when those listed paths match the
-actual files.
-If either path is unlisted or files are incomplete, run `hl run` with the same
-`--resume` or `--resume DIR` arguments to write them without recomputing.
-For `resume` or `restart`, run `hl run` with the same `--resume` or
-`--resume DIR` arguments.
-Wait for `hl run` to finish and report the final status, step progress, and
-verified file paths.
+Run `hl check <file> --resume --json` (or `--resume DIR --json`) and confirm
+`output_dir`, `action`, `ready`, and `message`.
+If `action` is `skip`, run `hl status <dir> --json` and verify `report_path`
+and `sequences_path` match actual files there.
+If I only asked to check, report what you found and stop.
+Otherwise: for `skip`, stop once both files match, or run `hl run` with the
+same `--resume` arguments to publish missing files without recomputing. For
+`resume` or `restart`, run `hl run` with the same `--resume` arguments only if
+`ready` is true (else report `message` and stop). Report final status, step
+progress, and verified file paths.
 ```
 
 </details>
@@ -169,10 +161,10 @@ hl status runs/batch
 **AI prompt · Check run or batch status**
 
 ```text
-Activate .venv in the repository root and run `hl status runs/my-run` (or the run or batch directory I specify) in read-only mode. For `hallucination-lab batch`, read `batch_status` and `tasks` directly in `batch_summary.json`. Report status, step progress, actual backend, liveness, and any error without modifying files or resubmitting the job.
+Activate .venv in the repository root and run `hl status runs/my-run --json` (or the run/batch directory I specify) in read-only mode. For `hallucination-lab batch`, read `batch_status` and `tasks` directly in `batch_summary.json`. Report `status`, `liveness` (or each item in `tasks`), step progress, actual backend, and any error without modifying files or resubmitting.
 ```
 
-For a single run, `hl status` prints the status (`RUNNING`, `COMPLETED`, `INTERRUPTED`, `STOPPED`, `FAILED`), backend summary, step count (`Step k/N`), Final and Best steps and scores, output paths once published, and `Liveness` (`alive`, `ended`, `lost`, or `unconfirmed`). For a batch folder, it prints the batch status and refreshes any currently active task. For `hallucination-lab batch`, read `batch_status` and `tasks` directly in `batch_summary.json`.
+For a single run, `hl status` prints the status (`RUNNING`, `COMPLETED`, `INTERRUPTED`, `STOPPED`, `FAILED`), backend summary, step count (`Step k/N`), Final and Best steps and scores, output paths once published, and `Liveness` (`alive`, `ended`, `lost`, or `unconfirmed`). For an `hl run` batch folder, it prints the batch status, refreshes any active task, and shows per-task `Liveness` when available. Pass `--json` after `hl status` for structured output (`status`, `liveness`, or batch `tasks`). For `hallucination-lab batch`, read `batch_status` and `tasks` directly in `batch_summary.json`.
 
 ## Engine batch queues
 

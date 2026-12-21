@@ -43,19 +43,17 @@ hl doctor
 
 ```text
 Install Hallucination Lab and check readiness without running a design task.
-First check Linux, uv, Python 3.12, the NVIDIA driver, and GPU availability.
-Reuse an existing checkout or clone
-https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
+Check Linux, uv, Python 3.12, the NVIDIA driver, and GPU availability. Reuse a
+local checkout or clone https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
 
-If .venv exists, activate it and run `hl doctor`. If it reports Ready, reuse
-it and skip installation. For static checks only, skip both resource paths.
-For a full setup, verify the GPU, HL_AF3_ENV and HL_WEIGHTS_PATH. Ask only for
-missing paths and stop if the required resources are unavailable.
+If .venv exists, activate it and run `hl doctor --json`. If `status` is Ready,
+reuse it. For static checks only, skip both resource paths. Otherwise verify
+the GPU, HL_AF3_ENV, and HL_WEIGHTS_PATH, ask only for missing paths, and stop
+if required resources are unavailable.
 
-If installation is needed, run `bash install.sh` once from the repository root,
-then `source .venv/bin/activate` and `hl doctor`. Fix project-local issues and re-check. Report the `hl doctor`
-status (Ready, Check only, or Missing), install directory, available backends,
-and any remaining issues.
+When installation is needed, run `bash install.sh` from the repository root,
+activate .venv, and re-run `hl doctor --json`. Report `status`, install
+directory, `native`/`cuda`, and `message`.
 ```
 
 </details>
@@ -90,7 +88,7 @@ early, report the status and error without modifying existing files.
 
 Look at these two files in the printed output directory (`runs/demo-denovo/` on the first run; later runs add `-1`, `-2`, ...):
 
-- [`report.md`](docs/user-guide/report.md) — run summary and the steps behind each sequence (link shows a simulated example).
+- [`report.md`](docs/user-guide/report.md) — run summary, **Final**/**Best** table, and `history.svg` score plot when evaluations completed (link shows a simulated example).
 - `sequences.fasta` — the last completed sequence (**Final**) and the lowest-scoring sequence (**Best**, earliest on a tie).
 
 ### Use your own inputs
@@ -102,7 +100,7 @@ hl init --name my-run --custom
 hl check my-run.toml
 ```
 
-Continue only if the final line starts with `Native available` or `Native and Balanced CUDA available`. Stop on any other message such as `Static checks only`.
+Confirm the task is ready before running (for scripts or agents, run `hl check my-run.toml --json` and check `ready` is `true`, or read `message`).
 
 ```bash
 hl run my-run.toml
@@ -112,21 +110,16 @@ hl run my-run.toml
 <summary>AI prompt · Run with my inputs</summary>
 
 ```text
-Run a Hallucination Lab task using my own inputs.
-Use examples/README.md to choose a task, and ask only for the goal, input
-files, or choices you still need. Activate .venv in the repository root.
-Follow the task guide to create a new config file (for example my-run.toml)
-with a fresh run name, without overwriting existing files.
+Run a Hallucination Lab task with my inputs.
+Use examples/README.md to choose a task, ask only for missing goal, files, or
+choices, activate .venv, and create a new config (e.g. my-run.toml) without
+overwriting existing files.
 
-Run `hl check my-run.toml` first (using the saved file path if different).
-Do not treat `hl check` as a completed run. Run `hl run my-run.toml` only if
-the final line starts with `Native available` or
-`Native and Balanced CUDA available`. Stop and report any other message such
-as `Static checks only` without running. If validation fails, resolve the
-issues with me and check again. Wait for completion, report the final status,
-actual backend, and the paths to report.md and
-sequences.fasta in the printed output directory, and explain Final and Best.
-If blocked or stopped, report which step failed and why.
+Run `hl check <file> --json` first. Never treat `hl check` as a completed run.
+Run `hl run <file>` only if `ready` is true.
+If validation fails, report `error.message` and stop. If `ready` is false, report `message` and stop. Wait for completion, verify report.md and
+sequences.fasta in the printed output directory, and report status, actual
+backend, both paths, and Final/Best. If stopped or failed, report the reason.
 ```
 
 </details>

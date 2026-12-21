@@ -18,15 +18,12 @@ hl doctor
 <summary>AI prompt · Install and verify</summary>
 
 ```text
-Install Hallucination Lab without starting any design run.
-Reuse an existing checkout or clone
-https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
-
-If .venv exists, activate it and run `hl doctor` first. Otherwise check
-HL_AF3_ENV and HL_WEIGHTS_PATH against the installation guide, ask only for
-missing paths, and run `bash install.sh`. Stop if the host or GPU is
-incompatible. Activate .venv, run `hl doctor`, and report readiness, backend
-availability, and any remaining blocker.
+Install Hallucination Lab without starting a run. Reuse a local checkout or
+clone https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
+If .venv exists, activate it and run `hl doctor --json` first. If `status` is
+Ready, reuse it. Otherwise check HL_AF3_ENV and HL_WEIGHTS_PATH, ask only for
+missing paths, stop if incompatible, or run `bash install.sh`. Report `status`,
+`native`/`cuda`, and `message`.
 ```
 
 </details>
@@ -42,7 +39,7 @@ hl check examples/denovo/example.toml
 **AI prompt · Preview the example**
 
 ```text
-Activate .venv in the repository root and run `hl check examples/denovo/example.toml`. Report the planned backend, step count, output directory, and readiness message. Do not run the task and do not report this check as a completed run.
+Activate .venv in the repository root and run `hl check examples/denovo/example.toml --json`. Report `backend`, `total_steps`, `output_dir`, `ready`, and `message`. Do not run the task or report this check as a completed run.
 ```
 
 `hl check` creates no files and loads no weights. It prints the task name (`demo-denovo`), planned action (`run`), planned backend (`cuda` or `native`), step count (`100`), and target output folder (`runs/demo-denovo`).
@@ -87,7 +84,7 @@ Liveness ended
 
 On Native (JAX), the status line reports `Actual backend jax_xla_tokamax_triton_cublas · Implementation native`.
 
-Open `report.md` and `sequences.fasta` in this run's printed `Output` directory:
+Open `report.md` (with the **Final**/**Best** summary table and `history.svg` score plot) and `sequences.fasta` in this run's printed `Output` directory:
 
 - **Final** (`final_A`) is the sequence from the last completed step.
 - **Best** (`best_A`) is the sequence from the earliest step with the lowest score.
@@ -95,7 +92,9 @@ Open `report.md` and `sequences.fasta` in this run's printed `Output` directory:
 **AI prompt · Read the finished report**
 
 ```text
-Open this run's printed `Output` directory in read-only mode. If the path is missing, ask me only for the path. Read `report.md` and `sequences.fasta`, then report the status, actual backend, Final and Best steps, and whether their sequences match. Do not edit files or start another run.
+Run `hl status <dir> --json` on the output directory in read-only mode.
+Report `status` and `actual_backend`. Only if this attempt returns both `report_path`
+and `sequences_path`, read those files and compare Final and Best steps, scores and sequences.
 ```
 
 For lower-level engine checks without a GPU or weights, see [Engine examples](../../examples/engine/README.md) and [CLI reference](../reference/cli.md).

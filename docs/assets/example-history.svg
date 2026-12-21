@@ -1,49 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="650" height="264" viewBox="0 0 650 264"
-     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif"
-     font-size="20" text-anchor="middle" fill="#344e68">
-  <title id="title">Score by step</title>
-  <desc id="desc">Simulated history. Step 0, 1.00. Step 25, 0.68. Step 50, 0.49. Best at step 84, 0.38. Final at step 100, 0.42.</desc>
-  <rect width="650" height="264" fill="#fff"/>
-  <path d="M96 24H610 M96 74H610 M96 124H610 M96 174H610"
-        stroke="#d9e2ec" stroke-width="1.5"/>
-  <path d="M96 18V199H610 M96 199v6 M221 199v6 M346 199v6 M516 199v6 M596 199v6"
-        stroke="#8398ac" stroke-width="1.8" fill="none"/>
-  <g text-anchor="end">
-    <text x="82" y="31">1.00</text>
-    <text x="82" y="81">0.80</text>
-    <text x="82" y="131">0.60</text>
-    <text x="82" y="181">0.40</text>
-  </g>
-  <text x="96" y="228">0</text>
-  <text x="221" y="228">25</text>
-  <text x="346" y="228">50</text>
-  <text x="516" y="228">84</text>
-  <text x="596" y="228">100</text>
-  <g fill="#203f63" font-weight="bold">
-    <text transform="translate(25 111) rotate(-90)">Score</text>
-    <text x="346" y="254">Step</text>
-  </g>
-
-  <!-- x = 96 + 5 * step, y = 274 - 250 * score -->
-  <polyline points="96,24 221,104 346,151.5 516,179 596,169"
-            stroke="#22659c" stroke-width="4" fill="none"/>
-  <g fill="#22659c" stroke="#fff" stroke-width="2">
-    <circle cx="96" cy="24" r="6.5"/>
-    <circle cx="221" cy="104" r="6.5"/>
-    <circle cx="346" cy="151.5" r="6.5"/>
-  </g>
-  <text x="246" y="95" fill="#1b507e">0.68</text>
-  <text x="366" y="143" fill="#1b507e">0.49</text>
-  <g font-size="22" fill="#133e65">
-    <text x="516" y="115" font-weight="bold">Best</text>
-    <text x="516" y="145">0.38</text>
-    <path d="M516 153V179" stroke="#133e65" stroke-width="2"/>
-    <circle cx="516" cy="179" r="9" stroke="white" stroke-width="2"/>
-  </g>
-  <g font-size="22" fill="#116ca5">
-    <text x="596" y="115" font-weight="bold">Final</text>
-    <text x="596" y="145">0.42</text>
-    <path d="M596 153V169" stroke="#116ca5" stroke-width="2"/>
-    <rect x="587" y="160" width="18" height="18" stroke="white" stroke-width="2"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="284" viewBox="0 0 720 284" role="img">
+<title>Score history</title>
+<rect width="720" height="284" fill="white"/>
+<g font-family="Arial, sans-serif" font-size="15" fill="#243e5e">
+<text x="28" y="30" font-size="16" font-weight="bold">Score</text>
+<text x="400" y="273" text-anchor="middle">Step</text>
+<path d="M110 60.0H690" stroke="#d8e1eb"/>
+<text x="98" y="65.0" text-anchor="end">1</text>
+<path d="M110 144.0H690" stroke="#d8e1eb"/>
+<text x="98" y="149.0" text-anchor="end">0.69</text>
+<path d="M110 228.0H690" stroke="#d8e1eb"/>
+<text x="98" y="233.0" text-anchor="end">0.38</text>
+<text x="110.0" y="252" text-anchor="middle">0</text>
+<text x="400.0" y="252" text-anchor="middle">50</text>
+<text x="690.0" y="252" text-anchor="middle">100</text>
+<polyline points="110.00,60.00 115.80,63.85 121.60,67.40 127.40,70.78 133.20,74.09 139.00,77.45 144.80,80.97 150.60,84.74 156.40,88.70 162.20,92.76 168.00,96.85 173.80,100.81 179.60,104.52 185.40,107.96 191.20,111.08 197.00,113.92 202.80,116.66 208.60,119.40 214.40,122.21 220.20,125.25 226.00,128.47 231.80,131.89 237.60,135.41 243.40,138.85 249.20,142.10 255.00,145.11 260.80,147.79 266.60,150.21 272.40,152.40 278.20,154.51 284.00,156.65 289.80,158.98 295.60,161.50 301.40,164.21 307.20,167.09 313.00,169.99 318.80,172.78 324.60,175.35 330.40,177.60 336.20,179.55 342.00,181.26 347.80,182.80 353.60,184.32 359.40,185.95 365.20,187.73 371.00,189.77 376.80,191.96 382.60,194.26 388.40,196.51 394.20,198.63 400.00,200.47 405.80,201.99 411.60,203.23 417.40,204.26 423.20,205.16 429.00,206.11 434.80,207.22 440.60,208.49 446.40,210.01 452.20,211.66 458.00,213.37 463.80,214.99 469.60,216.38 475.40,217.49 481.20,218.30 487.00,218.84 492.80,219.19 498.60,219.49 504.40,219.90 510.20,220.47 516.00,221.28 521.80,222.26 527.60,223.34 533.40,224.42 539.20,225.37 545.00,226.05 550.80,226.43 556.60,226.51 562.40,226.35 568.20,226.08 574.00,225.81 579.80,225.67 585.60,225.75 591.40,226.05 597.20,228.00 603.00,227.00 608.80,227.43 614.60,227.67 620.40,227.62 626.20,227.27 632.00,226.62 637.80,225.81 643.60,224.91 649.40,224.10 655.20,223.45 661.00,223.01 666.80,222.80 672.60,222.69 678.40,222.58 684.20,222.34 690.00,217.16" fill="none" stroke="#315885" stroke-width="2.5" stroke-linejoin="round"/>
+<circle cx="597.20" cy="228.00" r="5.5" fill="#087769" stroke="white" stroke-width="1.5"/>
+<text x="420" y="30" fill="#087769" text-anchor="end">Best: step 84 (0.38)</text>
+<circle cx="690.00" cy="217.16" r="5.5" fill="#253f70" stroke="white" stroke-width="1.5"/>
+<text x="690" y="30" fill="#253f70" text-anchor="end">Final: step 100 (0.42)</text>
+</g>
 </svg>

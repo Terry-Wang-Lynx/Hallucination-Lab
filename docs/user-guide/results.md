@@ -1,11 +1,15 @@
 # Read your results
 
-Open **`report.md`** in the output folder (for example `runs/demo-denovo/`). Check the run status below the title, then compare **Final** and **Best**.
+Open **`report.md`** in the output folder (for example `runs/demo-denovo/`). Check the run status below the title, review the **Final**/**Best** comparison table and embedded `history.svg` score plot (omitted if no evaluations completed), then inspect the sequences.
 
 **AI prompt · Read and summarize results**
 
 ```text
-Read the specified Hallucination Lab run or batch directory in read-only mode. Report each run's status, file paths, the steps and scores for Final and Best, and whether their sequences match. Do not modify files or start a run.
+Run `hl status <dir> --json` in read-only mode. Report status and progress.
+For a batch, summarize each entry in `tasks`. For entries with a report, check
+each `output_dir` with the same command and verify that `attempt` matches the batch.
+Only read files when this attempt returns both `report_path` and `sequences_path`.
+Compare Final and Best steps, scores and sequences when available.
 ```
 
 ## Final and Best
@@ -23,15 +27,18 @@ The two records can be identical. For a multi-chain complex, each record keeps e
 
 | Goal | File |
 | --- | --- |
-| Check completion and compare **Final** and **Best** | `report.md` |
+| Check completion, **Final**/**Best** table, and score plot | `report.md` |
+| View the score plot directly (omitted if no evaluations completed) | `history.svg` |
 | Take candidate sequences for downstream work | `sequences.fasta` |
 | Read results from a script | `summary.json` |
-| Review the score trajectory across steps | `history.json` |
+| Inspect per-step scores and sequences | `history.json` |
 | Inspect or reuse the effective settings | `resolved.toml` |
 
 ## Incomplete runs and batches
 
-While a job is still running, `report.md` is not written yet—check live progress with `hl status runs/<name>`. If a run stopped early or was interrupted, `report.md` covers completed steps only. For a batch, check `batch_summary.json` (or `hl status runs/batch`); finished runs remain usable even if another task failed.
+Check progress with `hl status runs/<name>`. During a resume, files from a previous attempt may still be on disk. Add `--json` and wait for both `report_path` and `sequences_path` before reading the current results. Partial reports show completed evaluations only.
+
+Use `hl status runs/batch` for a batch. Completed results remain available even if another task fails.
 
 <details>
 <summary>Technical details and engine exports</summary>
