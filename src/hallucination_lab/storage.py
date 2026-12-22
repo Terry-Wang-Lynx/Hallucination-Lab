@@ -9,7 +9,9 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+from shutil import copyfile
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 
 def pack(value, *, step=None) -> bytes:
@@ -89,6 +91,19 @@ def write(path: Path, content: bytes | str) -> None:
             Path(tmp.name).unlink(missing_ok=True)
 
 
+def link_or_copy(source: Path, path: Path) -> None:
+    """Replace path via an atomic hardlink, falling back to an atomic copy."""
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        try:
+            tmp.hardlink_to(source)
+        except OSError:
+            copyfile(source, tmp)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def write_json(path, data):
     write(path, json.dumps(data, allow_nan=False, ensure_ascii=False, indent=2) + "\n")
 
@@ -107,7 +122,13 @@ def owner(directory):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError(f"A run is active in {directory}") from None
-        yield
+        # Ownership starts before checkpoint recovery. Accept requests only
+        # once the new attempt has published a running summary.
+        lock.truncate(0)
+        try:
+            yield lock
+        finally:
+            lock.truncate(0)
 
 
 def active(directory):
@@ -125,9 +146,12 @@ def active(directory):
 
 def _request(path, operation):
     directory = Path(path).expanduser()
-    if not active(directory) or not (directory / "summary.json").is_file():
+    summary = directory / "summary.json"
+    ready = active(directory) and (directory / ".lock").stat().st_size
+    state = read_json(summary) if ready and summary.is_file() else {}
+    if state.get("status") != "RUNNING":
         raise ValueError(f"No active run in {directory}. Use the current task directory.")
-    if operation == "checkpoint" and not read_json(directory / "summary.json")["resumable"]:
+    if operation == "checkpoint" and not state["resumable"]:
         raise ValueError("This run uses live callbacks and cannot be resumed.")
     (directory / f".{operation}").touch()
 

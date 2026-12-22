@@ -64,10 +64,10 @@ def destination(name, identity, resume):
     if active(path):
         raise RuntimeError(f"A run is active in {path}.")
     summary = read_json(path / "summary.json")
-    if summary["status"] == "COMPLETED":
-        return path, "skip", summary["attempt"], None
     if not summary["resumable"]:
         raise ValueError("This task used a live Python callback. Start a new run.")
+    if summary["status"] == "COMPLETED":
+        return path, "skip", summary["attempt"], None
     checkpoint = path / "checkpoint.npz"
     attempt = summary["attempt"] + 1
     if not checkpoint.exists():
@@ -201,7 +201,7 @@ class Task:
             raise ValueError(error[1])
         with ExitStack() as stack:
             info = dict(task=self.task, name=self.name, backend=selected)
-            prepared = schedule = protocol = None
+            prepared = schedule = protocol = opt = evaluate = optimizer = None
             try:
                 from . import inputs
 
@@ -219,21 +219,21 @@ class Task:
                 _validate_losses(self.task, cfg, opt, evaluate)
                 protocol = inputs.protocol(cfg, policy, evaluate)
             except ModuleNotFoundError as exc:
-                if exc.name not in ("alphafold3", "jax", "numpy"):
+                if (exc.name or "").split(".", 1)[0] not in ("alphafold3", "jax", "numpy"):
                     raise
                 _validate_losses(self.task, cfg)
                 ready, message = False, f"Static checks only. Python module {exc.name!r} is missing."
             else:
                 model = cfg["model"]
                 if adapter is None:
-                    check = environment.report(probe(model.get("weights_path"), model.get("model_name")))
+                    resources = probe(model.get("weights_path"), model.get("model_name"))
+                    check = environment.report(resources)
                     ready, message = check["native"], check["message"]
                 else:
                     from ..engine import adapter_checks
                     adapter_checks.validate_adapter_execution_policy(adapter, model)
                     adapter_checks.validate_adapter_msa_config(adapter, model["msa_sampling"], model["num_msa"])
-                    if not execute:
-                        adapter_checks.validate_adapter_precision_policy(adapter, policy)
+                    adapter_checks.validate_adapter_precision_policy(adapter, policy)
                     ready, message = True, "Using the supplied adapter."
             resumable = save and all(isinstance(v, (str, ExtensionRef)) for v in callbacks.values())
             identity = None
@@ -241,29 +241,37 @@ class Task:
             if save:
                 adapter_key = None
                 if adapter is None:
-                    weights = environment.weight_key(cfg["model"]) if ready else ()
+                    weights = environment.weight_key(model) if protocol and resources.layout else ()
                 else:
                     params = getattr(adapter, "loaded_params", adapter)
-                    weights = getattr(params, "weights_digest", None)
+                    weights = getattr(params, "weights_digest", None) or getattr(adapter, "weights_digest", None)
                     adapter_key = getattr(adapter, "adapter_digest", None) or getattr(params, "model_digest", None)
                     if not (adapter_key and weights):
                         resumable = False
                         message += " Resume requires an adapter ID and a weights ID."
                 if not resumable and resume is not False:
                     raise ValueError("Resume requires ExtensionRefs for callbacks and stable adapter and weight IDs.")
-                identity = sha256_canonical_json(
-                    {
+                if resumable:
+                    payload = {
                         **info,
                         "config": cfg,
                         "loss_params": opt.metadata.params if protocol else None,
                         "optimizer": vars(optimizer.metadata) if protocol else None,
                         "problem": getattr(prepared, "problem_digest", None),
                         "evaluation": protocol.eval_protocol_digest if protocol else None,
-                        "extensions": {k: getattr(v, "spec", v) for k, v in callbacks.items() if resumable},
+                        "extensions": {k: getattr(v, "spec", v) for k, v in callbacks.items()},
                         "weights": weights,
                         "adapter": adapter_key,
                     }
-                )
+                    if protocol and evaluate is not opt and ("loss" in callbacks or "extra_loss" in callbacks):
+                        # Built-ins are fully determined by config; a separate custom optimization
+                        # callback may carry default metadata outside config.
+                        meta = opt.metadata
+                        payload["opt_loss"] = (
+                            meta.loss_id, meta.loss_version, meta.direction,
+                            meta.comparability_scope, vars(meta.diff_declaration),
+                        )
+                    identity = sha256_canonical_json(payload)
                 directory, action, attempt, step = destination(self.name, identity, resume)
             if action == "resume" and not execute:
                 message += " The checkpoint history is verified when the run starts."
@@ -309,4 +317,5 @@ class Task:
                 evaluate,
                 optimizer,
                 protocol,
+                expected_weights=weights if save and adapter is None else None,
             )

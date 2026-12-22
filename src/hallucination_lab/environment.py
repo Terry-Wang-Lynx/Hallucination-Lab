@@ -32,8 +32,8 @@ def weights_path() -> str | None:
 
 def _gpu() -> tuple[int, str] | None:
     """Return the first visible GPU's driver major and SM, using only NVML."""
-    platforms = os.getenv("JAX_PLATFORMS", "").split(",")
-    if platforms[0] and platforms[0] not in ("cuda", "gpu"):
+    platform = os.getenv("JAX_PLATFORMS", "").partition(",")[0].strip()
+    if platform and platform not in ("cuda", "gpu"):
         return None
     device = os.getenv("CUDA_VISIBLE_DEVICES", "0").split(",")[0].strip()
     if not device or device == "-1":
@@ -180,7 +180,9 @@ class Resources(NamedTuple):
 
 
 def probe(model_path=None, model_name=None) -> Resources:
-    location = str(model_path) if model_path is not None else weights_path()
+    location = model_path if model_path is not None else weights_path()
+    if location:
+        location = str(Path(location).expanduser().resolve())
     gpu = _gpu()
     layout = _weight_layout(location, model_name)
     directory = cuda_dir()

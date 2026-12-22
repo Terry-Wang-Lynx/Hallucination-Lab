@@ -250,10 +250,11 @@ def publish(result: RunResult, config: dict | None, *, reports_only=False) -> Ru
         write(paths["config_path"], result.config_path.read_bytes())
     else:
         paths.pop("config_path")
+    # Publish the report last so its links always point at complete files.
     if not reports_only:
-        # A failed rewrite must never expose the previous attempt's report.
-        for key in ("report_path", "sequences_path"):
-            paths[key].unlink(missing_ok=True)
+        paths["report_path"].unlink(missing_ok=True)
+        paths["sequences_path"].unlink(missing_ok=True)
+        (directory / _HISTORY_SVG_NAME).unlink(missing_ok=True)
         write_json(
             paths["history_path"],
             {
@@ -268,8 +269,13 @@ def publish(result: RunResult, config: dict | None, *, reports_only=False) -> Ru
         write(directory / _HISTORY_SVG_NAME, svg)
     else:
         (directory / _HISTORY_SVG_NAME).unlink(missing_ok=True)
-    write(paths["report_path"], report)
     write(paths["sequences_path"], fasta)
+    try:
+        write(paths["report_path"], report)
+    except OSError:
+        if not reports_only:
+            paths["sequences_path"].unlink(missing_ok=True)
+        raise
     return replace(result, **paths)
 
 
@@ -309,7 +315,7 @@ def open_run(path: str | Path) -> RunResult:
             or (data["status"] == "COMPLETED" and (not final or step != data["total_steps"]))
         ):
             raise ValueError(f"Inconsistent result files in {directory}")
-    if history and not (directory / _HISTORY_SVG_NAME).is_file():
-        paths.pop("report_path", None)
     present = {key: file for key, file in paths.items() if file.is_file()}
+    if "sequences_path" not in present or (history and not (directory / _HISTORY_SVG_NAME).is_file()):
+        present.pop("report_path", None)
     return RunResult(**data, run_dir=directory, history=history, opt_steps=updates, **present)

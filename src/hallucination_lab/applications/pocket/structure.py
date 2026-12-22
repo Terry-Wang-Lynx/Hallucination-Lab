@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -15,6 +16,7 @@ _AA3_TO_1: dict[str, str] = {
     "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
 }
 _PHASE = "pocket.reference"
+_CIF_MISSING = frozenset(("", ".", "?"))
 
 
 def distance_to_af3_bin(distance_a: float) -> int:
@@ -25,46 +27,77 @@ def distance_to_af3_bin(distance_a: float) -> int:
     return len(AF3_DISTOGRAM_EDGES_A)
 
 
-def _parse_cif_cb(text: str) -> dict[str, dict[int, tuple[str, tuple[float, float, float]]]]:
-    cols: list[str] = []
-    in_loop = False
+# CIF quotes end only at whitespace. A semicolon at column one delimits a text field.
+_CIF_TOKEN = re.compile(
+    r"""^;[\s\S]*?^;|\#.*|'[^\n]*?'(?=\s|$)|"[^\n]*?"(?=\s|$)|\S+""", re.MULTILINE
+)
+
+
+def _atom_rows(text: str):
+    columns, values = [], []
+    header = False
+    for match in _CIF_TOKEN.finditer(text):
+        token = match[0]
+        if token.startswith("#"):
+            continue
+        if header and token.startswith("_atom_site."):
+            columns.append(token)
+            continue
+        header = token.lower() == "loop_"
+        if header or token.startswith("_") or token.lower().startswith(("stop_", "data_", "save_")):
+            if values:
+                break
+            columns.clear()
+        elif columns:
+            if token[0] in ("'", '"'):
+                if len(token) == 1 or token[-1] != token[0]:
+                    raise cfg_err(_PHASE, "reference_structure", "Unterminated quote in mmCIF atom table.")
+                token = token[1:-1]
+            values.append(token)
+            if len(values) == len(columns):
+                yield dict(zip(columns, values))
+                values.clear()
+    if values:
+        raise cfg_err(_PHASE, "reference_structure", "Malformed mmCIF atom table. Check the number of fields.")
+
+
+def _store_atom(coords, chain, seq_id, comp_id, xyz):
+    residues = coords.setdefault(chain, {})
+    if seq_id in residues:
+        raise cfg_err(_PHASE, "reference_structure", f"Duplicate residue index {seq_id} on chain {chain!r}.")
+    residues[seq_id] = (_AA3_TO_1.get(comp_id, ""), xyz)
+
+
+def _parse_cif_cb(text: str, chains: set[str]) -> dict[str, dict[int, tuple[str, tuple[float, float, float]]]]:
     first_model: str | None = None
     coords: dict[str, dict[int, tuple[str, tuple[float, float, float]]]] = {}
-    for line in text.splitlines():
-        s = line.strip()
-        if s == "loop_":
-            in_loop = False
-            cols = []
-        elif line.startswith("_atom_site."):
-            in_loop = True
-            cols.append(s)
-        elif in_loop and line.startswith("ATOM "):
-            parts = line.split()
-            if len(parts) < len(cols):
+    seen_labels: dict[str, str] = {}
+
+    for r in _atom_rows(text):
+        if r.get("_atom_site.group_PDB") != "ATOM":
+            continue
+        model_num = r.get("_atom_site.pdbx_PDB_model_num", "").strip()
+        if model_num not in _CIF_MISSING:
+            if first_model is None:
+                first_model = model_num
+            elif model_num != first_model:
                 continue
-            r = dict(zip(cols, parts))
-            model_num = r.get("_atom_site.pdbx_PDB_model_num", "")
-            if model_num not in ("", ".", "?"):
-                if first_model is None:
-                    first_model = model_num
-                elif model_num != first_model:
-                    continue
-            if r.get("_atom_site.label_alt_id", ".") not in (".", "A"):
-                continue
-            comp_id = r.get("_atom_site.label_comp_id", "")
-            aname = r.get("_atom_site.label_atom_id", "")
-            if aname != ("CA" if comp_id == "GLY" else "CB"):
-                continue
-            ch = r.get("_atom_site.auth_asym_id") or r.get("_atom_site.label_asym_id", "")
-            seq_s = r.get("_atom_site.label_seq_id", "")
-            if not ch or not seq_s.isdigit():
-                continue
-            seq_id = int(seq_s)
-            aa1 = _AA3_TO_1.get(comp_id, "")
-            xyz = (float(r["_atom_site.Cartn_x"]), float(r["_atom_site.Cartn_y"]), float(r["_atom_site.Cartn_z"]))
-            coords.setdefault(ch, {})[seq_id] = (aa1, xyz)
-        elif in_loop and s.startswith("#"):
-            in_loop = False
+        if r.get("_atom_site.label_alt_id", ".") not in (".", "A"):
+            continue
+        comp_id = r.get("_atom_site.label_comp_id", "")
+        aname = r.get("_atom_site.label_atom_id", "")
+        if aname != ("CA" if comp_id == "GLY" else "CB"):
+            continue
+        auth = r.get("_atom_site.auth_asym_id", "").strip()
+        label = r.get("_atom_site.label_asym_id", "").strip()
+        ch = label if auth in _CIF_MISSING else auth
+        seq_s = r.get("_atom_site.label_seq_id", "")
+        if ch not in chains or not seq_s.isdigit() or int(seq_s) < 1:
+            continue
+        if seen_labels.setdefault(ch, label) != label:
+            raise cfg_err(_PHASE, "reference_structure", f"Ambiguous mmCIF chain {ch!r} maps to multiple label chains.")
+        xyz = tuple(float(r[f"_atom_site.Cartn_{axis}"]) for axis in "xyz")
+        _store_atom(coords, ch, int(seq_s), comp_id, xyz)
     return coords
 
 
@@ -93,7 +126,8 @@ def _parse_pdb_cb(text: str, chains: set[str]) -> dict[str, dict[int, tuple[str,
             continue
         ch = line[21].strip()
         res_s = line[22:26].strip()
-        if not ch or ch not in chains or not res_s.lstrip("-").isdigit():
+        res_num = res_s[1:] if res_s.startswith("-") else res_s
+        if not ch or ch not in chains or not (res_num.isascii() and res_num.isdigit()):
             continue
         seq_id = int(res_s)
         if seq_id < 1:
@@ -105,9 +139,8 @@ def _parse_pdb_cb(text: str, chains: set[str]) -> dict[str, dict[int, tuple[str,
                 "reference_structure",
                 f"PDB insertion code is not supported on chain {ch!r} residue '{res_s}{icode}'. Use 1-based integer residue numbers.",
             )
-        aa1 = _AA3_TO_1.get(comp_id, "")
         xyz = (float(line[30:38]), float(line[38:46]), float(line[46:54]))
-        coords.setdefault(ch, {})[seq_id] = (aa1, xyz)
+        _store_atom(coords, ch, seq_id, comp_id, xyz)
     return coords
 
 
@@ -131,7 +164,7 @@ def extract_reference_scaffold_pairs(
     text = p.read_text(encoding="utf-8")
     source_ids = {cid: str((chain_map or {}).get(cid, cid)) for cid in protein_chains}
     if p.suffix.lower() in (".cif", ".mmcif"):
-        raw = _parse_cif_cb(text)
+        raw = _parse_cif_cb(text, set(source_ids.values()))
     else:
         raw = _parse_pdb_cb(text, set(source_ids.values()))
 

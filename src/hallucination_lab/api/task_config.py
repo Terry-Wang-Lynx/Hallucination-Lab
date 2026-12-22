@@ -90,11 +90,11 @@ def build_task(task, options, *, base_dir, backend, adapter=None, files=None, ca
     precision = config.setdefault("precision", {})
     if not isinstance(precision, dict) or not isinstance(model, dict):
         raise ValueError("model and precision must be TOML tables.")
-    if adapter is None and "weights_path" not in model and (local := environment.weights_path()):
+    if adapter is None and model.get("weights_path") is None and (local := environment.weights_path()):
         model["weights_path"] = str(Path(local).expanduser().resolve())
     explicit = (
         backend != "auto"
-        or "implementation" in model
+        or model.get("implementation") is not None
         or "tier" in precision
         or model.get("cuda_grad_precision") is not None
     )

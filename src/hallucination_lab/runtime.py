@@ -5,16 +5,15 @@ from __future__ import annotations
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from pathlib import Path
-from shutil import copyfile
 import signal
 from threading import current_thread, main_thread
 from uuid import uuid4
 
-from . import __version__
+from . import __version__, environment
 from .contracts import ACCELERATED_COMPUTE_BACKENDS, resolve_execution_plan, thaw_json_value
 from .contracts.env import _inspect_config_recycles, resolve_eval_seed
 from .results import RunResult, _summary, check_updates, open_run, publish, record
-from .storage import owner, pack, read_json, unpack, write, write_json
+from .storage import link_or_copy, owner, pack, read_json, unpack, write, write_json
 
 
 class Progress:
@@ -31,6 +30,8 @@ class Progress:
         self.adapter = None
         self.before = {}
         self.previous = {}
+        self.restored_events = 0
+        self.config_reason = plan.get("execution_preview", {}).get("config_fallback_reason")
 
     def restore(self, prepared, policy, schedule, seed, protocol, step):
         from .engine.loop import resume_state
@@ -43,6 +44,7 @@ class Progress:
         if state.step_index != step:
             raise ValueError("Checkpoint step differs from the resume preview.")
         self.events = data["events"]
+        self.restored_events = len(self.events)
         self.updates = data["updates"]
         check_updates(self.updates, step)
         if "optimizer" in data:
@@ -68,12 +70,7 @@ class Progress:
             path = self.directory / file
             cached = next(iter(evaluation.distogram_refs.values()))
             if isinstance(cached, str):
-                source = self.directory / cached
-                path.unlink(missing_ok=True)
-                try:
-                    path.hardlink_to(source)
-                except OSError:
-                    copyfile(source, path)
+                link_or_copy(self.directory / cached, path)
             else:
                 write(path, pack(evaluation.distogram_refs))
             evaluation = replace(
@@ -87,8 +84,8 @@ class Progress:
         self.state = replace(state, final_eval=evaluation, best_eval=self.events[state.best_eval.commit_seq])
         if self.directory:
             if (self.directory / ".checkpoint").exists():
-                self.checkpoint()
                 (self.directory / ".checkpoint").unlink(missing_ok=True)
+                self.checkpoint()
             self.running()
         return evaluation
 
@@ -115,7 +112,7 @@ class Progress:
         )
         implementation = getattr(self.adapter, "implementation", None) or self.info["backend"]
         init_reason = stats.get("init_fallback_reason")
-        if not (cuda or fallback) and (self.previous or not self.events or stats.get("fast_cuda_configured")):
+        if not (cuda or fallback) and (len(self.events) == self.restored_events or stats.get("fast_cuda_configured")):
             return self.previous
         previous = self.previous.get("actual_backend")
         backend = "hl_cuda_r10" if cuda else "jax"
@@ -124,7 +121,7 @@ class Progress:
         elif fallback or init_reason:
             implementation = "jax"
         prior = self.before.get("runtime_fallback_counts", {})
-        reasons = [self.previous.get("fallback_reason"), init_reason]
+        reasons = [self.previous.get("fallback_reason"), self.config_reason, init_reason]
         reasons.extend(
             key
             for key, count in stats.get("runtime_fallback_counts", {}).items()
@@ -197,7 +194,10 @@ def use_adapter(adapter, runtime, resolved, prepared):
             session.finish_task(**shape, failed=False, exc=None)
 
 
-def run(plan, identity, resolved, adapter, runtime, prepared, schedule, opt, evaluate, optimizer, protocol):
+def run(
+    plan, identity, resolved, adapter, runtime, prepared, schedule, opt, evaluate, optimizer, protocol,
+    *, expected_weights=None,
+):
     directory = Path(plan["output_dir"]) if plan["output_dir"] else None
     progress = Progress(plan, directory)
     progress.optimizer = optimizer
@@ -206,8 +206,9 @@ def run(plan, identity, resolved, adapter, runtime, prepared, schedule, opt, eva
         if directory:
             if plan["action"] == "run":
                 directory.mkdir(parents=True)
-            stack.enter_context(owner(directory))
+            lock = stack.enter_context(owner(directory))
             if plan["action"] == "run":
+                progress.running()
                 write_json(directory / "task.json", {"identity": identity, "run_id": progress.info["run_id"]})
             else:
                 info = read_json(directory / "task.json")
@@ -219,6 +220,9 @@ def run(plan, identity, resolved, adapter, runtime, prepared, schedule, opt, eva
                     raise ValueError("The summary belongs to a different run.")
                 if previous.status == "COMPLETED":
                     return publish(previous, config, reports_only=True)
+                action = "resume" if (directory / "checkpoint.npz").exists() else "restart"
+                if plan["action"] != action or plan["attempt"] != previous.attempt + 1:
+                    raise ValueError("The run changed after the resume check. Retry to use its latest state.")
                 if plan["action"] == "resume":
                     progress.restore(
                         prepared,
@@ -228,11 +232,16 @@ def run(plan, identity, resolved, adapter, runtime, prepared, schedule, opt, eva
                         protocol,
                         plan["resume_from_step"],
                     )
-            (directory / ".stop").unlink(missing_ok=True)
-            progress.running()
+                for control in (".stop", ".checkpoint"):
+                    (directory / control).unlink(missing_ok=True)
+                progress.running()
+            lock.write("ready")
+            lock.flush()
         try:
             stack.enter_context(_interrupts(progress))
             with use_adapter(adapter, runtime, resolved, prepared) as active:
+                if expected_weights and environment.weight_key(config["model"]) != expected_weights:
+                    raise ValueError("The weights changed while loading the task. Retry with the intended weights.")
                 progress.adapter = active
                 progress.before = progress.stats()
                 outcome = _execute(config, prepared, schedule, opt, evaluate, optimizer, protocol, progress)
