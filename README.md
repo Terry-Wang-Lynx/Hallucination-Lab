@@ -62,7 +62,7 @@ If an AlphaFold 3 environment is already active, you can omit `HL_AF3_ENV`. For 
 
 ## Usage
 
-<p align="center"><img src="docs/assets/workflow.png" width="100%" alt="Define the design task and loss, then run hallucination. Inverse folding and filtering are optional next steps."></p>
+<p align="center"><img src="docs/assets/workflow.png" width="100%" alt="Define the design task and loss, run hallucination, then perform inverse folding and filter the designs."></p>
 
 ### Run an example
 

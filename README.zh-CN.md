@@ -60,7 +60,7 @@ https://github.com/Terry-Wang-Lynx/Hallucination-Lab.git
 
 ## 使用方法
 
-<p align="center"><img src="docs/assets/workflow.png" width="100%" alt="确定设计目标和损失函数后，运行 Hallucination。之后可按需进行逆折叠和筛选。"></p>
+<p align="center"><img src="docs/assets/workflow.png" width="100%" alt="确定设计目标和损失函数，运行 Hallucination，再进行逆折叠和筛选。"></p>
 
 ### 运行示例
 
