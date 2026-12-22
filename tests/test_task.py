@@ -185,6 +185,7 @@ def test_python_callbacks_are_bound_once_and_not_resumable(probe):
     result = probe.run(**options)
     assert observed and all(index is None for index in observed)
     assert optimizer.count == 3
+    assert json.loads((result.run_dir / "task.json").read_text())["identity"] is None
     assert result.best.step == 0 and result.final.score == 1.0
     with pytest.raises(ValueError, match="ExtensionRef"):
         probe.run(resume=True, **options)

@@ -2458,24 +2458,47 @@ class AF3Adapter:
             rng_arr.shape, rng_bytes,
         )
 
+        bwd_out_specs = tuple(
+            jax.ShapeDtypeStruct(x.shape, x.dtype)
+            for x in (diff.aatype_feat, diff.msa_query_seq_32, diff.profile)
+        )
         ctx_box: list[Any] = []
 
-        def _exec_fwd_np(aa_np: np.ndarray, mq_np: np.ndarray, pr_np: np.ndarray) -> tuple[np.ndarray, int]:
+        def _prepare_cuda_f32(
+            aa_np: np.ndarray, mq_np: np.ndarray, pr_np: np.ndarray
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
             aa_f32 = np.ascontiguousarray(aa_np, dtype=np.float32)
             mq_f32 = np.ascontiguousarray(mq_np, dtype=np.float32)
             pr_f32 = np.ascontiguousarray(pr_np, dtype=np.float32)
-            if not (
+            finite = bool(
                 static_fin
-                and bool(np.all(np.isfinite(aa_f32)))
-                and bool(np.all(np.isfinite(mq_f32)))
-                and bool(np.all(np.isfinite(pr_f32)))
-            ):
+                and np.all(np.isfinite(aa_f32))
+                and np.all(np.isfinite(mq_f32))
+                and np.all(np.isfinite(pr_f32))
+            )
+            return aa_f32, mq_f32, pr_f32, finite
+
+        def _build_carrier_and_hybrid_np(
+            aa_f32: np.ndarray, mq_f32: np.ndarray, pr_f32: np.ndarray
+        ) -> tuple[Any, Any]:
+            return rt.get_or_build_carrier_and_hybrid(
+                aux_key=aux_key, atoms_key=atoms_key, identity_key=ident_key,
+                aux_np=aux_np, atoms_np=atoms_np, identity_np=ident_np,
+                aatype_f32=aa_f32, msa_query_f32=mq_f32, profile_f32=pr_f32,
+                num_msa=self.num_msa, msa_sampling=self.msa_sampling,
+                msa_query_grad=bool(msa_query_grad), rng_key=rng_p, recycles=recycles,
+            )
+
+        def _exec_fwd_np(
+            aa_np: np.ndarray, mq_np: np.ndarray, pr_np: np.ndarray
+        ) -> tuple[np.ndarray, tuple[Any, ...]]:
+            aa_f32, mq_f32, pr_f32, finite = _prepare_cuda_f32(aa_np, mq_np, pr_np)
+            if not finite:
                 if cross_step_cuda:
                     with self._prefix_lock:
                         prefix_cache.pop(cuda_slot, None)
-                ctx_box.clear()
-                ctx_box.append(("non_finite", aa_f32.shape, mq_f32.shape, pr_f32.shape))
-                return np.full((nt, nt, 64), np.nan, dtype=np.float32), -1
+                entry: tuple[Any, ...] = ("non_finite", aa_f32.shape, mq_f32.shape, pr_f32.shape)
+                return np.full((nt, nt, 64), np.nan, dtype=np.float32), entry
 
             effective_prefix_in = cuda_prefix_in
             cuda_key: tuple[Any, ...] | None = None
@@ -2496,13 +2519,7 @@ class AF3Adapter:
                 hit = None
 
             self._fast_cuda_cuda_calls += 1
-            carrier, hyb = rt.get_or_build_carrier_and_hybrid(
-                aux_key=aux_key, atoms_key=atoms_key, identity_key=ident_key,
-                aux_np=aux_np, atoms_np=atoms_np, identity_np=ident_np,
-                aatype_f32=aa_f32, msa_query_f32=mq_f32, profile_f32=pr_f32,
-                num_msa=self.num_msa, msa_sampling=self.msa_sampling,
-                msa_query_grad=bool(msa_query_grad), rng_key=rng_p, recycles=recycles,
-            )
+            carrier, hyb = _build_carrier_and_hybrid_np(aa_f32, mq_f32, pr_f32)
             logits_full, gen, used_prev_host = rt.forward_and_save(
                 carrier, hyb, recycles=recycles, rng_seed_u64=rng_seed_u64,
                 detached_prefix_in=effective_prefix_in,
@@ -2520,9 +2537,20 @@ class AF3Adapter:
                             self._lru_put(prefix_cache, cuda_slot, (cuda_key, (hp, hs)), maxsize)
             if detached_prefix_out is not None and used_prev_host is not None:
                 detached_prefix_out["prefix"] = used_prev_host
-            ctx_box.clear()
-            ctx_box.append(("ok", gen, carrier, hyb, used_prev_host))
-            return np.ascontiguousarray(logits_full[:nt, :nt, :], dtype=np.float32), int(gen)
+            entry = ("ok", int(gen), carrier, hyb, used_prev_host)
+            return np.ascontiguousarray(logits_full[:nt, :nt, :], dtype=np.float32), entry
+
+        def _rebuild_bwd_entry_np(
+            aa_np: np.ndarray, mq_np: np.ndarray, pr_np: np.ndarray
+        ) -> tuple[Any, ...]:
+            aa_f32, mq_f32, pr_f32, finite = _prepare_cuda_f32(aa_np, mq_np, pr_np)
+            if not finite:
+                return ("non_finite", aa_f32.shape, mq_f32.shape, pr_f32.shape)
+            if recycles > 0:
+                _, entry = _exec_fwd_np(aa_f32, mq_f32, pr_f32)
+                return entry
+            carrier, hyb = _build_carrier_and_hybrid_np(aa_f32, mq_f32, pr_f32)
+            return ("ok", -1, carrier, hyb, None)
 
         def _exec_bwd_np(ct_logits_valid: np.ndarray, entry: tuple[Any, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             if entry[0] != "ok":
@@ -2566,11 +2594,10 @@ class AF3Adapter:
             return jnp.asarray(lv, dtype=jnp.float32)
 
         def _fast_fwd(aa: jax.Array, mq: jax.Array, pr: jax.Array):
-            aa_dt, mq_dt, pr_dt = aa.dtype, mq.dtype, pr.dtype
             if isinstance(aa, jax.core.Tracer) or isinstance(mq, jax.core.Tracer) or isinstance(pr, jax.core.Tracer):
                 def _cb_fwd(a_np, m_np, p_np):
-                    lv, _ = _exec_fwd_np(a_np, m_np, p_np)
-                    cid = rt.register_traced_ctx((ctx_box[0], aa_dt, mq_dt, pr_dt))
+                    lv, entry = _exec_fwd_np(a_np, m_np, p_np)
+                    cid = rt.register_traced_ctx(entry)
                     return lv, np.int32(cid)
                 lv, cid_arr = jax.pure_callback(
                     _cb_fwd,
@@ -2581,39 +2608,30 @@ class AF3Adapter:
                     aa, mq, pr,
                     vmap_method="sequential",
                 )
-                return lv, cid_arr
-            lv, _ = _exec_fwd_np(np.asarray(aa), np.asarray(mq), np.asarray(pr))
-            return jnp.asarray(lv, dtype=jnp.float32), jnp.int32(0)
+                return lv, (cid_arr, aa, mq, pr)
+            lv, entry = _exec_fwd_np(np.asarray(aa), np.asarray(mq), np.asarray(pr))
+            ctx_box[:] = [entry]
+            return jnp.asarray(lv, dtype=jnp.float32), ()
 
-        def _fast_bwd(res_cid: jax.Array, ct_logits: jax.Array):
-            if isinstance(res_cid, jax.core.Tracer) or isinstance(ct_logits, jax.core.Tracer):
-                def _cb_bwd(cid_np, ct_np):
-                    cid = int(np.asarray(cid_np).item())
-                    with rt._lock:
-                        rec = rt._traced_ctx.pop(cid)
-                    entry = rec[0]
-                    d_aa, d_ms, d_pr = _exec_bwd_np(ct_np, entry)
-                    return (
-                        d_aa.astype(np.dtype(rec[1])),
-                        d_ms.astype(np.dtype(rec[2])),
-                        d_pr.astype(np.dtype(rec[3])),
-                    )
+        def _fast_bwd(res, ct_logits):
+            # Pullbacks can be reused or outlive the cache scope. Only the inputs
+            # are needed to reconstruct an evicted trace entry.
+            def backward(ct, *saved):
+                if saved:
+                    cid, aa, mq, pr = saved
+                    entry = rt.get_traced_ctx(int(np.asarray(cid)))
+                    if entry is None:
+                        entry = _rebuild_bwd_entry_np(aa, mq, pr)
+                else:
+                    entry = ctx_box[0]
+                grads = _exec_bwd_np(ct, entry)
+                return tuple(np.asarray(g, dtype=spec.dtype) for g, spec in zip(grads, bwd_out_specs))
+
+            if res or isinstance(ct_logits, jax.core.Tracer):
                 return jax.pure_callback(
-                    _cb_bwd,
-                    (
-                        jax.ShapeDtypeStruct(diff.aatype_feat.shape, diff.aatype_feat.dtype),
-                        jax.ShapeDtypeStruct(diff.msa_query_seq_32.shape, diff.msa_query_seq_32.dtype),
-                        jax.ShapeDtypeStruct(diff.profile.shape, diff.profile.dtype),
-                    ),
-                    res_cid, ct_logits,
-                    vmap_method="sequential",
+                    backward, bwd_out_specs, ct_logits, *res, vmap_method="sequential",
                 )
-            d_aa, d_ms, d_pr = _exec_bwd_np(np.asarray(ct_logits), ctx_box[0])
-            return (
-                jnp.asarray(d_aa, dtype=diff.aatype_feat.dtype),
-                jnp.asarray(d_ms, dtype=diff.msa_query_seq_32.dtype),
-                jnp.asarray(d_pr, dtype=diff.profile.dtype),
-            )
+            return tuple(map(jnp.asarray, backward(np.asarray(ct_logits))))
 
         _fast_cuda_logits.defvjp(_fast_fwd, _fast_bwd)
 

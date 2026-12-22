@@ -57,6 +57,7 @@ def test_report_table_and_history_svg_real_outputs(tmp_path, monkeypatch):
         if path.name == "report.md":
             # A visible report must not point to a chart or results still being written.
             assert (tmp_path / "history.svg").is_file()
+            assert (tmp_path / "sequences.fasta").is_file()
             assert open_run(tmp_path).best.step == 1
         write(path, data)
 
@@ -167,3 +168,37 @@ def test_backend_history_survives_cache_hits_and_fallback(tmp_path):
     progress.previous = result
     progress.before = stats.copy()
     assert progress.execution() == result
+
+
+def test_backend_reasons_survive_preflight_and_resume(tmp_path):
+    from unittest.mock import Mock
+    from hallucination_lab.runtime import Progress
+
+    plan = dict(task="engine", name="sample", backend="native", attempt=1, total_steps=2, resumable=True)
+    progress = Progress(dict(plan, execution_preview={"config_fallback_reason": "no_cuda"}), tmp_path)
+    progress.adapter = Mock(implementation="native", fast_cuda_execution_stats=lambda: {})
+    progress.events.append(object())
+    assert progress.execution()["fallback_reason"] == "no_cuda"
+
+    progress = Progress(dict(plan, backend="cuda", attempt=2), tmp_path)
+    progress.previous = dict(actual_backend="hl_cuda_r10", actual_implementation="balanced_cuda")
+    progress.adapter = Mock(fast_cuda_execution_stats=lambda: {"init_fallback_reason": "init_failed"})
+    assert progress.execution() == progress.previous
+    progress.events.append(object())
+    assert progress.execution() == dict(actual_backend="mixed", actual_implementation="mixed", fallback_reason="init_failed")
+
+
+def test_report_repair_keeps_existing_files_on_write_failure(tmp_path, monkeypatch):
+    run = results.publish(replace(_result([1.0, 2.0, 3.0]), run_dir=tmp_path), None)
+    write = results.write
+
+    def fail_report(path, content):
+        if path == run.report_path:
+            raise OSError("disk full")
+        write(path, content)
+
+    monkeypatch.setattr(results, "write", fail_report)
+    with pytest.raises(OSError, match="disk full"):
+        results.publish(run, None, reports_only=True)
+    assert open_run(tmp_path).report_path == run.report_path
+    assert run.sequences_path.is_file()

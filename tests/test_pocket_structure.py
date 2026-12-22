@@ -144,6 +144,31 @@ class ReferenceScaffoldParsingTest(unittest.TestCase):
         missing_cb = _MMCIF_HEADER + "".join(base_atoms) + "#\n"
         self._assert_synthetic_format(".cif", intact, missing_cb)
 
+    def test_mmcif_quoted_columns_and_missing_author_chain(self) -> None:
+        header = _MMCIF_HEADER.replace("_atom_site.Cartn_x", "_atom_site.note\n_atom_site.Cartn_x")
+        rows = """ATOM 1 C CA . GLY A 1 '0' 0 0 0 ?
+ATOM 2 C "CB" . SER A 7 'note 12 0 0 end' 6 0 0 .
+"""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "quoted.cif"
+            path.write_text(header + rows)
+            pairs = extract_reference_scaffold_pairs(path, {"A": _SYNTH_SEQ})
+            self.assertEqual(pairs, [["A", 1, "A", 7, distance_to_af3_bin(6.0)]])
+
+    def test_ambiguous_reference_positions(self) -> None:
+        cif = _mmcif_atom(1, "CA", ".", "GLY", "A", 1, 0.0)
+        pdb = _pdb_atom(1, "CA", " ", "GLY", "A", 1, 0.0)
+        with tempfile.TemporaryDirectory() as td:
+            for name, text, error in (
+                ("duplicate.pdb", pdb * 2, "Duplicate"),
+                ("duplicate.cif", _MMCIF_HEADER + cif * 2, "Duplicate"),
+                ("chains.cif", _MMCIF_HEADER + cif + cif.replace("GLY A", "GLY B"), "Ambiguous"),
+            ):
+                path = Path(td) / name
+                path.write_text(text)
+                with self.subTest(name=name), self.assertRaisesRegex(HallucinationLabError, error):
+                    extract_reference_scaffold_pairs(path, {"A": _SYNTH_SEQ})
+
     def test_pdb_gly_ca_nongly_cb_and_missing_cb_skipped(self) -> None:
         base_atoms = [
             _pdb_atom(1, "CA", " ", "GLY", "A", 1, 0.0),

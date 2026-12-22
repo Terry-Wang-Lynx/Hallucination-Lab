@@ -1816,12 +1816,17 @@ class CudaRuntime:
 
     def register_traced_ctx(self, record: Any) -> int:
         with self._lock:
+            if not self._traced_ctx_scopes:
+                return 0
             cid = self._next_traced_call_id
             self._next_traced_call_id += 1
             self._traced_ctx[cid] = record
-            if self._traced_ctx_scopes:
-                self._traced_ctx_scopes[-1].add(cid)
+            self._traced_ctx_scopes[-1].add(cid)
         return cid
+
+    def get_traced_ctx(self, cid: int) -> Any | None:
+        with self._lock:
+            return self._traced_ctx.get(int(cid))
 
     def release_traced_ctx_ids(self, cids: Any) -> int:
         released = 0
