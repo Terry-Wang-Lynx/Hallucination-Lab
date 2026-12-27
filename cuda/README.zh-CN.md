@@ -102,6 +102,7 @@ HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer
 ```bash
 HL_CUDA_ADA352=1 bash cuda/build.sh --arch 89 build/ada352
 export HALLUCINATION_LAB_CUDA_DIR="$PWD/build/ada352"
+HL_CUDA_ADA352=1 HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer
 ```
 
 默认关闭。长度为 352 时，前置循环可以合并网格投影与注意力计算，还可以合并列输出与后续前馈层。确定性 TF32 Pairformer 在不保留尾层中间结果时对投影分块，并将归一化和布局变换合并。

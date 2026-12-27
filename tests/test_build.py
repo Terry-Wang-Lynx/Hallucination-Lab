@@ -256,7 +256,8 @@ def test_pairformer_distogram_vjp_cuda():
 
 @pytest.mark.skipif(os.environ.get("HL_TEST_PAIRFORMER_CUDA") != "1",
                     reason="opt-in CUDA integration test requires a GPU and local AF3 weights")
-def test_pairformer_checkpoint_replay(monkeypatch):
+@pytest.mark.parametrize("bucket", [128, 352])
+def test_pairformer_checkpoint_replay(monkeypatch, bucket):
     """A displaced state must give the same pullback as a fresh forward."""
     import ctypes as c
 
@@ -267,7 +268,9 @@ def test_pairformer_checkpoint_replay(monkeypatch):
     from hallucination_lab.backends.resident_runtime import ResidentRuntime
 
     monkeypatch.setenv("HALLUCINATION_LAB_PARK_PAIRS", "1")
-    task = hl.Task("denovo", input="example", backend="cuda", eval_recycle_count=2)
+    task = hl.Task(
+        "denovo", input="example", backend="cuda", eval_recycle_count=2, token_buckets=[bucket],
+    )
     inputs = []
     forward = CudaRuntime.forward_and_save
 
@@ -281,6 +284,10 @@ def test_pairformer_checkpoint_replay(monkeypatch):
             task.score({"denovo": residue * 100}, runtime=session)
         rt = session._cuda_runtime
         first, second = inputs
+        assert first[0].tokens == bucket
+        if os.getenv("HL_CUDA_ADA352") == "1":
+            manifest = rt.bundle.cuda_dir / "cuda_build_manifest.json"
+            assert json.loads(manifest.read_text())["ada352"] == 1
         assert rt._park_enabled and rt._fwd_lib.hl_trunk_run_pair_only
 
         def prefix():

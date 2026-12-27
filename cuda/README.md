@@ -118,6 +118,7 @@ On an sm_89 GPU, build the specialized kernels in a separate directory.
 ```bash
 HL_CUDA_ADA352=1 bash cuda/build.sh --arch 89 build/ada352
 export HALLUCINATION_LAB_CUDA_DIR="$PWD/build/ada352"
+HL_CUDA_ADA352=1 HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer
 ```
 
 The flag is off by default. At 352 tokens the prefix can fuse grid projections
