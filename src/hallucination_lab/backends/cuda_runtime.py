@@ -9,7 +9,8 @@ only the differentiable pass and skips the prefix computation.
 CudaRuntime owns the native handles. forward_and_save returns logits
 of shape (tokens, tokens, 64) and a generation number. backward_three_channel
 uses saved activations only for that generation. If another state has
-replaced them, it rebinds the inputs and recomputes the required pass.
+replaced them, it rebinds the inputs and either restores the pair stack
+or recomputes the required pass.
 The adapter records any fallback to JAX.
 """
 
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import threading
@@ -1245,6 +1247,11 @@ def _bind_grad_lib(path: Path) -> C.CDLL:
         C.POINTER(_CGradOutputs), C.POINTER(_CGradStats),
     ]
     lib.hl_grad_vjp.restype = C.c_int32
+    if hasattr(lib, "hl_grad_park_pairs") and hasattr(lib, "hl_grad_vjp_parked"):
+        lib.hl_grad_park_pairs.argtypes = [C.c_void_p, C.c_uint64, C.POINTER(C.c_int32)]
+        lib.hl_grad_park_pairs.restype = C.c_int32
+        lib.hl_grad_vjp_parked.argtypes = [*lib.hl_grad_vjp.argtypes, C.c_uint64]
+        lib.hl_grad_vjp_parked.restype = C.c_int32
     lib.hl_grad_invalidate_atom_cache.argtypes = [C.c_void_p]
     lib.hl_grad_invalidate_atom_cache.restype = C.c_int32
     lib.hl_grad_release_saved.argtypes = [C.c_void_p]
@@ -1270,6 +1277,9 @@ def _bind_fwd_lib(path: Path) -> C.CDLL:
         C.POINTER(_CFwdOutputs), C.POINTER(_CFwdStats),
     ]
     lib.hl_trunk_run.restype = C.c_int32
+    if hasattr(lib, "hl_trunk_run_pair_only"):
+        lib.hl_trunk_run_pair_only.argtypes = lib.hl_trunk_run.argtypes
+        lib.hl_trunk_run_pair_only.restype = C.c_int32
     lib.hl_trunk_last_device_view.argtypes = [C.c_void_p, C.POINTER(_CFwdDeviceView)]
     lib.hl_trunk_last_device_view.restype = C.c_int32
     lib.hl_trunk_invalidate_atom_cache.argtypes = [C.c_void_p]
@@ -1298,6 +1308,17 @@ class _SoftHybridSpec:
     profile_f32: np.ndarray      # [N, 31] float32
 
 
+@dataclass(frozen=True, eq=False)
+class _PairCheckpoint:
+    """A native pair stack belongs to one forward within a joint pullback."""
+
+    scope: set[int]
+    generation: int
+    carrier: PackedCarrier
+    hybrid: _SoftHybridSpec
+    prefix: tuple[np.ndarray, np.ndarray] | None
+
+
 class CudaRuntime:
     """Run either CUDA profile and load the prefix engine on demand."""
 
@@ -1322,11 +1343,19 @@ class CudaRuntime:
         self.allow_cuda_graph: bool = bool(allow_cuda_graph)
         self.template_gradient: bool = bool(template_gradient)
         self._backward_calls: int = 0
+        self._pending_pair: _PairCheckpoint | None = None
+        self._parked_pair: _PairCheckpoint | None = None
         self._template_backward_ran_calls: int = 0
         self._lock = threading.RLock()
         self._closed = False
         _preload_cuda13_runtime(bundle.cuda_dir)
         self._grad_lib = _bind_grad_lib(bundle.grad_lib_path)
+        self._park_enabled = (
+            os.getenv("HALLUCINATION_LAB_PARK_PAIRS", "0") == "1"
+            and self.grad_precision == GradPrecision.TF32 and self.deterministic
+            and hasattr(self._grad_lib, "hl_grad_park_pairs")
+            and hasattr(self._grad_lib, "hl_grad_vjp_parked")
+        )
         self._grad_handle = C.c_void_p()
         gcfg = _CGradConfig(
             struct_size=C.sizeof(_CGradConfig),
@@ -1411,6 +1440,8 @@ class CudaRuntime:
     def _bind_grad_carrier(self, carrier: PackedCarrier) -> None:
         if self._bound_grad_carrier is carrier:
             return
+        if self._parked_pair is not None and carrier.tokens != self._parked_pair.carrier.tokens:
+            self._parked_pair = None
         c_obj, keep = carrier.to_c_carrier(validate_gather_bounds=True)
         aux = _CGradCarrierAux(struct_size=C.sizeof(_CGradCarrierAux), memory_space=int(MemorySpace.HOST))
         self._check_grad(
@@ -1506,16 +1537,19 @@ class CudaRuntime:
             strict_distogram_f32=1,
         )
         host_pair = np.empty((N, N, 128), dtype=np.float32)
-        host_single = np.empty((N, 384), dtype=np.float32)
+        # The final distogram never consumes the single stream. Keep a
+        # zero cotangent-compatible placeholder for detached prefix replays.
+        run_pair = getattr(self._fwd_lib, "hl_trunk_run_pair_only", None)
+        host_single = (np.zeros if run_pair else np.empty)((N, 384), dtype=np.float32)
         outs = _CFwdOutputs(
             struct_size=C.sizeof(_CFwdOutputs),
             memory_space=int(MemorySpace.HOST),
             pair=_f32_p(host_pair),
-            single=_f32_p(host_single),
+            single=None if run_pair else _f32_p(host_single),
         )
         st = _CFwdStats()
         self._check_fwd(
-            self._fwd_lib.hl_trunk_run(
+            (run_pair or self._fwd_lib.hl_trunk_run)(
                 self._fwd_handle, C.byref(soft_seq), C.byref(opts), C.byref(outs), C.byref(st)
             ),
             "hl_trunk_run",
@@ -1683,6 +1717,21 @@ class CudaRuntime:
                 prev_c.prev_pair = pair.ctypes.data
                 prev_c.prev_single = _f32_p(single)
 
+            # Within one joint trace, hold one displaced, immutable pair
+            # stack. A cache miss always uses the existing replay path.
+            scope = self._traced_ctx_scopes[-1] if self._traced_ctx_scopes and self._park_enabled else None
+            pending, self._pending_pair = self._pending_pair, None
+            if (
+                scope is not None and pending is not None and pending.scope is scope
+                and pending.carrier.tokens == N and self._parked_pair is None
+            ):
+                stored = C.c_int32(0)
+                self._check_grad(
+                    self._grad_lib.hl_grad_park_pairs(self._grad_handle, pending.generation, C.byref(stored)),
+                    "hl_grad_park_pairs",
+                )
+                if stored.value:
+                    self._parked_pair = pending
             self._bind_grad_carrier(carrier)
             soft = self._build_soft_struct(hyb)
             opts = _CGradRunOptions(
@@ -1708,6 +1757,8 @@ class CudaRuntime:
                 "hl_grad_forward_save",
             )
             gen = int(self._grad_readiness().saved_generation)
+            if scope is not None:
+                self._pending_pair = _PairCheckpoint(scope, gen, carrier, hyb, used_prev_host)
             return logits, gen, used_prev_host
 
     def backward_three_channel(
@@ -1753,6 +1804,7 @@ class CudaRuntime:
             )
             st = _CGradStats()
             r = self._grad_readiness()
+            self._pending_pair = None
             if r.saved_forward_valid and int(r.saved_generation) == int(saved_generation):
                 self._check_grad(
                     self._grad_lib.hl_grad_backward(
@@ -1787,8 +1839,20 @@ class CudaRuntime:
                         prev_single=_f32_p(ps),
                     )
                 soft = self._build_soft_struct(hyb)
+                ticket = self._parked_pair
+                reuse = (
+                    ticket is not None and bool(self._traced_ctx_scopes)
+                    and ticket.scope is self._traced_ctx_scopes[-1]
+                    and ticket.generation == int(saved_generation)
+                    and ticket.carrier is carrier and ticket.hybrid is hyb
+                    and ticket.prefix is prev_host_fallback
+                )
+                name = "hl_grad_vjp_parked" if reuse else "hl_grad_vjp"
+                run = getattr(self._grad_lib, name)
+                if reuse:
+                    self._parked_pair = None
                 self._check_grad(
-                    self._grad_lib.hl_grad_vjp(
+                    run(
                         self._grad_handle,
                         C.byref(prev_c),
                         C.byref(soft),
@@ -1797,8 +1861,9 @@ class CudaRuntime:
                         C.byref(opts),
                         C.byref(out),
                         C.byref(st),
+                        *((int(saved_generation),) if reuse else ()),
                     ),
-                    "hl_grad_vjp",
+                    name,
                 )
                 _ = keep_p
 
@@ -1845,6 +1910,10 @@ class CudaRuntime:
             yield scoped_cids
         finally:
             with self._lock:
+                if self._pending_pair is not None and self._pending_pair.scope is scoped_cids:
+                    self._pending_pair = None
+                if self._parked_pair is not None and self._parked_pair.scope is scoped_cids:
+                    self._parked_pair = None
                 if self._traced_ctx_scopes and self._traced_ctx_scopes[-1] is scoped_cids:
                     self._traced_ctx_scopes.pop()
                 else:
@@ -1878,6 +1947,7 @@ class CudaRuntime:
             n = len(self._traced_ctx)
             self._traced_ctx.clear()
             self._traced_ctx_scopes.clear()
+            self._pending_pair = self._parked_pair = None
             return n
 
     def release_saved(self) -> None:
@@ -1885,6 +1955,7 @@ class CudaRuntime:
         with self._lock:
             if self._closed:
                 return
+            self._pending_pair = self._parked_pair = None
             if self._grad_handle.value:
                 self._check_grad(
                     self._grad_lib.hl_grad_release_saved(self._grad_handle),
@@ -1910,6 +1981,7 @@ class CudaRuntime:
             if self._closed:
                 return
             self._cache_epoch += 1
+            self._pending_pair = self._parked_pair = None
             if self._grad_handle.value:
                 self._check_grad(
                     self._grad_lib.hl_grad_release_scratch(self._grad_handle),
@@ -1948,6 +2020,7 @@ class CudaRuntime:
             self._cache_epoch += 1
             self._traced_ctx.clear()
             self._traced_ctx_scopes.clear()
+            self._pending_pair = self._parked_pair = None
             self._carrier_cache.clear()
             self._tpl_cache.clear()
             self._bound_grad_carrier = None

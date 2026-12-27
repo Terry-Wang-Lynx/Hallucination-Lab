@@ -315,6 +315,14 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
                                     HlTrunkOutputs* outputs,
                                     HlTrunkRunStats* stats);
 
+// For distogram-only recycle prefixes. Single outputs and both single
+// device-view pointers are unavailable. The regular entry point is unchanged.
+HL_TRUNK_API int32_t hl_trunk_run_pair_only(HlTrunkEngine* engine,
+                                            const HlTrunkSoftSeq* soft_seq,
+                                            const HlTrunkRunOptions* options,
+                                            HlTrunkOutputs* outputs,
+                                            HlTrunkRunStats* stats);
+
 HL_TRUNK_API int32_t hl_trunk_last_device_view(const HlTrunkEngine* engine,
                                                  HlTrunkDeviceView* out_view);
 

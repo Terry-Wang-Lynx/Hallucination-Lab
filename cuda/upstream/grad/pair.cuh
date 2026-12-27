@@ -20,6 +20,7 @@ struct TriMul {
 };
 struct TriMulSave {
   LnSave lnIn, lnC;
+  real* pre_gate = nullptr;  // only retained during local recomputation
   real *xn, *proj, *gate, *ab, *center, *cn, *og;   // og: sigmoid of the output gate
   int L;
   bool bf = false;   // BF16: xn, ab, cn, og held in bf16 (the pointers' bytes are bf16), proj the two sigmoids
@@ -555,7 +556,54 @@ inline void triMulBackwardBf(TriMul& m, const TriMulSave& s, const real* mask, c
 }
 #endif
 
-inline TriMulSave triMulForward(const TriMul& m, const real* pair, const real* mask, real* out, int L, const Resid& rs = Resid{}) {
+#ifndef GRAD_F64
+// The projection is not a parameter gradient. Keep its masked value and sigmoid
+// for the VJP while writing the transposed contraction inputs in the same pass.
+template <bool Save>
+__global__ void maskedGateSplitK(float* __restrict__ proj, float* __restrict__ gate,
+                                 const float* __restrict__ mask, float* __restrict__ ab,
+                                 size_t rows, int width, bool interleaved) {
+  __shared__ float tile[32][33];
+  const size_t row0 = blockIdx.x * size_t(32);
+  const int col0 = blockIdx.y * 32, x = threadIdx.x;
+#pragma unroll
+  for (int y = threadIdx.y; y < 32; y += 8) {
+    const size_t r = row0 + y;
+    const int c = col0 + x;
+    if (r < rows && c < width) {
+      const size_t i = r * width + c;
+      const float a = mask ? proj[i] * mask[r] : proj[i];
+      const float b = 1.f / (1.f + exp(-gate[i]));
+      if (Save) {
+        if (mask) proj[i] = a;
+        gate[i] = b;
+      }
+      tile[y][x] = a * b;
+    }
+  }
+  __syncthreads();
+#pragma unroll
+  for (int y = threadIdx.y; y < 32; y += 8) {
+    const int c = col0 + y;
+    const size_t r = row0 + x;
+    if (r < rows && c < width) ab[size_t(planeOf(c, width, interleaved)) * rows + r] = tile[x][y];
+  }
+}
+
+template <bool Save>
+__global__ void gateResidualK(const float* pre, float* gate, const float* base, float* out, size_t count) {
+  const size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x;
+  if (i >= count) return;
+  const float s = 1.f / (1.f + exp(-gate[i]));
+  if (Save) gate[i] = s;
+  // The unfused product rounds to float before the residual addition.
+  const float update = __fmul_rn(pre[i], s);
+  out[i] = base ? __fadd_rn(base[i], update) : update;
+}
+#endif
+
+inline TriMulSave triMulForward(const TriMul& m, const real* pair, const real* mask, real* out, int L,
+                               const Resid& rs = Resid{}, bool rematerializing = false, bool save = true) {
 #ifndef GRAD_F64
   if (BF16) return triMulForwardBf(m, pair, mask, out, L, rs);
 #endif
@@ -567,9 +615,7 @@ inline TriMulSave triMulForward(const TriMul& m, const real* pair, const real* m
   s.lnIn = lnForward(m.lnIn, pair, s.xn, rows);
   s.proj = ARENA.get(rows * I2); s.gate = ARENA.get(rows * I2);
   m.proj.forward(s.xn, s.proj, rows);
-  if (m.masked) rowMaskK<<<blocks(rows * I2), 256, 0, STREAM>>>(s.proj, mask, rows, I2);
   m.gate.forward(s.xn, s.gate, rows);
-  sigmoidK<<<blocks(rows * I2), 256, 0, STREAM>>>(s.gate, rows * I2);
   s.ab = ARENA.get(rows * I2);                                    // channel-major a then b
   s.center = ARENA.get(rows * m.I);
   s.cn = ARENA.get(rows * m.I);
@@ -577,7 +623,18 @@ inline TriMulSave triMulForward(const TriMul& m, const real* pair, const real* m
   {
     Scratch scratch;
     real* pg = ARENA.get(rows * I2);
-    splitChannels(s.proj, s.ab, rows, I2, m.interleaved, s.gate);   // (proj * gate, channel-major)
+#ifndef GRAD_F64
+    const dim3 tile(32, 8), grid((rows + 31) / 32, (I2 + 31) / 32);
+    const auto* active = m.masked ? mask : nullptr;
+    if (save)
+      maskedGateSplitK<true><<<grid, tile, 0, STREAM>>>(s.proj, s.gate, active, s.ab, rows, I2, m.interleaved);
+    else
+      maskedGateSplitK<false><<<grid, tile, 0, STREAM>>>(s.proj, s.gate, active, s.ab, rows, I2, m.interleaved);
+#else
+    if (m.masked) rowMaskK<<<blocks(rows * I2), 256, 0, STREAM>>>(s.proj, mask, rows, I2);
+    sigmoidK<<<blocks(rows * I2), 256, 0, STREAM>>>(s.gate, rows * I2);
+    splitChannels(s.proj, s.ab, rows, I2, m.interleaved, s.gate);
+#endif
     const real *A = s.ab, *B = s.ab + (size_t)m.I * rows;
     if (m.swapAB) std::swap(A, B);
     real* ccm = pg;                                              // reuse: [I][L][L]
@@ -588,8 +645,20 @@ inline TriMulSave triMulForward(const TriMul& m, const real* pair, const real* m
     mergeChannels(ccm, s.center, rows, m.I, false);
   }
   s.lnC = lnForward(m.lnCenter, s.center, s.cn, rows);
-  m.out.forward(s.cn, out, rows);
+  if (rematerializing) s.pre_gate = ARENA.get(rows * m.C);
+  real* pre = s.pre_gate ? s.pre_gate : out;
+  m.out.forward(s.cn, pre, rows);
   m.gating.forward(s.xn, s.og, rows);
+#ifndef GRAD_F64
+  if (!rs.keep) {
+    if (save)
+      gateResidualK<true><<<blocks(rows * m.C), 256, 0, STREAM>>>(pre, s.og, rs.in, out, rows * m.C);
+    else
+      gateResidualK<false><<<blocks(rows * m.C), 256, 0, STREAM>>>(pre, s.og, rs.in, out, rows * m.C);
+    return s;
+  }
+#endif
+  if (pre != out) GK(cudaMemcpyAsync(out, pre, rows * m.C * sizeof(real), cudaMemcpyDeviceToDevice, STREAM));
   sigmoidK<<<blocks(rows * m.C), 256, 0, STREAM>>>(s.og, rows * m.C);
   mulK<<<blocks(rows * m.C), 256, 0, STREAM>>>(out, out, s.og, rows * m.C);
   if (rs.in) residAdd(out, rs, out, L, L, m.C);
@@ -609,8 +678,11 @@ inline void triMulBackward(TriMul& m, const TriMulSave& s, const real* mask, con
   const int L = s.L, I2 = 2 * m.I;
   size_t rows = (size_t)L * L;
   // out = (cn Wout + bout) * og ; og = sigmoid(xn Wgating + b)
-  real* pre = ARENA.get(rows * m.C);
-  m.out.forward(s.cn, pre, rows);
+  real* pre = s.pre_gate;
+  if (!pre) {
+    pre = ARENA.get(rows * m.C);
+    m.out.forward(s.cn, pre, rows);
+  }
   real *dpre = ARENA.get(rows * m.C), *dgl = ARENA.get(rows * m.C);
   gateBwdK<<<blocks(rows * m.C), 256, 0, STREAM>>>(dout, pre, s.og, dpre, dgl, rows * m.C);
   real* dxn = ARENA.get(rows * m.C);
@@ -1068,9 +1140,12 @@ inline void opmBackward(Opm& m, const OpmSave& s, const real* msaMask, const rea
   if (m.grouped || after) colSum(m.bo.g, dact, pr, m.Cz);
   if (!m.grouped) divRowsK<<<blocks(pr * m.Cz), 256, 0, STREAM>>>(dact, s.norm, pr, m.Cz, false, nullptr);
   if (!m.grouped && !after) colSum(m.bo.g, dact, pr, m.Cz);
-  real* op = m.grouped ? s.pnorm : ARENA.get(pr * OO);
-  if (!m.grouped) { OpmSave t = s; opmProducts(m, t, op, false); }
-  mmAT(op, dact, m.wo.g, (int)pr, OO, m.Cz);
+  if (m.wo.g) {
+    Scratch weight_scratch;
+    real* op = m.grouped ? s.pnorm : ARENA.get(pr * OO);
+    if (!m.grouped) { OpmSave t = s; opmProducts(m, t, op, false); }
+    mmAT(op, dact, m.wo.g, (int)pr, OO, m.Cz);
+  }
   real* dop = ARENA.get(pr * OO);
   mmBT(dact, m.wo.w, dop, (int)pr, OO, m.Cz);           // d (the product, or its normalised form) [(i j), OO]
   real *dlm = ARENA.get(rows * m.O), *drm = ARENA.get(rows * m.O);

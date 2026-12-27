@@ -1,9 +1,7 @@
 // Standalone native CUDA trunk-only AlphaFold 3 (R10) forward library and raw
 // distogram-logits / pair / single seam.
 //
-// Builds directly against the frozen colabfold-cuda checkout at commit
-// 11f29c46747a7c20627436b85bf5c46a70245545 (read-only; no upstream files edited).
-// Compile together with $COLABFOLD_CUDA_SOURCE/af3/src/fp8pair.cu via build.sh.
+// Uses the vendored colabfold-cuda kernels. See NOTICE for the source revision.
 
 #include <atomic>
 #include <chrono>
@@ -159,7 +157,7 @@ struct SoftDeviceView {
 // Stock AF3 embedder pass reusing upstream kernels/templateEmbedding while
 // supporting soft query MSA injection and non-zero initial pass-0 prev_pair.
 template <class T>
-void hlEmbed(Trunk& t, const SoftDeviceView& soft, bool has_init_prev_pair) {
+void hlEmbed(Trunk& t, const SoftDeviceView& soft, bool has_init_prev_pair, bool pair_only) {
   const int n = t.n;
   const int C = t.C;
   const size_t pairs = static_cast<size_t>(n) * n;
@@ -231,6 +229,10 @@ void hlEmbed(Trunk& t, const SoftDeviceView& soft, bool has_init_prev_pair) {
                                                 rows, n, t.Cm, 34, false, nullptr, nullptr, nullptr, nullptr);
   }
 
+  if (pair_only) {
+    ++t.pass;
+    return;
+  }
   linear<float, float>(t.targetFeat, t.single, n, t.F, t.Cs, E + "singleActivations");
   T* sln = scratch<T>("emb.prevsln", static_cast<size_t>(n) * t.Cs);
   layerNorm2<float, T>(t.prevSingle, sln, n, t.Cs, E + "prevSingleEmbeddingNormScale",
@@ -240,8 +242,9 @@ void hlEmbed(Trunk& t, const SoftDeviceView& soft, bool has_init_prev_pair) {
 }
 
 template <class T>
-void hlRunTrunkPass(Trunk& t, int msa_blocks, int pf_blocks, const SoftDeviceView& soft, bool has_init_prev_pair) {
-  hlEmbed<T>(t, soft, has_init_prev_pair);
+void hlRunTrunkPass(Trunk& t, int msa_blocks, int pf_blocks, const SoftDeviceView& soft,
+                    bool has_init_prev_pair, bool pair_only) {
+  hlEmbed<T>(t, soft, has_init_prev_pair, pair_only);
   const bool tight = shortPair(static_cast<size_t>(t.n) * t.n, t.C);
   if (tight) {
     releaseScratch({"targetFeat.encoder.", "enc.", "apl.", "emb.", "tmpl.", "trib.", "grid.", "tri.a", "tri.b",
@@ -255,7 +258,13 @@ void hlRunTrunkPass(Trunk& t, int msa_blocks, int pf_blocks, const SoftDeviceVie
   }
   PAIR16 = t.p16;
   for (int k = 0; k < pf_blocks; ++k) {
-    pairformerBlock<T>(t, k);
+    if (pair_only) {
+      // Stock AF3 has pair -> single edges, never single -> pair.
+      pairUpdates<T>(t.pair, t.pairMask, t.n, t.C, "trunk.pairformerBlocks." + std::to_string(k),
+                     t.swap, t.divide, 4, tight);
+    } else {
+      pairformerBlock<T>(t, k);
+    }
   }
   PAIR16 = false;
   if (tight) {
@@ -1135,11 +1144,11 @@ HL_TRUNK_API int32_t hl_trunk_set_carrier(HlTrunkEngine* engine, const HlTrunkCa
   return HL_TRUNK_OK;
 }
 
-HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
-                                    const HlTrunkSoftSeq* soft_seq,
-                                    const HlTrunkRunOptions* options,
-                                    HlTrunkOutputs* outputs,
-                                    HlTrunkRunStats* stats) {
+static int32_t runTrunk(HlTrunkEngine* engine,
+                        const HlTrunkSoftSeq* soft_seq,
+                        const HlTrunkRunOptions* options,
+                        HlTrunkOutputs* outputs,
+                        HlTrunkRunStats* stats, bool pair_only) {
   std::lock_guard<std::mutex> lock(g_api_mu);
   g_last_error.clear();
   if (!engine || engine != g_active_engine) return fail(HL_TRUNK_ERR_STATE, "invalid engine handle");
@@ -1157,6 +1166,10 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
     return fail(HL_TRUNK_ERR_INVALID_ARG, err);
   }
 
+  if (pair_only && (outputs->single || outputs->prev_single || opts.preserve_prev_in_device_view ||
+                    opts.init_prev_single || sharded(engine->trunk) || M.flag("trunk.dialect.parallelPairformer"))) {
+    return fail(HL_TRUNK_ERR_INVALID_ARG, "pair-only prefix requires stock AF3 and no single outputs");
+  }
   const auto t_total0 = std::chrono::steady_clock::now();
   TRY_CUDA(cudaSetDevice(engine->info.device_id), "cudaSetDevice");
   engine->bindStream(opts.stream);
@@ -1292,6 +1305,7 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
   gkey.has_bond_matrix = M.has("batch.bondMatrix");
   gkey.soft_active = soft_dev.active;
   gkey.soft_query_only = soft_dev.query_only;
+  gkey.pair_only = pair_only;
   gkey.template_total_slots = engine->carrier_template_total_slots;
   gkey.template_repeats = engine->carrier_template_repeats;
   gkey.template_has_geom = engine->carrier_template_has_geom;
@@ -1311,16 +1325,18 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
   const int pf_blocks = engine->info.pairformer_blocks;
   auto runPassBody = [&](bool pass0_init) {
     if (engine->fast) {
-      hlRunTrunkPass<half>(t, msa_blocks, pf_blocks, soft_dev, pass0_init);
+      hlRunTrunkPass<half>(t, msa_blocks, pf_blocks, soft_dev, pass0_init, pair_only);
     } else {
-      hlRunTrunkPass<float>(t, msa_blocks, pf_blocks, soft_dev, pass0_init);
+      hlRunTrunkPass<float>(t, msa_blocks, pf_blocks, soft_dev, pass0_init, pair_only);
     }
   };
   auto recyclePass = [&]() {
     if (!t.inPlaceRecycle) {
       CK(cudaMemcpyAsync(t.prevPair, t.pair, pair_bytes, cudaMemcpyDeviceToDevice, STREAM));
     }
-    CK(cudaMemcpyAsync(t.prevSingle, t.single, single_elems * sizeof(float), cudaMemcpyDeviceToDevice, STREAM));
+    if (!pair_only) {
+      CK(cudaMemcpyAsync(t.prevSingle, t.single, single_elems * sizeof(float), cudaMemcpyDeviceToDevice, STREAM));
+    }
     runPassBody(false);
   };
 
@@ -1452,9 +1468,9 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
   engine->last_view.prev_pair_dtype = prev_pair_dtype;
   engine->last_view.run_generation = engine->run_generation;
   engine->last_view.pair = t.pair;
-  engine->last_view.single = t.single;
+  engine->last_view.single = pair_only ? nullptr : t.single;
   engine->last_view.prev_pair = prev_pair_src;
-  engine->last_view.prev_single = prev_single_src;
+  engine->last_view.prev_single = pair_only ? nullptr : prev_single_src;
   engine->last_view.target_feat = t.targetFeat;
   engine->last_view.distogram_logits = engine->disto_valid ? engine->d_disto_logits : nullptr;
   engine->has_last_view = true;
@@ -1484,6 +1500,22 @@ HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
     stats->total_ms = toMs(t_total0, t_total1);
   }
   return HL_TRUNK_OK;
+}
+
+HL_TRUNK_API int32_t hl_trunk_run(HlTrunkEngine* engine,
+                                    const HlTrunkSoftSeq* soft_seq,
+                                    const HlTrunkRunOptions* options,
+                                    HlTrunkOutputs* outputs,
+                                    HlTrunkRunStats* stats) {
+  return runTrunk(engine, soft_seq, options, outputs, stats, false);
+}
+
+HL_TRUNK_API int32_t hl_trunk_run_pair_only(HlTrunkEngine* engine,
+                                            const HlTrunkSoftSeq* soft_seq,
+                                            const HlTrunkRunOptions* options,
+                                            HlTrunkOutputs* outputs,
+                                            HlTrunkRunStats* stats) {
+  return runTrunk(engine, soft_seq, options, outputs, stats, true);
 }
 
 HL_TRUNK_API int32_t hl_trunk_last_device_view(const HlTrunkEngine* engine, HlTrunkDeviceView* out_view) {

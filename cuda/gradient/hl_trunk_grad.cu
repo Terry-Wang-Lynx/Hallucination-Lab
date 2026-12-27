@@ -1,9 +1,9 @@
 // Differentiate the final AF3 trunk pass with respect to the input channels.
 //
 // Adapts frozen colabfold-cuda (commit 11f29c46747a7c20627436b85bf5c46a70245545)
-// strictly read-only without rewriting upstream headers, allocating weight
-// gradients (every Param.g is NULL), running carrier-atom chemistry backward,
-// or linking NCCL (grad/of3train.cuh is optimizer/EMA/checkpoint code pulling
+// with local optimizations for frozen weights. No allocation of weight
+// gradients (every Param.g is NULL), carrier-atom chemistry backward,
+// or NCCL (grad/of3train.cuh is optimizer/EMA/checkpoint code pulling
 // <nccl.h> via grad/of3dist.cuh and is intentionally excluded; upstream AF3
 // reverse-mode uses explicit *Save records + grad::ARENA remat rather than
 // grad/tape.cuh, which is only used by BioEmu2).
@@ -137,6 +137,12 @@ __global__ void stridedF32ToRealK(const float* __restrict__ src,
   const int32_t c = static_cast<int32_t>(t % static_cast<size_t>(cols));
   dst[t] = static_cast<g::real>(src[static_cast<size_t>(r) * static_cast<size_t>(src_stride) +
                                     static_cast<size_t>(src_col_offset + c)]);
+}
+
+__global__ void checkCheckpointBytesK(const unsigned char* a, const unsigned char* b,
+                                      size_t bytes, int32_t* mismatch) {
+  const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < bytes && a[i] != b[i]) atomicExch(mismatch, 1);
 }
 
 __global__ void makePairMaskK(const g::real* __restrict__ seq_mask, g::real* __restrict__ pair_mask, int32_t n) {
@@ -334,29 +340,6 @@ __global__ void checkFiniteRealK(const g::real* __restrict__ x, size_t n, int32_
   const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n && !isfinite(x[i])) *bad_flag = 1;
 }
-
-// Temporary zeroed discard sinks for grad/af3tmpl.cuh:119-120,223-225, which writes
-// dW0/dW1/dW4/dW5/dW6/dW7 unconditionally when template_gradient != 0 on a slot with
-// geometry (slots[k].bin != nullptr). Declare AFTER an enclosing grad::Scratch scope.
-struct TmplGeomSinkGuard {
-  g::af3::TemplateEmbedder* tm = nullptr;
-  bool active = false;
-  void bind(g::af3::TemplateEmbedder& m) {
-    tm = &m;
-    tm->w0.g = g::ARENA.zeros(static_cast<size_t>(m.bins) * static_cast<size_t>(m.Ct));
-    tm->w1.g = g::ARENA.zeros(static_cast<size_t>(m.Ct));
-    tm->w4.g = g::ARENA.zeros(static_cast<size_t>(m.Ct));
-    tm->w5.g = g::ARENA.zeros(static_cast<size_t>(m.Ct));
-    tm->w6.g = g::ARENA.zeros(static_cast<size_t>(m.Ct));
-    tm->w7.g = g::ARENA.zeros(static_cast<size_t>(m.Ct));
-    active = true;
-  }
-  ~TmplGeomSinkGuard() {
-    if (active && tm) {
-      tm->w0.g = tm->w1.g = tm->w4.g = tm->w5.g = tm->w6.g = tm->w7.g = nullptr;
-    }
-  }
-};
 
 struct GradModeGuard {
   bool prev_bf16 = false;
@@ -634,6 +617,59 @@ struct HlGradEngine {
   size_t msa_slot_stride = 0;
   g::real* d_pairs_slab = nullptr;
   size_t pairs_slab_cap = 0;
+  // Only the pair mask and inputs to each block survive a carrier
+  // switch. MSA, template and embedding saves are reconstructed by the VJP.
+  g::real* parked_pairs = nullptr;
+  size_t parked_cap = 0;
+  uint64_t parked_generation = 0;
+  int32_t parked_tokens = 0;
+
+  void releaseParked() {
+    freeDevPtr(parked_pairs);
+    parked_cap = 0;
+    parked_tokens = 0;
+    parked_generation = 0;
+  }
+
+  int32_t parkPairs(uint64_t generation, int32_t* stored) {
+    if (!saved_valid || !generation || generation != saved_generation ||
+        saved_precision != HL_GRAD_PREC_TF32 || saved_keep_pf_saves != 0 ||
+        saved_tokens > 384 || g::STREAM != own_stream || !d_pairs_slab)
+      return HL_GRAD_OK;
+    const size_t needed = size_t(msa_blocks + pairformer_blocks + 1) * pair_slot_stride;
+    const size_t bytes = needed * sizeof(g::real);
+    if (!msa_blocks || !deterministic || bytes > (size_t(4) << 30) || pairs_slab_cap != needed)
+      return HL_GRAD_OK;
+    TRY_CUDA(cudaSetDevice(device_id), "select device for pair checkpoints");
+    if (parked_cap < needed) {
+      size_t free_bytes = 0, total_bytes = 0;
+      TRY_CUDA(cudaMemGetInfo(&free_bytes, &total_bytes), "query checkpoint memory");
+      if (free_bytes < bytes + (size_t(6) << 30)) return HL_GRAD_OK;
+      g::real* fresh = nullptr;
+      cudaError_t rc = cudaMalloc(&fresh, bytes);
+      if (rc == cudaErrorMemoryAllocation) {
+        (void)cudaGetLastError();
+        return HL_GRAD_OK;
+      }
+      if (rc != cudaSuccess) return cudaFail(rc, "allocate pair checkpoints");
+      freeDevPtr(parked_pairs);
+      parked_cap = needed;
+      parked_pairs = fresh;
+    }
+    // The first MSA slot is outside the retained Pairformer stack. Store
+    // its exact pair mask there. The replay rebuilds all MSA slots.
+    const size_t mask_bytes = size_t(saved_tokens) * saved_tokens * sizeof(g::real);
+    TRY_CUDA(cudaMemcpyAsync(d_pairs_slab, carrier.d_pair_mask, mask_bytes,
+                             cudaMemcpyDeviceToDevice, own_stream), "park pair mask");
+    std::swap(parked_pairs, d_pairs_slab);
+    std::swap(parked_cap, pairs_slab_cap);
+    parked_tokens = saved_tokens;
+    parked_generation = generation;
+    *stored = 1;
+    invalidateSaved();
+    return HL_GRAD_OK;
+  }
+
   g::real* d_singles_slab = nullptr;
   size_t singles_slab_cap = 0;
   g::real* d_msas_slab = nullptr;
@@ -936,7 +972,8 @@ struct HlGradEngine {
       const g::Arena::Mark mk = g::ARENA.mark();
       g::af3::PairformerSave sv =
           g::af3::pairformerForward(pf[static_cast<size_t>(k)], dl, pairAt(base_pair_slot + k), singleAt(k), pair_mask,
-                                    pair_mask, seq_mask, nullptr, pairAt(base_pair_slot + k + 1), singleAt(k + 1), n);
+                                    pair_mask, seq_mask, nullptr, pairAt(base_pair_slot + k + 1), singleAt(k + 1), n,
+                                    false, k >= pairformer_blocks - keep_tail);
       if (k >= pairformer_blocks - keep_tail) {
         saved_pf[static_cast<size_t>(k)] = sv;
       } else {
@@ -966,14 +1003,11 @@ struct HlGradEngine {
         g::real* op = g::ARENA.get(pair_elems);
         g::real* os = g::ARENA.get(single_elems);
         sv = g::af3::pairformerForward(pf[static_cast<size_t>(k)], dl, pairAt(base_pair_slot + k), singleAt(k),
-                                       pair_mask, pair_mask, seq_mask, nullptr, op, os, n);
+                                       pair_mask, pair_mask, seq_mask, nullptr, op, os, n, true);
       }
-      g::real* dpi = g::ARENA.zeros(pair_elems);
-      g::real* dsi = g::ARENA.zeros(single_elems);
-      g::af3::pairformerBackward(pf[static_cast<size_t>(k)], dl, sv, pair_mask, pair_mask, seq_mask, dp, dsg, dpi, dsi,
+      // pairformerBackward permits aliasing its input/output gradients.
+      g::af3::pairformerBackward(pf[static_cast<size_t>(k)], dl, sv, pair_mask, pair_mask, seq_mask, dp, dsg, dp, dsg,
                                  nullptr);
-      cudaMemcpyAsync(dp, dpi, pair_elems * sizeof(g::real), cudaMemcpyDeviceToDevice, g::STREAM);
-      cudaMemcpyAsync(dsg, dsi, single_elems * sizeof(g::real), cudaMemcpyDeviceToDevice, g::STREAM);
     }
     g::setBf16(prev_bf);
   }
@@ -1026,6 +1060,7 @@ struct HlGradEngine {
     bf16_stage_cap = 0;
     freeDevPtr(d_i32_stage);
     i32_stage_cap = 0;
+    releaseParked();
     freeDevPtr(d_pairs_slab);
     pairs_slab_cap = 0;
     freeDevPtr(d_singles_slab);
@@ -1353,7 +1388,8 @@ struct HlGradEngine {
                             float* out_logits,
                             int32_t out_space,
                             HlGradStats* stats,
-                            bool sync_before_return) {
+                            bool sync_before_return,
+                            uint64_t restore_generation = 0) {
     const auto t_total0 = std::chrono::steady_clock::now();
     if (!carrier.loaded) return fail(HL_GRAD_ERR_STATE, "no active carrier loaded");
     std::string err;
@@ -1376,10 +1412,16 @@ struct HlGradEngine {
     const size_t single_elems = static_cast<size_t>(n) * static_cast<size_t>(single_channels);
     const size_t disto_elems = nn * static_cast<size_t>(distogram_bins);
 
+    if (restore_generation != 0 &&
+        (restore_generation != parked_generation || parked_tokens != n || !tf32_on || keep_pf != 0 ||
+         !parked_pairs || g::STREAM != own_stream ||
+         parked_cap < size_t(msa_blocks + pairformer_blocks + 1) * align64(pair_elems))) {
+      return fail(HL_GRAD_ERR_STATE, "invalid parked Pairformer generation");
+    }
+    if (parked_pairs && parked_tokens != n) releaseParked();
     invalidateSaved();
     rc = ensureTrunkBuffers(n, S, msa_blocks + pairformer_blocks + 1, pairformer_blocks + 1, msa_blocks + 1);
     if (rc != HL_GRAD_OK) return rc;
-
     GradModeGuard mode_guard(false, tf32_on, enable_flash, deterministic);
     g::ARENA.high = 0;
 
@@ -1454,11 +1496,39 @@ struct HlGradEngine {
     g::setBf16(false);
     TRY_CUDA(cudaPeekAtLastError(), "msaForward stack");
 
-    runPairformerStackForward(msa_blocks, carrier.d_pair_mask, carrier.d_seq_mask, n, keep_pf, bf16_trunk);
-    TRY_CUDA(cudaPeekAtLastError(), "pairformerForward stack");
-
-    runDistogramForward(pairAt(msa_blocks + pairformer_blocks), n, opts.strict_distogram_f32 != 0);
-    TRY_CUDA(cudaPeekAtLastError(), "distogramForward");
+    if (restore_generation != 0) {
+      // AF3's pair track is a deterministic function of its input and mask.
+      // Match both before reusing the saved stack.
+      parked_generation = 0;
+      int mismatch = 0;
+      TRY_CUDA(cudaMemsetAsync(d_bad_flag, 0, sizeof(int32_t), g::STREAM), "clear checkpoint flag");
+      auto compare = [&](const g::real* a, const g::real* b, size_t elems) {
+        size_t bytes = elems * sizeof(g::real);
+        checkCheckpointBytesK<<<g::blocks(bytes), 256, 0, g::STREAM>>>(
+            reinterpret_cast<const unsigned char*>(a), reinterpret_cast<const unsigned char*>(b),
+            bytes, d_bad_flag);
+      };
+      compare(carrier.d_pair_mask, parked_pairs, nn);
+      compare(pairAt(msa_blocks), parked_pairs + size_t(msa_blocks) * pair_slot_stride, pair_elems);
+      TRY_CUDA(cudaPeekAtLastError(), "validate parked inputs");
+      TRY_CUDA(cudaMemcpyAsync(&mismatch, d_bad_flag, sizeof(int32_t), cudaMemcpyDeviceToHost, g::STREAM),
+               "read checkpoint flag");
+      TRY_CUDA(cudaStreamSynchronize(g::STREAM), "finish checkpoint comparison");
+      if (mismatch) return fail(HL_GRAD_ERR_STATE, "parked Pairformer input or mask mismatch");
+      // Keep the live MSA checkpoints. Copy only the outputs of the pair stack.
+      const size_t start = size_t(msa_blocks + 1) * pair_slot_stride;
+      TRY_CUDA(cudaMemcpyAsync(d_pairs_slab + start, parked_pairs + start,
+                               size_t(pairformer_blocks) * pair_slot_stride * sizeof(g::real),
+                               cudaMemcpyDeviceToDevice, g::STREAM), "restore checked pair stack");
+      saved_pf.assign(static_cast<size_t>(pairformer_blocks), g::af3::PairformerSave{});
+    } else {
+      runPairformerStackForward(msa_blocks, carrier.d_pair_mask, carrier.d_seq_mask, n, keep_pf, bf16_trunk);
+      TRY_CUDA(cudaPeekAtLastError(), "pairformerForward stack");
+    }
+    if (out_logits || sync_before_return) {
+      runDistogramForward(pairAt(msa_blocks + pairformer_blocks), n, opts.strict_distogram_f32 != 0);
+      TRY_CUDA(cudaPeekAtLastError(), "distogramForward");
+    }
 
     if (out_logits) {
       if (opts.check_finite != 0) {
@@ -1564,7 +1634,6 @@ struct HlGradEngine {
     if (rc != HL_GRAD_OK) return rc;
 
     GradModeGuard mode_guard(false, tf32_on, enable_flash, deterministic);
-    bool used_tmpl_geom_sink = false;
     {
       // Keep saved_em, saved_tm, and tail saved_pf allocations intact across repeated backward calls.
       g::Scratch bw_sc;
@@ -1600,12 +1669,7 @@ struct HlGradEngine {
       g::real* dz = g::cloneR(dp, pair_elems);
       if (saved_template_grad) {
         g::Scratch tm_bw_sc;
-        TmplGeomSinkGuard sink;
-        if (carrier.anyActiveTemplateGeometry()) {
-          sink.bind(tm);
-          used_tmpl_geom_sink = true;
-        }
-        g::af3::templateBackward(tm, carrier.tmpl_slots, saved_tm, carrier.d_pair_mask, dp, dz);
+        g::af3::templateBackward(tm, carrier.tmpl_slots, saved_tm, carrier.d_pair_mask, dp, dz, true);
         TRY_CUDA(cudaPeekAtLastError(), "templateBackward");
       }
 
@@ -1692,7 +1756,7 @@ struct HlGradEngine {
         stats->keep_pf_saves_used = saved_keep_pf_saves;
         stats->distogram_bins = distogram_bins;
         stats->template_backward_ran = saved_template_grad ? 1u : 0u;
-        stats->template_geom_scratch_sink = used_tmpl_geom_sink ? 1u : 0u;
+        stats->template_geom_scratch_sink = 0;
         stats->bf16_trunk_active = bf16_trunk ? 1u : 0u;
         stats->strict_distogram_f32 = opts.strict_distogram_f32 != 0 ? 1u : 0u;
         stats->timing_synchronized = need_sync ? 1u : 0u;
@@ -2085,6 +2149,12 @@ HL_GRAD_API int32_t hl_grad_create(const HlGradConfig* config, HlGradEngine** ou
   TRY_CUDA(cudaStreamSynchronize(g::STREAM), "sync frozen weight pack");
   unloadAllModelSegments();
 
+  // Both grad entry points differentiate a distogram. In AF3 the single
+  // track consumes pair features and never feeds back into the pair track.
+  // The adjoint of every Pairformer single input is therefore zero. Keep the
+  // input shape and the explicit zero dsg for the embedder and diagnostic API.
+  for (auto& block : eng->pf) block.hasSingle = false;
+
   eng->pair_channels = eng->te.C;
   eng->single_channels = eng->te.Cs;
   eng->msa_channels = eng->te.Cm;
@@ -2135,6 +2205,8 @@ HL_GRAD_API int32_t hl_grad_set_carrier(HlGradEngine* engine,
   int32_t rc = engine->bindStream(carrier->stream);
   if (rc != HL_GRAD_OK) return rc;
 
+  if (engine->parked_pairs && engine->parked_tokens != carrier->tokens)
+    engine->releaseParked();
   engine->invalidateSaved();
   engine->carrier.release();
 
@@ -2322,6 +2394,15 @@ HL_GRAD_API int32_t hl_grad_backward(HlGradEngine* engine,
   return engine->backwardLocked(d_logits, d_logits_memory_space, opts, outputs, false, stats);
 }
 
+HL_GRAD_API int32_t hl_grad_park_pairs(HlGradEngine* engine, uint64_t generation, int32_t* stored) {
+  std::lock_guard<std::mutex> lock(g_api_mu);
+  g_last_error.clear();
+  if (!engine || engine != g_active_engine) return fail(HL_GRAD_ERR_STATE, "invalid engine handle");
+  if (!stored || !generation) return fail(HL_GRAD_ERR_INVALID_ARG, "missing checkpoint argument");
+  *stored = 0;
+  return engine->parkPairs(generation, stored);
+}
+
 HL_GRAD_API int32_t hl_grad_vjp(HlGradEngine* engine,
                                   const HlGradPrevState* prev,
                                   const HlGradSoftInput* soft,
@@ -2330,6 +2411,17 @@ HL_GRAD_API int32_t hl_grad_vjp(HlGradEngine* engine,
                                   const HlGradRunOptions* options,
                                   HlGradOutputs* outputs,
                                   HlGradStats* stats) {
+  return hl_grad_vjp_parked(engine, prev, soft, d_logits, d_logits_memory_space, options, outputs, stats, 0);
+}
+
+HL_GRAD_API int32_t hl_grad_vjp_parked(HlGradEngine* engine,
+                                       const HlGradPrevState* prev,
+                                       const HlGradSoftInput* soft,
+                                       const float* d_logits,
+                                       int32_t d_logits_memory_space,
+                                       const HlGradRunOptions* options,
+                                       HlGradOutputs* outputs,
+                                       HlGradStats* stats, uint64_t generation) {
   std::lock_guard<std::mutex> lock(g_api_mu);
   g_last_error.clear();
   if (!engine || engine != g_active_engine) return fail(HL_GRAD_ERR_STATE, "invalid engine handle");
@@ -2337,7 +2429,8 @@ HL_GRAD_API int32_t hl_grad_vjp(HlGradEngine* engine,
   if (!hl_trunk::validMemorySpace(d_logits_memory_space)) {
     return fail(HL_GRAD_ERR_INVALID_ARG, "invalid d_logits_memory_space");
   }
-  if (!outputs) return fail(HL_GRAD_ERR_INVALID_ARG, "outputs is null");
+  if (!outputs || outputs->struct_size != sizeof(HlGradOutputs))
+    return fail(HL_GRAD_ERR_INVALID_ARG, "missing or incompatible grad outputs");
   HlGradRunOptions opts;
   if (options) opts = *options;
   else hl_grad_run_options_init(&opts);
@@ -2356,7 +2449,7 @@ HL_GRAD_API int32_t hl_grad_vjp(HlGradEngine* engine,
   }
   HlGradStats local_stats{};
   int32_t rc = engine->forwardSaveLocked(prev, soft, opts, outputs->distogram_logits, outputs->memory_space,
-                                         stats ? &local_stats : nullptr, false);
+                                         stats ? &local_stats : nullptr, false, generation);
   if (rc != HL_GRAD_OK) return rc;
   rc = engine->backwardLocked(d_logits, d_logits_memory_space, opts, outputs, true,
                               stats ? &local_stats : nullptr);
@@ -2413,6 +2506,7 @@ HL_GRAD_API int32_t hl_grad_pairformer_vjp(HlGradEngine* engine,
   const size_t single_elems = n * static_cast<size_t>(engine->single_channels);
   const size_t disto_elems = nn * static_cast<size_t>(engine->distogram_bins);
 
+  engine->releaseParked();
   engine->invalidateSaved();
   if ((rc = engine->ensureTrunkBuffers(tokens, 0, engine->pairformer_blocks + 1, engine->pairformer_blocks + 1, 0)) !=
           HL_GRAD_OK ||
@@ -2495,6 +2589,7 @@ HL_GRAD_API int32_t hl_grad_invalidate_atom_cache(HlGradEngine* engine) {
   g_last_error.clear();
   if (!engine || engine != g_active_engine) return fail(HL_GRAD_ERR_STATE, "invalid engine handle");
   if (engine->own_stream) TRY_CUDA(cudaStreamSynchronize(engine->own_stream), "sync invalidate_atom_cache");
+  engine->parked_generation = 0;
   engine->clearAtomCache();
   return HL_GRAD_OK;
 }
@@ -2504,6 +2599,7 @@ HL_GRAD_API int32_t hl_grad_release_saved(HlGradEngine* engine) {
   g_last_error.clear();
   if (!engine || engine != g_active_engine) return fail(HL_GRAD_ERR_STATE, "invalid engine handle");
   if (engine->own_stream) TRY_CUDA(cudaStreamSynchronize(engine->own_stream), "sync release_saved");
+  engine->releaseParked();
   engine->invalidateSaved();
   return HL_GRAD_OK;
 }

@@ -154,8 +154,12 @@ inline void gtBackward(GatedTransition& t, const GtSave& s, const real* dout, re
 #endif
   Scratch scratch;
   size_t rows = s.rows;
-  real* g = ARENA.get(rows * t.F);
-  swigluK<<<blocks(rows * t.F), 256, 0, STREAM>>>(s.h, g, rows, t.F);
+  // Frozen output weights only need the upstream gradient and W for dx.
+  real* g = nullptr;
+  if (t.t2.w.g) {
+    g = ARENA.get(rows * t.F);
+    swigluK<<<blocks(rows * t.F), 256, 0, STREAM>>>(s.h, g, rows, t.F);
+  }
   real* dg = ARENA.get(rows * t.F);
   t.t2.backward(g, dout, dg, rows);
   real* dh = ARENA.get(rows * 2 * t.F);
@@ -327,9 +331,19 @@ inline void gridBackwardBf(GridAttn& g, const Dialect& d, const GridSave& s, con
   lnBackward(g.ln, s.ln, dxn, dpair, nn, true);
 }
 #endif
+#ifndef GRAD_F64
+template <bool Save>
+__global__ void gridGateProductK(const float* input, float* gate, float* out, size_t count) {
+  const size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x;
+  if (i >= count) return;
+  const float s = 1.f / (1.f + exp(-gate[i]));
+  if (Save) gate[i] = s;
+  out[i] = input[i] * s;
+}
+#endif
 // pair [n, n, C] -> out (+= when beta 1), mask / maskT [n, n]
 inline GridSave gridForward(const GridAttn& g, const Dialect& d, const real* pair, const real* mask, const real* maskT,
-                            real* out, int n, const Resid& rs = Resid{}) {
+                            real* out, int n, const Resid& rs = Resid{}, bool save = true) {
 #ifndef GRAD_F64
   if (BF16) return gridForwardBf(g, d, pair, mask, maskT, out, n, rs);
 #endif
@@ -350,12 +364,19 @@ inline GridSave gridForward(const GridAttn& g, const Dialect& d, const real* pai
   s.qkvg = ARENA.get(nn * 4 * HD);
   real *q = s.qkvg, *k = q + nn * HD, *v = k + nn * HD, *gt = v + nn * HD;
   g.q.forward(s.act, q, nn); g.k.forward(s.act, k, nn); g.v.forward(s.act, v, nn); g.gate.forward(s.act, gt, nn);
-  sigmoidK<<<blocks(nn * HD), 256, 0, STREAM>>>(gt, nn * HD);
   s.o = ARENA.get(nn * HD);
   { const Sdpa sd_ = gridSdpa(g, n, g.transpose ? maskT : mask, s.nb); s.lse = ARENA.get((size_t)2 * sd_.B * sd_.H * sd_.Q); sdpaForward(sd_, q, HD, k, HD, v, HD, s.o, HD, s.lse); }
   Scratch scratch;
   real* og = ARENA.get(nn * HD);
+#ifndef GRAD_F64
+  if (save)
+    gridGateProductK<true><<<blocks(nn * HD), 256, 0, STREAM>>>(s.o, gt, og, nn * HD);
+  else
+    gridGateProductK<false><<<blocks(nn * HD), 256, 0, STREAM>>>(s.o, gt, og, nn * HD);
+#else
+  sigmoidK<<<blocks(nn * HD), 256, 0, STREAM>>>(gt, nn * HD);
   mulK<<<blocks(nn * HD), 256, 0, STREAM>>>(og, s.o, gt, nn * HD);
+#endif
   if (!g.transpose || g.untransposedResidual) {
     if (!rs.in) { g.out.forward(og, out, nn, 1); return s; }
     g.out.forward(og, out, nn);
@@ -385,8 +406,11 @@ inline void gridBackward(GridAttn& g, const Dialect& d, const GridSave& s, const
   const real* dy = dout;
   if (g.transpose && !g.untransposedResidual) { real* t = ARENA.get(nn * g.C); swap01(dout, t, n, n, g.C); dy = t; }
   real *q = s.qkvg, *k = q + nn * HD, *v = k + nn * HD, *gt = v + nn * HD;
-  real* og = ARENA.get(nn * HD);
-  mulK<<<blocks(nn * HD), 256, 0, STREAM>>>(og, s.o, gt, nn * HD);
+  real* og = nullptr;
+  if (g.out.w.g) {
+    og = ARENA.get(nn * HD);
+    mulK<<<blocks(nn * HD), 256, 0, STREAM>>>(og, s.o, gt, nn * HD);
+  }
   real* dog = ARENA.get(nn * HD);
   g.out.backward(og, dy, dog, nn);
   real* dqkvg = ARENA.get(nn * 4 * HD);
@@ -606,7 +630,8 @@ inline real* cloneR(const real* x, size_t n) {
 // reads the input pair, and its transition the input single.
 inline PairformerSave pairformerForward(Pairformer& b, const Dialect& d, const real* pair, const real* single,
                                         const real* pairMask, const real* maskT, const real* seqMask, const real* extra,
-                                        real* pairOut, real* singleOut, int n) {
+                                        real* pairOut, real* singleOut, int n, bool rematerializing = false,
+                                        bool save = true) {
   const int Cz = b.triOut.C;
   size_t nn = (size_t)n * n;
   PairformerSave s{};
@@ -632,15 +657,32 @@ inline PairformerSave pairformerForward(Pairformer& b, const Dialect& d, const r
       return Resid{in, rate > 0 ? dropTable(n, n, Cz, perRow, rate, dropMix(b.dropSeed * 8 + module), b.dropLines) : nullptr, perRow, rate};
     };
     s.p1 = ARENA.get(nn * Cz);
-    s.tOut = triMulForward(b.triOut, pair, pairMask, s.p1, n, link(pair, true, DROP3_TRI_OUT));
+    s.tOut = triMulForward(b.triOut, pair, pairMask, s.p1, n, link(pair, true, DROP3_TRI_OUT), rematerializing, save);
     s.p2 = ARENA.get(nn * Cz);
-    s.tIn = triMulForward(b.triIn, s.p1, pairMask, s.p2, n, link(s.p1, true, DROP3_TRI_IN));
+    s.tIn = triMulForward(b.triIn, s.p1, pairMask, s.p2, n, link(s.p1, true, DROP3_TRI_IN), rematerializing, save);
     s.p4 = s.p2;
     if (b.hasGrid) {
       s.p3 = ARENA.get(nn * Cz);
-      s.g1 = gridForward(b.grid1, d, s.p2, pairMask, maskT, s.p3, n, link(s.p2, true, DROP3_START));
+      s.g1 = gridForward(b.grid1, d, s.p2, pairMask, maskT, s.p3, n, link(s.p2, true, DROP3_START), save);
       s.p4 = ARENA.get(nn * Cz);
-      s.g2 = gridForward(b.grid2, d, s.p3, pairMask, maskT, s.p4, n, link(s.p3, false, DROP3_END));
+      s.g2 = gridForward(b.grid2, d, s.p3, pairMask, maskT, s.p4, n, link(s.p3, false, DROP3_END), save);
+    }
+    // Rebuilding backward saves does not require the transition output.
+    // The layer norm and the two halves of the hidden projection suffice.
+    if (rematerializing && !b.hasSingle && !BF16 && gtChunkRows(b.pairTrans, nn) == nn) {
+      const auto& t = b.pairTrans;
+      s.pt.rows = nn;
+      s.pt.xn = ARENA.get(nn * t.C);
+      s.pt.ln = lnForward(t.ln, s.p4, s.pt.xn, nn);
+      s.pt.h = ARENA.get(nn * 2 * t.F);
+      t.t1.forward(s.pt.xn, s.pt.h, nn);
+      return s;
+    }
+    if (!save && !b.hasSingle && !BF16) {
+      // This pass has no live saves. Use the destination as the residual.
+      GK(cudaMemcpyAsync(pairOut, s.p4, nn * Cz * sizeof(real), cudaMemcpyDeviceToDevice, STREAM));
+      gtForward(b.pairTrans, s.p4, pairOut, nn, 1);
+      return s;
     }
     s.pair5 = cloneR(s.p4, nn * Cz);
     s.pt = gtForward(b.pairTrans, s.p4, s.pair5, nn, 1);
@@ -660,7 +702,10 @@ inline void pairformerBackward(Pairformer& b, const Dialect& d, const Pairformer
                                real* dpair, real* dsingle, real* dextra) {
   const int n = s.n, Cz = b.triOut.C;
   size_t nn = (size_t)n * n;
-  real* dp = cloneR(dpairOut, nn * Cz);
+  // The sequential, non-dropping path consumes each upstream gradient
+  // before its final accumulating layer norm. No residual copy is needed.
+  const bool in_place = !b.parallel && !BF16 && b.dropRate == 0 && !b.hasSingle && dpair == dpairOut;
+  real* dp = in_place ? dpair : cloneR(dpairOut, nn * Cz);
   if (b.parallel) {
     real* dIn = cloneR(dpairOut, nn * Cz);       // the input's gradient: the residual, and every update's
     if (b.hasSingle) {
@@ -713,9 +758,7 @@ inline void pairformerBackward(Pairformer& b, const Dialect& d, const Pairformer
     { Scratch sc; real* dsa = cloneR(ds, (size_t)n * Cs); singleBackward(b.single, s.sa, seqMask, dsa, ds, dp, dextra); }
     GK(cudaMemcpyAsync(dsingle, ds, (size_t)n * Cs * sizeof(real), cudaMemcpyDeviceToDevice, STREAM));
   }
-  // (a module's bf16 backward reads its incoming gradient whole before it adds into dpair, so in BF16 the running
-  // gradient is passed as both - bindcraft2's ACC - where float's backwards need it copied first)
-  auto cur = [&](Scratch&) { return BF16 ? dp : cloneR(dp, nn * Cz); };
+  auto cur = [&](Scratch&) { return in_place ? dp : cloneR(dp, nn * Cz); };
   // (with dropout an update's gradient is the running gradient under the forward's mask: always a masked copy)
   const float rate = b.dropRate;
   auto masked = [&](Scratch&, bool perRow, int module) { real* du = cloneR(dp, nn * Cz); drop3(du, n, n, Cz, perRow, rate, b.dropSeed, module, b.dropLines); return du; };
@@ -726,7 +769,7 @@ inline void pairformerBackward(Pairformer& b, const Dialect& d, const Pairformer
   }
   { Range r_("bw.triIn"); Scratch sc; real* du = rate > 0 ? masked(sc, true, DROP3_TRI_IN) : cur(sc); triMulBackward(b.triIn, s.tIn, pairMask, du, dp); }
   { Range r_("bw.triOut"); Scratch sc; real* du = rate > 0 ? masked(sc, true, DROP3_TRI_OUT) : cur(sc); triMulBackward(b.triOut, s.tOut, pairMask, du, dp); }
-  GK(cudaMemcpyAsync(dpair, dp, nn * Cz * sizeof(real), cudaMemcpyDeviceToDevice, STREAM));
+  if (!in_place) GK(cudaMemcpyAsync(dpair, dp, nn * Cz * sizeof(real), cudaMemcpyDeviceToDevice, STREAM));
 }
 
 

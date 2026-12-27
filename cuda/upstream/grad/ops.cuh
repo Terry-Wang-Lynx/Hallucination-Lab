@@ -165,7 +165,7 @@ inline LnSave lnForward(const LayerNorm& ln, const bf* x, real* y, size_t rows, 
 
 
 struct LnPairBias { const real* dnb = nullptr; const real* w = nullptr; real* part = nullptr; const real* beta = nullptr; };
-template <int N, class X = real, class DY = real, class DX = real, int HB = 0>   // (DX bf16: a bf16 running gradient)
+template <int N, class X = real, class DY = real, class DX = real, int HB = 0, bool Frozen = false>   // (DX bf16: a bf16 running gradient)
 __global__ void lnBwdRegK(const X* __restrict__ x, const DY* __restrict__ dy, const real* __restrict__ g,
                           const real* __restrict__ mean, const real* __restrict__ rstd, DX* __restrict__ dx,
                           real* __restrict__ dg, real* __restrict__ db, size_t rows, bool accumulate,
@@ -203,7 +203,7 @@ __global__ void lnBwdRegK(const X* __restrict__ x, const DY* __restrict__ dy, co
       } else dv[k] = ldr(dy + r * C + lane + 32 * k);
       real dh = dv[k] * gg[k];
       s1 += dh; s2 += dh * xh[k];
-      pg[k] += dv[k] * xh[k]; pb[k] += dv[k];
+      if constexpr (!Frozen) { pg[k] += dv[k] * xh[k]; pb[k] += dv[k]; }
     }
     for (int o = 16; o; o >>= 1) { s1 += __shfl_xor_sync(~0u, s1, o); s2 += __shfl_xor_sync(~0u, s2, o); }
     s1 /= C; s2 /= C;
@@ -236,6 +236,7 @@ __global__ void lnBwdRegK(const X* __restrict__ x, const DY* __restrict__ dy, co
     }
   } else
     for (size_t r = (size_t)blockIdx.x * warps + warp; r < rows; r += (size_t)gridDim.x * warps) row(r, nullptr);
+  if constexpr (Frozen) return;
 #pragma unroll
   for (int k = 0; k < N; ++k) { sh[warp * 2 * C + lane + 32 * k] = pg[k]; sh[warp * 2 * C + C + lane + 32 * k] = pb[k]; }
   __syncthreads();
@@ -305,6 +306,11 @@ inline void lnBackward(LayerNorm& ln, const LnSave& s, const real* dy, real* dx,
   unsigned gr = (unsigned)std::min<size_t>(blocks(rows, 8), 1024);
   const size_t sh = 8 * 2 * ln.C * sizeof(real);
   const FixedSum fg(ln.g.g, ln.C), fb(ln.b.g, ln.C);   // (DETERMINISTIC: the scale's and offset's gradients in fixed point)
+  if (ln.C == 128 && !ln.g.g && !ln.b.g) {
+    lnBwdRegK<4, real, real, real, 0, true><<<blocks(rows, 8), 256, 0, STREAM>>>(
+        s.x, dy, ln.g.w, s.mean, s.rstd, dx, nullptr, nullptr, rows, accumulate);
+    return;
+  }
 #define LNREG(N) case N: lnBwdRegK<N><<<gr, 256, sh, STREAM>>>(s.x, dy, ln.g.w, s.mean, s.rstd, dx, ln.g.g, ln.b.g, rows, accumulate, LnPairBias{}, fg.fx(), fb.fx()); \
                  fg.finish(); fb.finish(); return;
   if (ln.C % 32 == 0 && sh <= 48 * 1024) switch (ln.C / 32) { LNREG(1) LNREG(2) LNREG(3) LNREG(4) LNREG(5) LNREG(6) LNREG(7) LNREG(8) LNREG(10) LNREG(12) LNREG(14) default: break; }

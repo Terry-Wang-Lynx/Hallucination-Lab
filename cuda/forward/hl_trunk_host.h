@@ -394,6 +394,7 @@ struct GraphKey {
   bool has_bond_matrix = false;
   bool soft_active = false;
   bool soft_query_only = false;
+  bool pair_only = false;
   int32_t template_total_slots = 0;
   std::vector<int32_t> template_repeats;
   std::vector<uint8_t> template_has_geom;
@@ -405,7 +406,8 @@ struct GraphKey {
            precision == o.precision && fast == o.fast && pair16 == o.pair16 &&
            in_place_recycle == o.in_place_recycle && mask_all_ones == o.mask_all_ones &&
            has_bond_matrix == o.has_bond_matrix && soft_active == o.soft_active &&
-           soft_query_only == o.soft_query_only && template_total_slots == o.template_total_slots &&
+           soft_query_only == o.soft_query_only && pair_only == o.pair_only &&
+           template_total_slots == o.template_total_slots &&
            template_repeats == o.template_repeats && template_has_geom == o.template_has_geom;
   }
   bool operator!=(const GraphKey& o) const { return !(*this == o); }

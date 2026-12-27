@@ -84,6 +84,33 @@ Auto selection chooses Native when CUDA is unavailable or incompatible.
 An explicit CUDA request reports the conflict. After execution, `summary.json`
 and `report.md` show the backend used and any fallback reason.
 
+## Pair-only distogram runs
+
+In the AF3 Pairformer, the single representation reads the pair representation.
+The pair path does not read the single path. The distogram uses only the pair result.
+The standard trunk entry point still computes both. The optional
+`hl_trunk_run_pair_only` entry point omits both single pointers in the device view.
+Older libraries without that symbol continue to use the regular prefix.
+
+Set `HALLUCINATION_LAB_PARK_PAIRS=1` **before creating a runtime** to let a
+deterministic TF32 joint VJP keep one additional stack of pair checkpoints.
+This is off by default. It can trade up to 4 GiB of device memory for avoiding a
+second Pairformer forward when one state displaces another. It requires the
+engine stream, at most 384 tokens, no retained tail blocks, and sufficient free
+memory. It is an optimization for immutable forward inputs. Scope exit clears
+Python references, and releasing saved state or scratch frees the extra slab.
+A miss uses normal replay. A mismatched input or mask after a ticket was
+accepted raises an error to prevent mixing two states. Restart the runtime to
+change this option. This does not change the recycle schedule or skip scoring.
+
+For a GPU smoke test, use the local authorized weights and a fresh process
+after rebuilding. The fixture uses generated arrays and checks the outputs
+and gradients across padding, single-track inputs and checkpoint settings.
+
+```bash
+HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer_distogram_vjp_cuda
+```
+
 ## Third-party code
 
 `cuda/upstream/` contains code from Sergey Ovchinnikov’s ColabFold CUDA and `colabfold-cpp`. See [NOTICE](../NOTICE) for the exact versions and the [Beer-Ware License](upstream/LICENSE) for the original terms.

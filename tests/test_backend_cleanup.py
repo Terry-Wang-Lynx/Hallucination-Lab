@@ -250,3 +250,45 @@ def test_packed_output_preserves_custom_distogram_metadata():
     assert tuple(restored.aux_outputs) == ("z", "a")
     assert restored.distogram == distogram
     assert restored.topology_digest == output.topology_digest
+
+
+@pytest.mark.usefixtures("af3")
+def test_pair_ticket_is_scoped_even_on_error():
+    import threading
+    from hallucination_lab.backends.cuda_runtime import CudaRuntime
+
+    rt = object.__new__(CudaRuntime)
+    rt._lock = threading.RLock()
+    rt._traced_ctx_scopes = []
+    rt._pending_pair = rt._parked_pair = None
+    with pytest.raises(RuntimeError, match="aborted"):
+        with rt.track_traced_ctx_scope() as outer:
+            rt._parked_pair = SimpleNamespace(scope=outer)
+            with rt.track_traced_ctx_scope() as inner:
+                rt._pending_pair = SimpleNamespace(scope=inner)
+            assert rt._pending_pair is None
+            assert rt._parked_pair.scope is outer
+            raise RuntimeError("aborted")
+    assert rt._parked_pair is None
+    assert rt._traced_ctx_scopes == []
+
+
+@pytest.mark.usefixtures("af3")
+@pytest.mark.parametrize("native_symbol", [False, True])
+def test_pair_only_optional_abi(monkeypatch, native_symbol):
+    from hallucination_lab.backends import cuda_runtime as cuda
+
+    lib = Mock()
+    if not native_symbol:
+        del lib.hl_trunk_run_pair_only
+        del lib.hl_grad_park_pairs
+        del lib.hl_grad_vjp_parked
+    monkeypatch.setattr(cuda.C, "CDLL", lambda _: lib)
+    fwd = cuda._bind_fwd_lib(Path("."))
+    grad = cuda._bind_grad_lib(Path("."))
+    if native_symbol:
+        assert fwd.hl_trunk_run.argtypes == fwd.hl_trunk_run_pair_only.argtypes
+        assert grad.hl_grad_vjp_parked.argtypes == [*grad.hl_grad_vjp.argtypes, ctypes.c_uint64]
+    else:
+        assert not hasattr(fwd, "hl_trunk_run_pair_only")
+        assert not hasattr(grad, "hl_grad_park_pairs")

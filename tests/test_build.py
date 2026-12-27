@@ -118,6 +118,25 @@ int main() {
   fcfg.struct_size = 0;
   assert(!hl_trunk::validateConfig(&fcfg, err));
 
+  hl_trunk::GraphKey full, pair_only;
+  assert(full == pair_only);
+  pair_only.pair_only = true;
+  assert(full != pair_only);
+  HlTrunkDeviceView view{};
+  HlGradPrevState prev{};
+  float pair = 1.f;
+  view.tokens = 1;
+  view.pair_dtype = HL_TRUNK_DTYPE_F32;
+  assert(hl_grad_prev_from_prefix_view(&view, 0, &prev) == HL_GRAD_ERR_STATE);
+  view.pair = &pair;
+  assert(hl_grad_prev_from_prefix_view(&view, 0, &prev) == HL_GRAD_OK);
+  assert(prev.prev_pair == view.pair && prev.prev_single == nullptr);
+  assert(hl_grad::validatePrevState(&prev, 1, err));
+  float single = 2.f;
+  view.single = &single;
+  assert(hl_grad_prev_from_prefix_view(&view, 0, &prev) == HL_GRAD_OK);
+  assert(prev.prev_single == view.single);
+
   hl_trunk::CarrierLayoutSig sig;
   sig.tokens = 5;
   sig.dense = 24;
@@ -168,3 +187,62 @@ int main() {
         check=True,
     )
     subprocess.run([probe_bin], check=True)
+
+
+@pytest.mark.skipif(os.environ.get("HL_TEST_PAIRFORMER_CUDA") != "1",
+                    reason="opt-in CUDA integration test requires a GPU and local AF3 weights")
+def test_pairformer_distogram_vjp_cuda():
+    """Check the stock distogram dependency and rematerialization on synthetic tensors."""
+    import ctypes as c
+    import numpy as np
+    from hallucination_lab import environment
+    from hallucination_lab.backends import cuda_runtime as cuda
+
+    bundle, error = cuda.try_resolve_verified_bundle(environment.weights_path())
+    assert bundle is not None, error
+    runtime = cuda.CudaRuntime(bundle, fwd_precision="FP16_BF16", grad_precision="TF32")
+    try:
+        assert hasattr(runtime._grad_lib, "hl_grad_vjp_parked")
+        fn = runtime._grad_lib.hl_grad_pairformer_vjp
+        fp = cuda._c_f32_p
+        fn.argtypes = [
+            c.c_void_p, c.c_int32, c.c_void_p, c.c_int32, fp, fp, fp, c.c_int32,
+            c.POINTER(cuda._CGradRunOptions), fp, fp, fp, c.c_int32, c.POINTER(cuda._CGradStats),
+        ]
+        fn.restype = c.c_int32
+        for size, padding in ((64, 0), (65, 3), (96, 1)):
+            rng = np.random.default_rng(811 + size)
+            pair = rng.standard_normal((size, size, 128), dtype=np.float32) * np.float32(0.21)
+            mask = np.ones(size, dtype=np.float32)
+            mask[size - padding:] = 0
+            delta = rng.standard_normal((size, size, 64), dtype=np.float32) * np.float32(1e-4)
+            for precision in (cuda.GradPrecision.FP32, cuda.GradPrecision.TF32):
+                reference = None
+                for keep in (0, 1):
+                    single = rng.standard_normal((size, 384), dtype=np.float32)
+                    logits, dpair, dsingle = (np.full_like(x, np.nan) for x in (delta, pair, single))
+                    opts = cuda._CGradRunOptions(
+                        struct_size=c.sizeof(cuda._CGradRunOptions),
+                        precision_override=int(precision), keep_pf_saves_override=keep,
+                        strict_distogram_f32=1, check_finite=1,
+                    )
+                    stats = cuda._CGradStats()
+                    rc = fn(
+                        runtime._grad_handle, size, pair.ctypes.data, int(cuda.PairDtype.F32),
+                        cuda._f32_p(single), cuda._f32_p(mask), cuda._f32_p(delta),
+                        int(cuda.MemorySpace.HOST), c.byref(opts),
+                        cuda._f32_p(logits), cuda._f32_p(dpair), cuda._f32_p(dsingle),
+                        int(cuda.MemorySpace.HOST), c.byref(stats),
+                    )
+                    runtime._check_grad(rc, "hl_grad_pairformer_vjp")
+                    assert stats.precision_used == precision and stats.keep_pf_saves_used == keep
+                    assert stats.strict_distogram_f32 and np.all(dsingle == 0)
+                    assert np.isfinite(logits).all() and np.isfinite(dpair).all()
+                    assert np.any(dpair != 0)
+                    if reference is None:
+                        reference = logits, dpair
+                    else:
+                        np.testing.assert_array_equal(logits, reference[0])
+                        np.testing.assert_array_equal(dpair, reference[1])
+    finally:
+        runtime.close()

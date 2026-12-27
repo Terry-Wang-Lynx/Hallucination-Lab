@@ -180,7 +180,7 @@ inline TemplateSave templateForward(TemplateEmbedder& m, const std::vector<Templ
 }
 // dout -> every parameter; dpair added (the query's path only: the residual into the pair is the caller's)
 inline void templateBackward(TemplateEmbedder& m, const std::vector<TemplateSlot>& slots, const TemplateSave& s,
-                             const real* pairMask, const real* dout, real* dpair) {
+                             const real* pairMask, const real* dout, real* dpair, bool frozen = false) {
   Scratch scratch;
   const int n = s.n; const size_t pairs = (size_t)n * n, PC = pairs * m.Ct;
   const real scale = (real)(1 / (1e-7 + s.templates));
@@ -212,6 +212,8 @@ inline void templateBackward(TemplateEmbedder& m, const std::vector<TemplateSlot
     if (dIn) add(da, dIn, PC);
     // the slot's features
     add(dq, da, PC);
+    // Template features are fixed. Only the query contributes to the input VJP.
+    if (frozen) continue;
     if (m.hasFeatBias) colSum(m.featBias.g, da, pairs, m.Ct);
     if (m.fused) {
       m.aProj.backward(slots[k].dense, da, nullptr, pairs);

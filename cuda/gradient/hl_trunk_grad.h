@@ -302,13 +302,15 @@ static inline int32_t hl_grad_prev_from_device_view(const HlTrunkDeviceView* vie
   return HL_GRAD_OK;
 }
 
+// The optional pair-only prefix omits single. A null prev_single already
+// means zero in the grad API, and the AF3 pair track is independent of it.
 // Bind the final pair/single emitted by a detached prefix run (e.g. recycles = 9
 // -> 10 completed passes). The view borrows device buffers from the trunk engine.
 static inline int32_t hl_grad_prev_from_prefix_view(const HlTrunkDeviceView* view,
                                                      uint8_t reuse_target_feat_atoms,
                                                      HlGradPrevState* out_prev) {
   if (!view || !out_prev || view->tokens <= 0) return HL_GRAD_ERR_INVALID_ARG;
-  if (view->pair_dtype == HL_TRUNK_DTYPE_NONE || !view->pair || !view->single) {
+  if (view->pair_dtype == HL_TRUNK_DTYPE_NONE || !view->pair) {
     return HL_GRAD_ERR_STATE;
   }
   hl_grad_prev_state_init(out_prev);
@@ -401,6 +403,24 @@ HL_GRAD_API int32_t hl_grad_vjp(HlGradEngine* engine,
                                   const HlGradRunOptions* options,
                                   HlGradOutputs* outputs,
                                   HlGradStats* stats);
+
+// Optional memory-for-compute tradeoff for serialized joint VJPs. Call
+// between a completed host forward and the next state. A nonzero generation
+// is single-use. Rebind the original, immutable inputs before consuming it.
+// A successful save replaces the one slot and sets stored=1. A miss sets
+// stored=0 and leaves the slot alone. Resizing, an isolated Pairformer VJP,
+// atom-cache invalidation and releasing saved state or scratch clear it.
+// A substituted pair input or mask returns HL_GRAD_ERR_STATE. The ticket is
+// consumed on comparison, including mismatch. Use the engine-owned stream.
+HL_GRAD_API int32_t hl_grad_park_pairs(HlGradEngine* engine, uint64_t generation, int32_t* stored);
+HL_GRAD_API int32_t hl_grad_vjp_parked(HlGradEngine* engine,
+                                       const HlGradPrevState* prev,
+                                       const HlGradSoftInput* soft,
+                                       const float* d_logits,
+                                       int32_t d_logits_memory_space,
+                                       const HlGradRunOptions* options,
+                                       HlGradOutputs* outputs,
+                                       HlGradStats* stats, uint64_t generation);
 
 // Isolated frozen-input Pairformer stack + raw symmetrized distogram head last-pass VJP.
 // Does not require an active carrier or soft overlay.

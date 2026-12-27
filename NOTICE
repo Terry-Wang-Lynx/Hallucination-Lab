@@ -120,6 +120,8 @@ The optional native AF3 R10 wrapper builds against ColabFold CUDA by Sergey
 Ovchinnikov and contributors, revision 11f29c46747a7c20627436b85bf5c46a70245545
 (https://github.com/sokrypton/colabfold-cuda). ColabFold CUDA's own code carries
 the following notice. Its third-party files retain the terms listed upstream.
+Local changes to cuda/upstream/grad specialize the frozen-weight backward
+path and fuse gate, transpose and residual operations for distogram runs.
 
 "THE BEER-WARE LICENSE" (Revision 42):
 
