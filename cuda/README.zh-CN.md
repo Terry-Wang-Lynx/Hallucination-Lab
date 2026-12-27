@@ -89,10 +89,10 @@ AF3 的 Pairformer 中，单残基特征读取残基对特征，残基对的更�
 
 在**创建运行时之前**设置 `HALLUCINATION_LAB_PARK_PAIRS=1`，可为确定性 TF32 联合求导额外保留一套残基对检查点。默认关闭。在同一设备上，额外占用最多 4 GiB，避免两态切换后再次执行整套 Pairformer 前向。仅限引擎自有计算流、最多 384 个 token、无额外尾层保留、显存余量充足的情形。前向输入应保持不变。离开求导作用域后清除 Python 引用，释放保存状态或工作区时释放额外显存。缓存未命中时按原流程回放。已受理的缓存请求若发现输入或掩码不匹配会报错，防止混合两态。更改开关后需重新创建运行时。循环次数和硬序列评分保持不变。
 
-重建后可使用本地授权权重，在新进程运行可选 GPU 测试。测试使用合成张量，核对不同填充、单残基输入和检查点设置下的输出及梯度。
+重建后可使用本地授权权重，在新进程运行可选 GPU 测试。测试使用合成张量和内置单体示例，核对不同填充、单残基输入、前置循环模式和检查点设置下的输出及梯度。
 
 ```bash
-HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer_distogram_vjp_cuda
+HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer
 ```
 
 ## 第三方代码

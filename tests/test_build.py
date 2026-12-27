@@ -194,7 +194,9 @@ int main() {
 def test_pairformer_distogram_vjp_cuda():
     """Check the stock distogram dependency and rematerialization on synthetic tensors."""
     import ctypes as c
+
     import numpy as np
+
     from hallucination_lab import environment
     from hallucination_lab.backends import cuda_runtime as cuda
 
@@ -300,6 +302,7 @@ def test_pairformer_checkpoint_replay(monkeypatch):
         with rt.track_traced_ctx_scope():
             _, generation, previous = forward(rt, *first, recycles=2, rng_seed_u64=0)
             forward(rt, *second, recycles=2, rng_seed_u64=0)
+            assert rt._parked_pair is not None
             assert rt._parked_pair.generation == generation
             stored = c.c_int32()
             assert rt._grad_lib.hl_grad_park_pairs(rt._grad_handle, generation, c.byref(stored)) == 0
@@ -308,3 +311,11 @@ def test_pairformer_checkpoint_replay(monkeypatch):
             assert rt._parked_pair is None
             for a, b in zip(actual, expected, strict=True):
                 np.testing.assert_array_equal(a, b)
+
+        # Changing an input in place must never return an unrelated gradient.
+        with rt.track_traced_ctx_scope():
+            _, generation, previous = forward(rt, *first, recycles=2, rng_seed_u64=0)
+            forward(rt, *second, recycles=2, rng_seed_u64=0)
+            previous[0][0, 0, 0] += 4
+            with pytest.raises(RuntimeError, match="input or mask mismatch"):
+                pullback(generation, previous)

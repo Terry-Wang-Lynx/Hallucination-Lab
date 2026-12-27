@@ -104,11 +104,11 @@ accepted raises an error to prevent mixing two states. Restart the runtime to
 change this option. This does not change the recycle schedule or skip scoring.
 
 For a GPU smoke test, use the local authorized weights and a fresh process
-after rebuilding. The fixture uses generated arrays and checks the outputs
-and gradients across padding, single-track inputs and checkpoint settings.
+after rebuilding. The tests compare synthetic tensors and the bundled monomer example across
+padding, single-track inputs, prefix modes and checkpoint settings.
 
 ```bash
-HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer_distogram_vjp_cuda
+HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer
 ```
 
 ## Third-party code
