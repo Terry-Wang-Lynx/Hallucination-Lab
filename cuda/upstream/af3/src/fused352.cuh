@@ -83,13 +83,11 @@ __global__ void __launch_bounds__(704, 1)
     // The normalization kernel emits register fragments in ldmatrix order.
 #pragma unroll
     for (int k = 0; k < 8; ++k) {
-      {
-        const uint4 z = reinterpret_cast<const uint4*>(x)[((r * 22 + warp) * 8 + k) * 32 + lane];
-        xa[k][0] = z.x;
-        xa[k][1] = z.y;
-        xa[k][2] = z.z;
-        xa[k][3] = z.w;
-      }
+      const uint4 z = reinterpret_cast<const uint4*>(x)[((r * 22 + warp) * 8 + k) * 32 + lane];
+      xa[k][0] = z.x;
+      xa[k][1] = z.y;
+      xa[k][2] = z.z;
+      xa[k][3] = z.w;
     }
     cpWait<0>();
     __syncthreads();
@@ -271,15 +269,17 @@ __global__ void __launch_bounds__(704, 1)
 
 inline void compactHead352(const half* x, const half* w, const half* bias, const float* mask, half* out, bool tr,
                            float scale) {
-  auto f = localHead352;
-  static LF_TLS bool ready = false;
   constexpr int sm = 384 * 4 + 384 * 32 * 4 + 352 * 56 * 2;
   static_assert(sm == 90112);
-  if (!ready) {
-    smemAttr(f, sm);
-    ready = true;
+  // Dynamic shared memory is configured on the current device.
+  static LF_TLS int configured = -1;
+  int device;
+  CK(cudaGetDevice(&device));
+  if (configured != device) {
+    smemAttr(localHead352, sm);
+    configured = device;
   }
-  f<<<4 * 352, 704, sm, STREAM>>>(x, w, bias, mask, out, tr, scale);
+  localHead352<<<4 * 352, 704, sm, STREAM>>>(x, w, bias, mask, out, tr, scale);
 }
 
 __global__ void __launch_bounds__(128, 2)
