@@ -342,6 +342,29 @@ __global__ void gridGateProductK(const float* input, float* gate, float* out, si
 }
 #endif
 // pair [n, n, C] -> out (+= when beta 1), mask / maskT [n, n]
+
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+// A tile contains whole 352-grid positions. The final tile is also
+// a multiple of eight rows, so every thread moves one complete float4.
+template <bool Transpose>
+__global__ void tileResid352(const float4* __restrict__ tile, const float4* __restrict__ x,
+                             float4* __restrict__ out, unsigned row0) {
+  unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned r = row0 + i / 32;
+  unsigned p = (Transpose ? (r % 352) * 352 + r / 352 : r) * 32 + i % 32;
+  float4 a = x[p], b = tile[i];
+  out[p] = make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+}
+#endif
+// In the column pass, transpose during the normalization load. The
+// projection and its bias adjoint use the same permutation in both directions.
+inline bool orientGrid352(const GridAttn& g, int n) {
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+  return adaPair && g.transpose && n == 352 && g.C == 128 && !g.ln.g.g && !g.ln.b.g;
+#else
+  return false;
+#endif
+}
 inline GridSave gridForward(const GridAttn& g, const Dialect& d, const real* pair, const real* mask, const real* maskT,
                             real* out, int n, const Resid& rs = Resid{}, bool save = true) {
 #ifndef GRAD_F64
@@ -351,22 +374,53 @@ inline GridSave gridForward(const GridAttn& g, const Dialect& d, const real* pai
   const int HD = g.H * g.D;
   GridSave s; s.n = n;
   s.xn = ARENA.get(nn * g.C);
-  s.ln = lnForward(g.ln, pair, s.xn, nn);
+  const bool orient = orientGrid352(g, n);
+  if (orient) {
+    s.ln = LnSave{pair, ARENA.get(nn), ARENA.get(nn)};
+    lnFwdK<<<blocks(nn, 8), 256, 0, STREAM>>>(pair, g.ln.g.w, g.ln.b.w, s.xn, s.ln.mean, s.ln.rstd, nn, g.C,
+                                              g.ln.eps, (real*)nullptr, n);
+  } else
+    s.ln = lnForward(g.ln, pair, s.xn, nn);
   s.nb = ARENA.get(nn * g.H);
   {
     Scratch scratch;
     real* raw = ARENA.get(nn * g.H);
     g.bias.forward(s.xn, raw, nn);
-    gridBiasK<<<blocks(nn * g.H), 256, 0, STREAM>>>(raw, s.nb, n, g.H, g.transpose && d.swapTransposedBias, false);
+    gridBiasK<<<blocks(nn * g.H), 256, 0, STREAM>>>(raw, s.nb, n, g.H, (g.transpose && d.swapTransposedBias) != orient, false);
   }
   s.act = s.xn;
-  if (g.transpose) { s.act = ARENA.get(nn * g.C); swap01(s.xn, s.act, n, n, g.C); }
+  if (g.transpose && !orient) { s.act = ARENA.get(nn * g.C); swap01(s.xn, s.act, n, n, g.C); }
   s.qkvg = ARENA.get(nn * 4 * HD);
   real *q = s.qkvg, *k = q + nn * HD, *v = k + nn * HD, *gt = v + nn * HD;
-  g.q.forward(s.act, q, nn); g.k.forward(s.act, k, nn); g.v.forward(s.act, v, nn); g.gate.forward(s.act, gt, nn);
+  const size_t block = adaPair ? 22 * 1024 : nn;
+  for (size_t i = 0; i < nn; i += block) {
+    const size_t count = std::min(block, nn - i);
+    const real* x = s.act + i * g.C;
+    g.q.forward(x, q + i * HD, count);
+    g.k.forward(x, k + i * HD, count);
+    g.v.forward(x, v + i * HD, count);
+    g.gate.forward(x, gt + i * HD, count);
+  }
   s.o = ARENA.get(nn * HD);
   { const Sdpa sd_ = gridSdpa(g, n, g.transpose ? maskT : mask, s.nb); s.lse = ARENA.get((size_t)2 * sd_.B * sd_.H * sd_.Q); sdpaForward(sd_, q, HD, k, HD, v, HD, s.o, HD, s.lse); }
   Scratch scratch;
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+  if (adaPair && !rs.keep && rs.in && rs.in != out && n == 352 && g.C == 128 && HD == 128) {
+    const size_t tile = 22 * 1024;
+    real *prod = ARENA.get(tile * HD), *tmp = ARENA.get(tile * HD);
+    for (size_t i = 0; i < nn; i += tile) {
+      const size_t count = std::min(nn - i, tile), elts = count * HD;
+      if (save)
+        gridGateProductK<true><<<blocks(elts), 256, 0, STREAM>>>(s.o + i * HD, gt + i * HD, prod, elts);
+      else
+        gridGateProductK<false><<<blocks(elts), 256, 0, STREAM>>>(s.o + i * HD, gt + i * HD, prod, elts);
+      g.out.forward(prod, tmp, count);
+      auto f = (g.transpose && !g.untransposedResidual) ? tileResid352<true> : tileResid352<false>;
+      f<<<elts / 1024, 256, 0, STREAM>>>((const float4*)tmp, (const float4*)rs.in, (float4*)out, i);
+    }
+    return s;
+  }
+#endif
   real* og = ARENA.get(nn * HD);
 #ifndef GRAD_F64
   if (save)
@@ -420,16 +474,31 @@ inline void gridBackward(GridAttn& g, const Dialect& d, const GridSave& s, const
   real* dnb = ARENA.zeros(nn * g.H);
   sdpaBackward(gridSdpa(g, n, g.transpose ? maskT : mask, s.nb, dnb), q, HD, k, HD, v, HD, dO, HD, dq, HD, dk, HD, dv, HD, false, false, false, s.o, HD, s.lse);
   real* dact = ARENA.get(nn * g.C);
-  g.q.backward(s.act, dq, dact, nn);
-  g.k.backward(s.act, dk, dact, nn, true);
-  g.v.backward(s.act, dv, dact, nn, true);
-  g.gate.backward(s.act, dg, dact, nn, true);
+  const size_t block = adaPair ? 16 * 1024 : nn;
+  for (size_t i = 0; i < nn; i += block) {
+    const size_t count = std::min(block, nn - i);
+    const real* x = s.act + i * g.C;
+    real* dx = dact + i * g.C;
+    g.q.backward(x, dq + i * HD, dx, count);
+    g.k.backward(x, dk + i * HD, dx, count, true);
+    g.v.backward(x, dv + i * HD, dx, count, true);
+    g.gate.backward(x, dg + i * HD, dx, count, true);
+  }
+  const bool orient = orientGrid352(g, n);
   real* dxn = dact;
-  if (g.transpose) { dxn = ARENA.get(nn * g.C); swap01(dact, dxn, n, n, g.C); }
+  if (g.transpose && !orient) {
+    dxn = ARENA.get(nn * g.C);
+    swap01(dact, dxn, n, n, g.C);
+  }
   real* draw = ARENA.zeros(nn * g.H);
-  gridBiasK<<<blocks(nn * g.H), 256, 0, STREAM>>>(draw, dnb, n, g.H, g.transpose && d.swapTransposedBias, true);
+  gridBiasK<<<blocks(nn * g.H), 256, 0, STREAM>>>(draw, dnb, n, g.H,
+                                                  (g.transpose && d.swapTransposedBias) != orient, true);
   g.bias.backward(s.xn, draw, dxn, nn, true);
-  lnBackward(g.ln, s.ln, dxn, dpair, nn, true);
+  if (orient)
+    lnBwdRegK<4, real, real, real, 0, true, true><<<blocks(nn, 8), 256, 0, STREAM>>>(
+        s.ln.x, dxn, g.ln.g.w, s.ln.mean, s.ln.rstd, dpair, nullptr, nullptr, nn, true);
+  else
+    lnBackward(g.ln, s.ln, dxn, dpair, nn, true);
 }
 
 // ---------------------------------------------------------------- the single track's attention, pair-biased
@@ -664,7 +733,8 @@ inline PairformerSave pairformerForward(Pairformer& b, const Dialect& d, const r
     if (b.hasGrid) {
       s.p3 = ARENA.get(nn * Cz);
       s.g1 = gridForward(b.grid1, d, s.p2, pairMask, maskT, s.p3, n, link(s.p2, true, DROP3_START), save);
-      s.p4 = ARENA.get(nn * Cz);
+      // The last grid residual can go directly to the destination on inference-only passes.
+      s.p4 = adaPair && !save && !rematerializing && !b.hasSingle && !BF16 ? pairOut : ARENA.get(nn * Cz);
       s.g2 = gridForward(b.grid2, d, s.p3, pairMask, maskT, s.p4, n, link(s.p3, false, DROP3_END), save);
     }
     // Rebuilding backward saves does not require the transition output.
@@ -680,7 +750,8 @@ inline PairformerSave pairformerForward(Pairformer& b, const Dialect& d, const r
     }
     if (!save && !b.hasSingle && !BF16) {
       // This pass has no live saves. Use the destination as the residual.
-      GK(cudaMemcpyAsync(pairOut, s.p4, nn * Cz * sizeof(real), cudaMemcpyDeviceToDevice, STREAM));
+      if (s.p4 != pairOut)
+        GK(cudaMemcpyAsync(pairOut, s.p4, nn * Cz * sizeof(real), cudaMemcpyDeviceToDevice, STREAM));
       gtForward(b.pairTrans, s.p4, pairOut, nn, 1);
       return s;
     }

@@ -1239,6 +1239,16 @@ void triangle(float* pair, const float* mask, int n, int C, const std::string& p
             });
           }
           triContractBf16(outgoing, np, cs, C, alpha, ab, bb, pb);
+#if defined(HL_CUDA_ADA352)
+          if constexpr (CC == 128) {
+            if (n == 352 && PAIR16 && ccOf() == 89) {
+              // Stream twice as many output columns between barriers.
+              triangleOutRun<128, WO, __nv_bfloat16, half, 32>(pb, W(pre + ".centerNormScale"),
+                  W(pre + ".centerNormOffset"), Wh(pre + ".outputProjection"), t2, into(pair), n, np);
+              return;
+            }
+          }
+#endif
           triangleOutRun<CC, WO, __nv_bfloat16>(pb, W(pre + ".centerNormScale"), W(pre + ".centerNormOffset"),
                                                 Wh(pre + ".outputProjection"), t2, into(pair), n, np);
         });
@@ -1820,9 +1830,11 @@ inline bool lnNormHeads(const float* pair, half* norm, float* raw, size_t rows, 
 }
 // the pair's row `row` (of C channels) as a float* base in whichever storage PAIR16 says it has
 // Grid attention over the pair, rows (tr = false) or columns (tr = true), residual added.
+#include "fused352.cuh"
 template <class T>
 void gridAttention(float* pair, const float* mask, int n, int C, int heads, int D,
-                   const std::string& pre, bool tr, bool swapBias) {
+                   const std::string& pre, bool tr, bool swapBias, const std::string* transition = nullptr,
+                   bool* finished = nullptr) {
   size_t pairs = (size_t)n * n; int Wd = heads * D;
   if constexpr (std::is_same_v<T, half>) {
     // three fused kernels (fusedtriangle.cuh): LN + the bias projection (head-major), then per
@@ -1878,6 +1890,26 @@ void gridAttention(float* pair, const float* mask, int n, int C, int heads, int 
         // dev/af3.md; `f8a::gridIn8(pre, qkvg, pair, qkvgOut, n, 0, pairs, tr, wb, bias, heads, stride, tr && swapBias, kv8,
         // gateBias ? gateBias - 3 * C : nullptr, r0 * n, r0 * n + prs, C, 4 * Wd)` before each gridIn128 is the arm)
         const bool whole = !lean && r0 == 0 && prs == pairs && C == 128 && Wd == 128;
+#if defined(HL_CUDA_ADA352)
+        if (n == 352 && whole && PAIR16 && mask && !MASK_ALL_ONES && !gateBias && !outBias &&
+            !RESIDUAL_INTO && !LF_ACC16 && proc().noFp8 && ccOf() == 89 && D == 32 && heads == 4 &&
+            !FLASH_QHI && fitsSmem(90112)) {
+          // Keep the scratch identity used by the fallback. Only the first quarter
+          // is needed for normalized fragments, and no other family aliases this grid.
+          half* gathered = scratch<half>("grid.gathered", pairs * 128);
+          fused352::normHeads352<<<pairs / 128, 256, 0, STREAM>>>(
+              pair, W(pre + ".actNormScale"), W(pre + ".actNormOffset"), Wh(wb), qkvgOut, bias, tr, tr && swapBias);
+          fused352::compactHead352(qkvgOut, Wh(qkvg), bias, mask, gathered, tr, scale);
+          if (tr && transition && finished && lenW(*transition + ".transition1") == 128 * 1024 &&
+              lenW(*transition + ".transition2") == 128 * 512) {
+            fused352::finishColumns(gathered, Wh(pre + ".outputProjection"), pair, *transition);
+            *finished = true;
+          } else {
+            gridOut128(gathered, pre + ".outputProjection", pair, n, 0, pairs, tr, nullptr);
+          }
+          return;
+        }
+#endif
         if (whole &&     // (a small pair, every row in this chunk: the projection in warp sets)
             gridInSets(pair, W(pre + ".actNormScale"), W(pre + ".actNormOffset"), Wh(qkvg), gateBias ? gateBias - 3 * C : nullptr,
                        qkvgOut, n, pairs, tr, Wh(wb), bias, heads, stride, kv8, C, 4 * Wd, tr && swapBias)) {}
@@ -2078,7 +2110,16 @@ void pairUpdates(float* pair, const float* mask, int n, int C, const std::string
   if (M.has(pre + ".pairAttention1.heads")) {
     int heads = (int)M.meta(pre + ".pairAttention1.heads"), D = (int)M.meta(pre + ".pairAttention1.dimension");
     gridAttention<T>(pair, mask, n, C, heads, D, pre + ".pairAttention1", false, swap); stage("grid.row");
+#if defined(HL_CUDA_ADA352)
+    const std::string follow = pre + ".pairTransition";
+    bool finished = false;
+    gridAttention<T>(pair, mask, n, C, heads, D, pre + ".pairAttention2", true, swap,
+                     releaseBetween ? nullptr : &follow, &finished);
+    stage(finished ? "grid.col+transition" : "grid.col");
+    if (finished) return;
+#else
     gridAttention<T>(pair, mask, n, C, heads, D, pre + ".pairAttention2", true, swap); stage("grid.col");
+#endif
     if (releaseBetween) releaseScratch({ "grid." });
   }
   if (mg::splitting(pair)) {       // (multi-GPU: this rank's rows, then the others')

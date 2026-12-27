@@ -58,27 +58,22 @@ inline const half* transitionW1Tiles(const half* W1, int C, int I, int NC) {
 // columns a chunk (16 keeps MT 2's registers in bounds)
 // NST 1: ONE weight stage, a barrier before each chunk's store into it - for a T4, whose register-staged prefetch (LF_REG_STAGES)
 // holds the next chunk in registers anyway: the second stage was 12 KB that kept its 64 KB SM to ONE block (4 warps)
-template <int C, int WARPS, bool RELU = false, int MT = 1, int NC = FT_NC, class PT = float, int NST = 2,
-          int MINB = ((C == 128 || C == 64) && WARPS == 4 && MT == 1 && NC == 16 && NST == 2) ? (LF_ACC16 && RELU && C == 128 ? 4 : 3) : 1>
-#if LF_REG_STAGES
-__global__ void __launch_bounds__(WARPS * 32, (C == 64 && WARPS == 4 && MT == 1 && NC == 16) ? 3 : 1)
-#else
-__global__ void __launch_bounds__(WARPS * 32, MINB)
-#endif
-fusedTransitionK(float* __restrict__ x, const float* __restrict__ lnScale,
+template <int C, int WARPS, bool RELU, int MT, int NC, class PT, int NST, bool Local>
+__device__ __forceinline__ void transitionTile(float* __restrict__ x, const float* __restrict__ lnScale,
     const float* __restrict__ lnOffset, const half* __restrict__ W1t, const half* __restrict__ W2, size_t rows, int I,
-    const float* __restrict__ b1 = nullptr, const float* __restrict__ b2 = nullptr) {
+    const float* __restrict__ b1, const float* __restrict__ b2, unsigned char* smem, float* destination) {
   constexpr int FT_ROWS = 16 * WARPS * MT, NTH = 32 * WARPS;
   constexpr int LDX = C + 8, KS = C / 16, NT = C / 8;
   constexpr size_t STAGE = ftStage<C, NC, RELU>();
-  extern __shared__ __align__(16) unsigned char smem[];
-  half* Xs = (half*)smem;                                    // [FT_ROWS][LDX]
-  unsigned char* stages = smem + (size_t)FT_ROWS * LDX * 2;
+  // With a local BF16 residual, use stage 1 as scratch until its first transfer.
+  static_assert(!Local || (C == 128 && WARPS == 4 && !RELU && MT == 1 && NC == 16 && NST == 2));
+  half* Xs = (half*)(smem + (Local ? STAGE : 0));                                    // [FT_ROWS][LDX]
+  unsigned char* stages = smem + (Local ? 0 : (size_t)FT_ROWS * LDX * 2);
   auto W1a = [&](int s) { return (half*)(stages + s * STAGE); };
   auto W1b = [&](int s) { return W1a(s) + (RELU ? 0 : C * NC); };
   auto W2s = [&](int s) { return W1b(s) + C * NC; };
   int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, tig = lane & 3;
-  size_t row0 = (size_t)blockIdx.x * FT_ROWS;
+  size_t row0 = Local ? 0 : (size_t)blockIdx.x * FT_ROWS;
   int chunks = I / NC;
   constexpr int IT1 = (C * (NC / 8) + NTH - 1) / NTH, IT2 = (NC * (C / 8) + NTH - 1) / NTH;
   static_assert((NTH / (NC / 8)) % 8 == 0 && (NTH / (C / 8)) % 8 == 0, "stage row steps preserve swizzle bits");
@@ -116,7 +111,7 @@ fusedTransitionK(float* __restrict__ x, const float* __restrict__ lnScale,
 #endif
   __syncthreads();
 #if !LF_REG_STAGES
-  if (NST == 2 && 1 < chunks) issue(1, 1);
+  if (!Local && NST == 2 && 1 < chunks) issue(1, 1);
 #endif
   uint32_t xa[MT][KS][4];
 #pragma unroll
@@ -124,6 +119,10 @@ fusedTransitionK(float* __restrict__ x, const float* __restrict__ lnScale,
 #pragma unroll
     for (int ks = 0; ks < KS; ++ks)
       ldsm4(xa[m][ks], Xs + ((warp * MT + m) * 16 + (lane & 15)) * LDX + ks * 16 + (lane >> 4) * 8);
+  }
+  if constexpr (Local) {
+    __syncthreads();
+    if (1 < chunks) issue(1, 1);
   }
   // (LF_ACC16, AF2's ReLU form at one tile a warp: the 16 x C output accumulated in f16 over the I-wide intermediate -
   // 32 registers where f32 took 64, four blocks an SM where three fit)
@@ -230,6 +229,7 @@ fusedTransitionK(float* __restrict__ x, const float* __restrict__ lnScale,
     if (NST == 1 && j + 1 < chunks) issue(j + 1, 0);
 #endif
   }
+  if constexpr (Local) __syncthreads();  // All warps have consumed the last weight tile.
   // the residual, through the warp's own Xs rows (only it read them, as its A fragments; the loop's
   // barriers are behind every warp) 64 f32 columns at a time, so the read-modify-write is 16 bytes a lane
   // of whole rows, where a fragment's layout was 8 bytes in each of 8 rows
@@ -275,7 +275,13 @@ fusedTransitionK(float* __restrict__ x, const float* __restrict__ lnScale,
           float4 b4 = *reinterpret_cast<const float4*>(b2 + c);
           a4.x += b4.x; a4.y += b4.y; a4.z += b4.z; a4.w += b4.w;
         }
-        v.x += a4.x; v.y += a4.y; v.z += a4.z; v.w += a4.w; pairSt4<PT>(x, row * C + c, v);
+        v.x += a4.x; v.y += a4.y; v.z += a4.z; v.w += a4.w;
+        if constexpr (Local) {
+          const unsigned q = blockIdx.x * FT_ROWS + row;
+          pairSt4<PT>(destination, ((q % 352) * 352 + q / 352) * C + c, v);
+        } else {
+          pairSt4<PT>(x, row * C + c, v);
+        }
       }
     } else {
 #pragma unroll
@@ -293,6 +299,20 @@ fusedTransitionK(float* __restrict__ x, const float* __restrict__ lnScale,
     }
     if (hh == 0) __syncwarp();
   }
+}
+
+template <int C, int WARPS, bool RELU = false, int MT = 1, int NC = FT_NC, class PT = float, int NST = 2,
+          int MINB = ((C == 128 || C == 64) && WARPS == 4 && MT == 1 && NC == 16 && NST == 2) ? (LF_ACC16 && RELU && C == 128 ? 4 : 3) : 1>
+#if LF_REG_STAGES
+__global__ void __launch_bounds__(WARPS * 32, (C == 64 && WARPS == 4 && MT == 1 && NC == 16) ? 3 : 1)
+#else
+__global__ void __launch_bounds__(WARPS * 32, MINB)
+#endif
+fusedTransitionK(float* __restrict__ x, const float* __restrict__ lnScale,
+    const float* __restrict__ lnOffset, const half* __restrict__ W1t, const half* __restrict__ W2, size_t rows, int I,
+    const float* __restrict__ b1 = nullptr, const float* __restrict__ b2 = nullptr) {
+  extern __shared__ __align__(16) unsigned char smem[];
+  transitionTile<C, WARPS, RELU, MT, NC, PT, NST, false>(x, lnScale, lnOffset, W1t, W2, rows, I, b1, b2, smem, nullptr);
 }
 
 // AF2's pair transition (ReLU, C 128, 16-column chunks of the intermediate) for a SMALL pair, in warp sets (triInSK's

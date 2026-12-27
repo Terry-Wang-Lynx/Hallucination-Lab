@@ -165,7 +165,7 @@ inline LnSave lnForward(const LayerNorm& ln, const bf* x, real* y, size_t rows, 
 
 
 struct LnPairBias { const real* dnb = nullptr; const real* w = nullptr; real* part = nullptr; const real* beta = nullptr; };
-template <int N, class X = real, class DY = real, class DX = real, int HB = 0, bool Frozen = false>   // (DX bf16: a bf16 running gradient)
+template <int N, class X = real, class DY = real, class DX = real, int HB = 0, bool Frozen = false, bool Flip = false>   // (DX bf16: a bf16 running gradient)
 __global__ void lnBwdRegK(const X* __restrict__ x, const DY* __restrict__ dy, const real* __restrict__ g,
                           const real* __restrict__ mean, const real* __restrict__ rstd, DX* __restrict__ dx,
                           real* __restrict__ dg, real* __restrict__ db, size_t rows, bool accumulate,
@@ -189,7 +189,8 @@ __global__ void lnBwdRegK(const X* __restrict__ x, const DY* __restrict__ dy, co
     }
   }
   auto row = [&](size_t r, const real* nb) {
-    const X* xr = x + r * C;
+    const size_t idx = Flip ? (r % 352) * 352 + r / 352 : r;
+    const X* xr = x + idx * C;
     const real mu = mean ? mean[r] : (real)0, rs = rstd[r];   // (mean null: x is centred, LayerNorm::saveBf)
     real xh[N], dv[N], s1 = 0, s2 = 0;
 #pragma unroll
@@ -210,7 +211,7 @@ __global__ void lnBwdRegK(const X* __restrict__ x, const DY* __restrict__ dy, co
 #pragma unroll
     for (int k = 0; k < N; ++k) {
       real v = rs * (dv[k] * gg[k] - s1 - xh[k] * s2);
-      DX* o = dx + r * C + lane + 32 * k;
+      DX* o = dx + idx * C + lane + 32 * k;
       str(o, accumulate ? ldr(o) + v : v);
     }
   };

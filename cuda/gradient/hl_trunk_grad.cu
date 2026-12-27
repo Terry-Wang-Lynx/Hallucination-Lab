@@ -968,6 +968,10 @@ struct HlGradEngine {
     saved_pf.assign(static_cast<size_t>(pairformer_blocks), g::af3::PairformerSave{});
     const bool prev_bf = g::BF16;
     g::setBf16(bf16_trunk);
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+    const g::AdaPairScope tile(compute_capability == 89 && n == 352 && pair_channels == 128 &&
+                               g::TF32 && !bf16_trunk && keep_tail == 0 && deterministic);
+#endif
     for (int32_t k = 0; k < pairformer_blocks; ++k) {
       const g::Arena::Mark mk = g::ARENA.mark();
       g::af3::PairformerSave sv =
@@ -996,6 +1000,10 @@ struct HlGradEngine {
     const size_t single_elems = static_cast<size_t>(n) * static_cast<size_t>(single_channels);
     const bool prev_bf = g::BF16;
     g::setBf16(bf16_trunk);
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+    const g::AdaPairScope tile(compute_capability == 89 && n == 352 && pair_channels == 128 &&
+                               g::TF32 && !bf16_trunk && keep_tail == 0 && deterministic);
+#endif
     for (int32_t k = pairformer_blocks; k-- > 0;) {
       g::Scratch sc;
       g::af3::PairformerSave sv = saved_pf[static_cast<size_t>(k)];

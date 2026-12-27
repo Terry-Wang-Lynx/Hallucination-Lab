@@ -122,6 +122,8 @@ Ovchinnikov and contributors, revision 11f29c46747a7c20627436b85bf5c46a70245545
 the following notice. Its third-party files retain the terms listed upstream.
 Local changes to cuda/upstream/grad specialize the frozen-weight backward
 path and fuse gate, transpose and residual operations for distogram runs.
+The optional Ada kernels in cuda/upstream/af3/src and cuda/upstream/grad
+adapt the same implementation for 352-token inputs.
 
 "THE BEER-WARE LICENSE" (Revision 42):
 

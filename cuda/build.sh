@@ -47,6 +47,13 @@ trap 'rm -rf -- "$stage"' EXIT
 src="$here/upstream"
 case "$arch" in 90|100) arch+="a" ;; esac
 common=(-O1 -std=c++17 "-arch=sm_$arch" --default-stream per-thread)
+# Experimental Ada specialization. Keep the default build unchanged.
+case "${HL_CUDA_ADA352:-0}" in
+  0) ;;
+  1) [[ "$arch" == 89 ]] || { echo "HL_CUDA_ADA352 requires --arch 89" >&2; exit 2; }
+     common+=(-DHL_CUDA_ADA352=1) ;;
+  *) echo "HL_CUDA_ADA352 must be 0 or 1" >&2; exit 2 ;;
+esac
 includes=(-I "$src/af3/src" -I "$src/cpp/featurise")
 link=("-arch=sm_$arch" -shared)
 libs=(-lcublas -lcublasLt -ldl -lpthread)
@@ -92,6 +99,10 @@ if [[ $bundle_runtime -eq 1 ]]; then
   done
 fi
 
-printf '{"arch":"sm_%s"}\n' "$arch" > "$stage/cuda_build_manifest.json"
+if [[ "${HL_CUDA_ADA352:-0}" == 1 ]]; then
+  printf '{"arch":"sm_%s","ada352":1}\n' "$arch" > "$stage/cuda_build_manifest.json"
+else
+  printf '{"arch":"sm_%s"}\n' "$arch" > "$stage/cuda_build_manifest.json"
+fi
 mv -f -- "$stage"/*.so* "$stage/cuda_build_manifest.json" "$out_dir/"
 printf 'Built CUDA libraries for sm_%s in %s\n' "$arch" "$out_dir"

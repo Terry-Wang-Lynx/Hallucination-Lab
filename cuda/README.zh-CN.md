@@ -95,6 +95,19 @@ AF3 的 Pairformer 中，单残基特征读取残基对特征，残基对的更�
 HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer
 ```
 
+## 352 个 token 的 Ada 内核
+
+在 sm_89 显卡上，可以将专用内核编译到独立目录。
+
+```bash
+HL_CUDA_ADA352=1 bash cuda/build.sh --arch 89 build/ada352
+export HALLUCINATION_LAB_CUDA_DIR="$PWD/build/ada352"
+```
+
+默认关闭。长度为 352 时，前置循环可以合并网格投影与注意力计算，还可以合并列输出与后续前馈层。确定性 TF32 Pairformer 在不保留尾层中间结果时对投影分块，并将归一化和布局变换合并。
+
+其他长度沿用常规内核。比较时请使用同一桶长，额外填充的开销可能超过加速收益。分块可能改变 cuBLAS 的算法选择，使用前请在目标设备上核对距离分布和梯度。残基对检查点开关独立生效。
+
 ## 第三方代码
 
 `cuda/upstream/` 包含来自 Sergey Ovchinnikov 的 ColabFold CUDA 与 `colabfold-cpp` 代码。具体版本见 [NOTICE](../NOTICE)，原始许可条款见 [Beer-Ware License](upstream/LICENSE)。

@@ -212,13 +212,17 @@ def test_pairformer_distogram_vjp_cuda():
             c.POINTER(cuda._CGradRunOptions), fp, fp, fp, c.c_int32, c.POINTER(cuda._CGradStats),
         ]
         fn.restype = c.c_int32
-        for size, padding in ((64, 0), (65, 3), (96, 1)):
+        for size, padding in ((64, 0), (65, 3), (96, 1), (352, 0), (352, 1), (352, 19), (352, -1)):
             rng = np.random.default_rng(811 + size)
             pair = rng.standard_normal((size, size, 128), dtype=np.float32) * np.float32(0.21)
             mask = np.ones(size, dtype=np.float32)
-            mask[size - padding:] = 0
+            if padding == -1:
+                mask[3::17] = 0  # Exercise both attention directions with interior holes.
+            else:
+                mask[size - padding:] = 0
             delta = rng.standard_normal((size, size, 64), dtype=np.float32) * np.float32(1e-4)
-            for precision in (cuda.GradPrecision.FP32, cuda.GradPrecision.TF32):
+            precisions = (cuda.GradPrecision.FP32, cuda.GradPrecision.TF32)
+            for precision in precisions if size < 352 else (cuda.GradPrecision.TF32,):
                 reference = None
                 for keep in (0, 1):
                     single = rng.standard_normal((size, 384), dtype=np.float32)

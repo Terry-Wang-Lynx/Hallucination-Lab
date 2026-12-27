@@ -69,9 +69,9 @@ inline void mergeChannels(const real* cm, real* pg, size_t rows, int C2, bool in
 // dgate_pre = d proj gate (1 - gate)
 __global__ void mergeGateBwdT(const real* __restrict__ dab, const real* __restrict__ proj, const real* __restrict__ gate,
                               const real* __restrict__ mask, real* __restrict__ dproj, real* __restrict__ dgp,
-                              size_t rows, int C2, bool inter) {
+                              size_t rows, int C2, bool inter, size_t start = 0) {
   __shared__ real tile[32][33];
-  const size_t r0 = (size_t)blockIdx.x * 32;
+  const size_t r0 = start + (size_t)blockIdx.x * 32;
   const int c0 = blockIdx.y * 32, tx = threadIdx.x, ty = threadIdx.y;
   for (int k = ty; k < 32; k += 8) {
     int c = c0 + k; size_t r = r0 + tx;
@@ -562,9 +562,9 @@ inline void triMulBackwardBf(TriMul& m, const TriMulSave& s, const real* mask, c
 template <bool Save>
 __global__ void maskedGateSplitK(float* __restrict__ proj, float* __restrict__ gate,
                                  const float* __restrict__ mask, float* __restrict__ ab,
-                                 size_t rows, int width, bool interleaved) {
+                                 size_t rows, int width, bool interleaved, size_t start) {
   __shared__ float tile[32][33];
-  const size_t row0 = blockIdx.x * size_t(32);
+  const size_t row0 = start + blockIdx.x * size_t(32);
   const int col0 = blockIdx.y * 32, x = threadIdx.x;
 #pragma unroll
   for (int y = threadIdx.y; y < 32; y += 8) {
@@ -602,6 +602,79 @@ __global__ void gateResidualK(const float* pre, float* gate, const float* base, 
 }
 #endif
 
+
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+// Fuse the channel-major input/output shuffle with the frozen LayerNorm.
+// One CTA owns 32 complete pairs. Each warp still sums c, c+32, ... in order.
+template <bool Back, bool Save, int NW>
+__global__ void triangleNorm352(const float* __restrict__ src, const float* __restrict__ gain,
+                                const float* __restrict__ offset, float eps, float* center, float* mean,
+                                float* scale, float* __restrict__ dst) {
+  __shared__ float tile[32][129];
+  constexpr int pairs = 352 * 352;
+  int lane = threadIdx.x % 32, warp = threadIdx.x / 32, base = blockIdx.x * 32;
+  if constexpr (!Back) {
+#pragma unroll
+    for (int c = warp; c < 128; c += NW) tile[lane][c] = src[c * pairs + base + lane];
+    __syncthreads();
+  }
+#pragma unroll
+  for (int r = warp; r < 32; r += NW) {
+    const int i = base + r, p = i * 128 + lane;
+    float v[4], s = 0.f, u = 0.f;
+    if constexpr (!Back) {
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        v[j] = tile[r][lane + 32 * j];
+        s += v[j];
+        if constexpr (Save) center[p + 32 * j] = v[j];
+      }
+      for (int k = 16; k; k >>= 1) s += __shfl_xor_sync(~0u, s, k);
+      const float mu = s / 128;
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        float t = v[j] - mu;
+        u += t * t;
+      }
+      for (int k = 16; k; k >>= 1) u += __shfl_xor_sync(~0u, u, k);
+      const float inv = rsqrtf(u / 128 + eps);
+#pragma unroll
+      for (int j = 0; j < 4; ++j) dst[p + 32 * j] = (v[j] - mu) * inv * gain[lane + 32 * j] + offset[lane + 32 * j];
+      if constexpr (Save)
+        if (lane == 0) {
+          mean[i] = mu;
+          scale[i] = inv;
+        }
+    } else {
+      const float mu = mean[i], inv = scale[i];
+      float dh[4];
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        v[j] = (center[p + 32 * j] - mu) * inv;
+        dh[j] = src[p + 32 * j] * gain[lane + 32 * j];
+        s += dh[j];
+        u += dh[j] * v[j];
+      }
+      for (int k = 16; k; k >>= 1) {
+        s += __shfl_xor_sync(~0u, s, k);
+        u += __shfl_xor_sync(~0u, u, k);
+      }
+      s /= 128;
+      u /= 128;
+#pragma unroll
+      for (int j = 0; j < 4; ++j) tile[r][lane + 32 * j] = inv * (dh[j] - s - v[j] * u);
+    }
+  }
+  if constexpr (Back) {
+    __syncthreads();
+#pragma unroll
+    for (int c = warp; c < 128; c += NW) dst[c * pairs + base + lane] = tile[lane][c];
+  }
+}
+#endif
+// Slice independent rows so each projection's consumers see the tile in L2.
+// A tile does not change the contraction dimension. Only the frozen stack
+// uses this path, since a weight gradient would reduce across these rows.
 inline TriMulSave triMulForward(const TriMul& m, const real* pair, const real* mask, real* out, int L,
                                const Resid& rs = Resid{}, bool rematerializing = false, bool save = true) {
 #ifndef GRAD_F64
@@ -614,23 +687,36 @@ inline TriMulSave triMulForward(const TriMul& m, const real* pair, const real* m
   s.xn = ARENA.get(rows * m.C);
   s.lnIn = lnForward(m.lnIn, pair, s.xn, rows);
   s.proj = ARENA.get(rows * I2); s.gate = ARENA.get(rows * I2);
-  m.proj.forward(s.xn, s.proj, rows);
-  m.gate.forward(s.xn, s.gate, rows);
   s.ab = ARENA.get(rows * I2);                                    // channel-major a then b
   s.center = ARENA.get(rows * m.I);
   s.cn = ARENA.get(rows * m.I);
   s.og = ARENA.get(rows * m.C);
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+  const bool fuseCenter = adaPair && m.I == 128 && L == 352 && m.lnCenter.g.w && m.lnCenter.b.w;
+  if (fuseCenter) s.lnC = LnSave{s.center, ARENA.get(rows), ARENA.get(rows)};
+#else
+  constexpr bool fuseCenter = false;
+#endif
   {
     Scratch scratch;
     real* pg = ARENA.get(rows * I2);
 #ifndef GRAD_F64
-    const dim3 tile(32, 8), grid((rows + 31) / 32, (I2 + 31) / 32);
+    // All non-final tiles have a multiple of 32 rows. Keep the original channel stride.
+    const size_t block = adaPair ? 16 * 1024 : rows;
     const auto* active = m.masked ? mask : nullptr;
-    if (save)
-      maskedGateSplitK<true><<<grid, tile, 0, STREAM>>>(s.proj, s.gate, active, s.ab, rows, I2, m.interleaved);
-    else
-      maskedGateSplitK<false><<<grid, tile, 0, STREAM>>>(s.proj, s.gate, active, s.ab, rows, I2, m.interleaved);
+    for (size_t i = 0; i < rows; i += block) {
+      const size_t count = std::min(block, rows - i);
+      m.proj.forward(s.xn + i * m.C, s.proj + i * I2, count);
+      m.gate.forward(s.xn + i * m.C, s.gate + i * I2, count);
+      const dim3 tile(32, 8), grid((count + 31) / 32, (I2 + 31) / 32);
+      if (save)
+        maskedGateSplitK<true><<<grid, tile, 0, STREAM>>>(s.proj, s.gate, active, s.ab, rows, I2, m.interleaved, i);
+      else
+        maskedGateSplitK<false><<<grid, tile, 0, STREAM>>>(s.proj, s.gate, active, s.ab, rows, I2, m.interleaved, i);
+    }
 #else
+    m.proj.forward(s.xn, s.proj, rows);
+    m.gate.forward(s.xn, s.gate, rows);
     if (m.masked) rowMaskK<<<blocks(rows * I2), 256, 0, STREAM>>>(s.proj, mask, rows, I2);
     sigmoidK<<<blocks(rows * I2), 256, 0, STREAM>>>(s.gate, rows * I2);
     splitChannels(s.proj, s.ab, rows, I2, m.interleaved, s.gate);
@@ -642,22 +728,42 @@ inline TriMulSave triMulForward(const TriMul& m, const real* pair, const real* m
     const real alpha = m.divideByLength ? (real)1 / L : (real)1;
     if (m.outgoing) bmm(false, true, L, L, L, A, st, B, st, ccm, st, m.I, 0, alpha);   // o_ij = sum_k a_ik b_jk
     else bmm(true, false, L, L, L, B, st, A, st, ccm, st, m.I, 0, alpha);              // o_ij = sum_k a_kj b_ki
-    mergeChannels(ccm, s.center, rows, m.I, false);
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+    if (fuseCenter) {
+      const auto& ln = m.lnCenter;
+
+      if (save)
+        triangleNorm352<false, true, 8>
+            <<<rows / 32, 256, 0, STREAM>>>(ccm, ln.g.w, ln.b.w, ln.eps, s.center, s.lnC.mean, s.lnC.rstd, s.cn);
+      else
+        triangleNorm352<false, false, 8>
+            <<<rows / 32, 256, 0, STREAM>>>(ccm, ln.g.w, ln.b.w, ln.eps, s.center, s.lnC.mean, s.lnC.rstd, s.cn);
+
+    } else
+#endif
+      mergeChannels(ccm, s.center, rows, m.I, false);
   }
-  s.lnC = lnForward(m.lnCenter, s.center, s.cn, rows);
+  if (!fuseCenter) s.lnC = lnForward(m.lnCenter, s.center, s.cn, rows);
   if (rematerializing) s.pre_gate = ARENA.get(rows * m.C);
   real* pre = s.pre_gate ? s.pre_gate : out;
-  m.out.forward(s.cn, pre, rows);
-  m.gating.forward(s.xn, s.og, rows);
 #ifndef GRAD_F64
   if (!rs.keep) {
-    if (save)
-      gateResidualK<true><<<blocks(rows * m.C), 256, 0, STREAM>>>(pre, s.og, rs.in, out, rows * m.C);
-    else
-      gateResidualK<false><<<blocks(rows * m.C), 256, 0, STREAM>>>(pre, s.og, rs.in, out, rows * m.C);
+    const size_t block = adaPair ? 22 * 1024 : rows;
+    for (size_t i = 0; i < rows; i += block) {
+      const size_t count = std::min(block, rows - i), offset = i * m.C;
+      m.out.forward(s.cn + i * m.I, pre + offset, count);
+      m.gating.forward(s.xn + offset, s.og + offset, count);
+      const auto* residual = rs.in ? rs.in + offset : nullptr;
+      if (save)
+        gateResidualK<true><<<blocks(count * m.C), 256, 0, STREAM>>>(pre + offset, s.og + offset, residual, out + offset, count * m.C);
+      else
+        gateResidualK<false><<<blocks(count * m.C), 256, 0, STREAM>>>(pre + offset, s.og + offset, residual, out + offset, count * m.C);
+    }
     return s;
   }
 #endif
+  m.out.forward(s.cn, pre, rows);
+  m.gating.forward(s.xn, s.og, rows);
   if (pre != out) GK(cudaMemcpyAsync(out, pre, rows * m.C * sizeof(real), cudaMemcpyDeviceToDevice, STREAM));
   sigmoidK<<<blocks(rows * m.C), 256, 0, STREAM>>>(s.og, rows * m.C);
   mulK<<<blocks(rows * m.C), 256, 0, STREAM>>>(out, out, s.og, rows * m.C);
@@ -689,10 +795,20 @@ inline void triMulBackward(TriMul& m, const TriMulSave& s, const real* mask, con
   m.gating.backward(s.xn, dgl, dxn, rows);
   real* dcn = ARENA.get(rows * m.I);
   m.out.backward(s.cn, dpre, dcn, rows);
-  real* dcenter = ARENA.get(rows * m.I);
-  lnBackward(m.lnCenter, s.lnC, dcn, dcenter, rows, false);
   real* dccm = ARENA.get(rows * m.I);
-  splitChannels(dcenter, dccm, rows, m.I, false);
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+  if (adaPair && m.I == 128 && L == 352 && m.lnCenter.g.w && m.lnCenter.b.w) {
+    const auto& ln = m.lnCenter;
+    triangleNorm352<true, true, 8>
+        <<<rows / 32, 256, 0, STREAM>>>(dcn, ln.g.w, ln.b.w, ln.eps, s.center, s.lnC.mean, s.lnC.rstd, dccm);
+
+  } else
+#endif
+  {
+    real* dcenter = ARENA.get(rows * m.I);
+    lnBackward(m.lnCenter, s.lnC, dcn, dcenter, rows, false);
+    splitChannels(dcenter, dccm, rows, m.I, false);
+  }
   real* dab = ARENA.get(rows * I2);
   const real *A = s.ab, *B = s.ab + (size_t)m.I * rows;
   real *dA = dab, *dB = dab + (size_t)m.I * rows;
@@ -708,12 +824,14 @@ inline void triMulBackward(TriMul& m, const TriMulSave& s, const real* mask, con
   }
   // pg = proj * gate (proj already masked): dproj = dpg gate (then masked), dgate_pre = dpg proj gate (1 - gate)
   real *dproj = ARENA.get(rows * I2), *dgp = ARENA.get(rows * I2);
-  {
-    dim3 b(32, 8), g((unsigned)((rows + 31) / 32), (I2 + 31) / 32);
-    mergeGateBwdT<<<g, b, 0, STREAM>>>(dab, s.proj, s.gate, m.masked ? mask : nullptr, dproj, dgp, rows, I2, m.interleaved);
+  const size_t block = adaPair ? 8 * 1024 : rows;
+  for (size_t i = 0; i < rows; i += block) {
+    const size_t count = std::min(block, rows - i);
+    dim3 b(32, 8), g((unsigned)((count + 31) / 32), (I2 + 31) / 32);
+    mergeGateBwdT<<<g, b, 0, STREAM>>>(dab, s.proj, s.gate, m.masked ? mask : nullptr, dproj, dgp, rows, I2, m.interleaved, i);
+    m.proj.backward(s.xn + i * m.C, dproj + i * I2, dxn + i * m.C, count, true);
+    m.gate.backward(s.xn + i * m.C, dgp + i * I2, dxn + i * m.C, count, true);
   }
-  m.proj.backward(s.xn, dproj, dxn, rows, true);
-  m.gate.backward(s.xn, dgp, dxn, rows, true);
   lnBackward(m.lnIn, s.lnIn, dxn, dpair, rows, true);
 }
 

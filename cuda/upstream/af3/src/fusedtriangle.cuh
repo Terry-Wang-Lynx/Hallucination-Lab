@@ -1310,18 +1310,13 @@ __global__ void __launch_bounds__(WARPS * 32, fitBlocks(MINB, gridInSmem(WARPS, 
 // WQ 4 (a T4's): the weight streamed through one buffer a quarter of K at a time (32 rows, 9 KB) where it was held whole (35 KB) -
 // the block 26 KB, two an SM where the 52 KB form held one (4 warps); each quarter's copy behind a barrier, the second block
 // hiding it
-template <int C, int WD, int WARPS, class PT = float, int WQ = 1,
-          int MINB = (C == 128 && WD == 128 && WARPS == 4 && WQ == 1) ? (LF_ACC16 && !std::is_same_v<PT, float> ? 4 : 3) : (C <= 128 && WARPS == 4 && WQ == 4) ? 2 : 1>
-#if LF_REG_STAGES
-__global__ void __launch_bounds__(WARPS * 32, (C <= 128 && WARPS == 4 && WQ == 4) ? 2 : 1)
-#else
-__global__ void __launch_bounds__(WARPS * 32, MINB)
-#endif
-gridOutK(const half* __restrict__ gathered, const half* __restrict__ Wout,
-    float* __restrict__ pair, int n, size_t q0, size_t rows, bool tr, const float* __restrict__ ob = nullptr) {
+template <int C, int WD, int WARPS, class PT, int WQ, bool Local>
+__device__ __forceinline__ void gridOutTile(const half* __restrict__ gathered, const half* __restrict__ Wout,
+    float* __restrict__ pair, int n, size_t q0, size_t rows, bool tr, const float* __restrict__ ob,
+    unsigned char* smem) {
   // ob: the output projection's bias (AF2's and RoseTTAFold3's), or none
   constexpr int R = 16 * WARPS, NTH = 32 * WARPS, LDX = WD + 8, LDW = C + 8, KS = WD / 16, NT = C / 8;
-  extern __shared__ __align__(16) unsigned char smem[];
+
   half* Ws = (half*)smem; half* Xs = Ws + WD / WQ * LDW;
   int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, tig = lane & 3;
   size_t row0 = (size_t)blockIdx.x * R;
@@ -1433,6 +1428,11 @@ gridOutK(const half* __restrict__ gathered, const half* __restrict__ Wout,
       }
     }
   }
+  // In fused mode the residual reuses the weight tile. All consumers of Wout must finish first.
+  if constexpr (Local) {
+    static_assert((WD / WQ) * LDW * sizeof(half) >= R * C * sizeof(PT));
+    __syncthreads();
+  }
   // the accumulators through the warp's own Xs rows (only it read them), 64 f32 columns at a time
   float* Ys = reinterpret_cast<float*>(Xs + warp * 16 * LDX);
   constexpr int LDY = C / 2 + 4;
@@ -1467,10 +1467,26 @@ gridOutK(const half* __restrict__ gathered, const half* __restrict__ Wout,
         a4.x += b4.x; a4.y += b4.y; a4.z += b4.z; a4.w += b4.w;
       }
       v.x += a4.x; v.y += a4.y; v.z += a4.z; v.w += a4.w;
-      pairSt4<PT>(pair, (size_t)pe[i] * C + hh * (C / 2) + cl0, v);
+      if constexpr (Local)
+        pairSt4<PT>(reinterpret_cast<float*>(smem), (warp * 16 + rl) * C + hh * (C / 2) + cl0, v);
+      else
+        pairSt4<PT>(pair, (size_t)pe[i] * C + hh * (C / 2) + cl0, v);
     }
     __syncwarp();
   }
+}
+
+template <int C, int WD, int WARPS, class PT = float, int WQ = 1,
+          int MINB = (C == 128 && WD == 128 && WARPS == 4 && WQ == 1) ? (LF_ACC16 && !std::is_same_v<PT, float> ? 4 : 3) : (C <= 128 && WARPS == 4 && WQ == 4) ? 2 : 1>
+#if LF_REG_STAGES
+__global__ void __launch_bounds__(WARPS * 32, (C <= 128 && WARPS == 4 && WQ == 4) ? 2 : 1)
+#else
+__global__ void __launch_bounds__(WARPS * 32, MINB)
+#endif
+gridOutK(const half* __restrict__ gathered, const half* __restrict__ Wout,
+    float* __restrict__ pair, int n, size_t q0, size_t rows, bool tr, const float* __restrict__ ob = nullptr) {
+  extern __shared__ __align__(16) unsigned char smem[];
+  gridOutTile<C, WD, WARPS, PT, WQ, false>(gathered, Wout, pair, n, q0, rows, tr, ob, smem);
 }
 // gridOutK kept resident: a block stages the weight ONCE and walks the row tiles blockIdx.x, + gridDim.x, ... - the
 // grid as many blocks as the card seats at once, where a block a tile restaged 35 KB of weight for every 17 KB of rows
@@ -1893,6 +1909,12 @@ inline void gridInRaw(const float* pair, const float* lnScale, const float* lnOf
     gridInAt<4, GI_T4_NC, C, 2>(pair, lnScale, lnOffset, Wq, qb, out, n, q0, rows, tr, Wb, bias, heads, stride, swap, kv8, vt8, wlo, whi);
     return;
   }
+#if defined(HL_CUDA_ADA352)
+  if (C == 128 && PAIR16 && n == 352 && !kv8 && ccOf() == 89) {
+    gridInAt<8, 32, C>(pair, lnScale, lnOffset, Wq, qb, out, n, q0, rows, tr, Wb, bias, heads, stride, swap, kv8, vt8, wlo, whi);
+    return;
+  }
+#endif
   switch (warpsFitting(warpsFor(rows, {GI_WARPS, 4, 2}), {GI_WARPS, 4, 2}, [](int w) { return gridInSmem(w, 64, C); })) {
     case 2: gridInAt<2, 64, C>(pair, lnScale, lnOffset, Wq, qb, out, n, q0, rows, tr, Wb, bias, heads, stride, swap, kv8, vt8, wlo, whi); break;
     case 4: gridInAt<4, 64, C>(pair, lnScale, lnOffset, Wq, qb, out, n, q0, rows, tr, Wb, bias, heads, stride, swap, kv8, vt8, wlo, whi); break;

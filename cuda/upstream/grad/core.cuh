@@ -81,6 +81,19 @@ inline cublasHandle_t BLAS = nullptr;
 // TF32 in the GEMMs: off for the gates (plain float32 against a float64 reference), on for a training run.
 inline bool TF32 = false;
 
+// The engine sets this only for its frozen, zero-tail TF32 Pairformer stack.
+// A scope guard keeps the generic template, MSA and other stack calls unchanged.
+#if defined(HL_CUDA_ADA352) && !defined(GRAD_F64)
+inline thread_local bool adaPair = false;
+struct AdaPairScope {
+  bool prev = adaPair;
+  explicit AdaPairScope(bool on) { adaPair = on; }
+  ~AdaPairScope() { adaPair = prev; }
+};
+#else
+inline constexpr bool adaPair = false;
+#endif
+
 inline void init() {
   if (BLAS) return;
   GB(cublasCreate(&BLAS));

@@ -180,9 +180,21 @@ __global__ void fromFixedK(float* g, const unsigned long long* f, size_t n) {
 }
 // a gradient element added in fixed point into f where f is given (DETERMINISTIC: the same in any order), else a float
 // atomic into p
+template <bool Fast = false>
 __device__ __forceinline__ void gradAdd(float* p, unsigned long long* f, float v) {
-  if (f) atomicAdd(f, (unsigned long long)__double2ll_rn((double)v * FIXED));
-  else atomicAdd(p, v);
+  if (!f) { atomicAdd(p, v); return; }
+  if constexpr (Fast) {
+    // FIXED is exactly 2^40. Scaling a float by it changes only the
+    // exponent in this range. Use the same ties-to-even rounding. Small
+    // subnormals round to zero with either path. Preserve the original
+    // conversion for out-of-range values, infinities and NaNs.
+    const float x = v * 0x1p40f;
+    const long long term = fabsf(x) < 0x1p31f ? (long long)__float2int_rn(x)
+                                              : __double2ll_rn((double)v * FIXED);
+    atomicAdd(f, (unsigned long long)term);
+    return;
+  }
+  atomicAdd(f, (unsigned long long)__double2ll_rn((double)v * FIXED));
 }
 // the extent of bias j's gradient: what a fixed-point copy of it must cover
 inline size_t biasExtent(const Sdpa& a, int j) {
@@ -1742,7 +1754,7 @@ inline void backwardBf(const Sdpa& a, const X* q, int ldq, const X* k, int ldk, 
 // units is off by ~100 at a row masked whole, -1.4e9, which the backward's natural replay turns into e^100); and P
 // stays in registers: the P V product sums over keys, so within each 8 keys the A fragment's column t is key 2t and
 // t + 4 is 2t + 1 - which is where the score accumulator already holds them - and V's rows are read in that order.
-template <int D>
+template <int D, bool DirectBias = false>
 __global__ void __launch_bounds__(THREADS, 2) fwdT(Sdpa a, const float* __restrict__ q, int ldq, const float* __restrict__ k,
                                                    int ldk, const float* __restrict__ v, int ldv, float* __restrict__ o,
                                                    int ldo, float* __restrict__ lse) {
@@ -1777,6 +1789,7 @@ __global__ void __launch_bounds__(THREADS, 2) fwdT(Sdpa a, const float* __restri
   };
   // this warp's 16 rows of the bias tile (rows past Q read row Q - 1: written nowhere)
   auto issueBias = [&](int kt) {
+    if constexpr (DirectBias) return;
     const int k0 = kt * BC;
     for (int i = lane; i < 16 * BC / 4; i += 32) {
       const int r = warp * 16 + i / (BC / 4), c = (i % (BC / 4)) * 4;
@@ -1835,12 +1848,25 @@ __global__ void __launch_bounds__(THREADS, 2) fwdT(Sdpa a, const float* __restri
                 __float_as_uint(Ks[(j * 8 + g) * DK + s * 8 + t + 4]));
     float rmax[2] = {-INFINITY, -INFINITY};
     {
-      const float* B0 = Bs + (warp * 16 + g) * BS + 2 * t;
+      const float* B0 = DirectBias ? nullptr : Bs + (warp * 16 + g) * BS + 2 * t;
 #pragma unroll
       for (int j = 0; j < BC / 8; ++j) {
         const float2 m2 = *reinterpret_cast<const float2*>(Ms + j * 8 + 2 * t);
-        const float2 c0 = *reinterpret_cast<const float2*>(B0 + j * 8);
-        const float2 c1 = *reinterpret_cast<const float2*>(B0 + 8 * BS + j * 8);
+        // A small broadcast bias fits in cache. Read directly, freeing the
+        // per-CTA bias tile for another resident CTA. Padded keys are zero-filled.
+        float2 c0, c1;
+        if constexpr (DirectBias) {
+          const int off = kt * BC + j * 8 + 2 * t;
+          auto read = [&](int r) {
+            if (off >= a.K) return make_float2(0.f, 0.f);
+            return *reinterpret_cast<const float2*>(bb_ + min(r, a.Q - 1) * bsq + off);
+          };
+          c0 = read(qr0 + g);
+          c1 = read(qr0 + g + 8);
+        } else {
+          c0 = *reinterpret_cast<const float2*>(B0 + j * 8);
+          c1 = *reinterpret_cast<const float2*>(B0 + 8 * BS + j * 8);
+        }
         sacc[j][0] = fmaf(sacc[j][0], sc, m2.x + c0.x);
         sacc[j][1] = fmaf(sacc[j][1], sc, m2.y + c0.y);
         sacc[j][2] = fmaf(sacc[j][2], sc, m2.x + c1.x);
@@ -1914,6 +1940,14 @@ inline bool forwardT(const Sdpa& a, const float* q, int ldq, const float* k, int
   static bool attr = false;
   if (!attr) { GK(cudaFuncSetAttribute(fwdT<D>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem)); attr = true; }
   const size_t grid = (size_t)((a.Q + BR - 1) / BR) * a.H * a.B;
+  if constexpr (D == 32) {
+    if (adaPair && a.Q == 352 && a.K == 352 && a.H == 4) {
+      constexpr size_t compact = smem - BR * (BC + 8) * sizeof(float);
+      static_assert(compact <= 48 * 1024);
+      fwdT<D, true><<<(unsigned)grid, THREADS, compact, STREAM>>>(a, q, ldq, k, ldk, v, ldv, o, ldo, lse);
+      return true;
+    }
+  }
   fwdT<D><<<(unsigned)grid, THREADS, smem, STREAM>>>(a, q, ldq, k, ldk, v, ldv, o, ldo, lse);
   return true;
 }
@@ -1925,7 +1959,7 @@ inline bool forwardT(const Sdpa& a, const float* q, int ldq, const float* k, int
 // tile in place, for dQ += dS K (its keys permuted the same way, which keeps K's fragment reads conflict-free) and
 // the bias gradient's coalesced atomics. bwdK<D, 0> was 4.0 ms at the diffusion transformer's shape: 12.5% occupancy
 // for 58 KB of shared memory, every tile loaded by plain loads, P and dS through shared memory.
-template <int D>
+template <int D, bool Fast = false>
 __global__ void __launch_bounds__(THREADS, 2) bwdT(Sdpa a, const float* __restrict__ q, int ldq, const float* __restrict__ k,
                                                    int ldk, const float* __restrict__ v, int ldv,
                                                    const float* __restrict__ dO, int lddo, const float* __restrict__ lse,
@@ -2079,7 +2113,7 @@ __global__ void __launch_bounds__(THREADS, 2) bwdT(Sdpa a, const float* __restri
         const float ds = Ts[ql * LT + kl];
         if (ds != 0.f && q0 + ql < a.Q) {
           float* p = g0 + (long long)(q0 + ql) * a.bias[0].sq + kl;
-          gradAdd(p, a.biasFx[0] ? a.biasFx[0] + (p - a.bias[0].grad) : nullptr, ds);
+          gradAdd<Fast>(p, a.biasFx[0] ? a.biasFx[0] + (p - a.bias[0].grad) : nullptr, ds);
         }
       }
     {   // dQ for 16 of the tile's queries and every other n-tile, into Qs (scaled), then coalesced atomics
@@ -2111,7 +2145,7 @@ __global__ void __launch_bounds__(THREADS, 2) bwdT(Sdpa a, const float* __restri
     __syncthreads();
     for (int i = threadIdx.x; i < QT * D; i += THREADS) {
       const int r = i / D, d = i % D;
-      if (q0 + r < a.Q) { float* p = dqb + (long long)(q0 + r) * lddq + d; gradAdd(p, a.dqFx ? a.dqFx + (p - a.dqBase) : nullptr, Qs[r * LD + d]); }
+      if (q0 + r < a.Q) { float* p = dqb + (long long)(q0 + r) * lddq + d; gradAdd<Fast>(p, a.dqFx ? a.dqFx + (p - a.dqBase) : nullptr, Qs[r * LD + d]); }
     }
     __syncthreads();   // (this stage is the next issue's)
   }
@@ -2146,6 +2180,14 @@ inline bool backwardT(const Sdpa& a, const float* q, int ldq, const float* k, in
   static bool attr = false;
   if (!attr) { GK(cudaFuncSetAttribute(bwdT<D>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem)); attr = true; }
   const size_t grid = (size_t)((a.K + BC - 1) / BC) * a.H * a.B;
+  if constexpr (D == 32) {
+    if (adaPair && a.Q == 352 && a.K == 352 && a.H == 4) {
+      static_assert(smem <= 48 * 1024);
+      bwdT<D, true><<<(unsigned)grid, THREADS, smem, STREAM>>>(a, q, ldq, k, ldk, v, ldv, dO, lddo, lse, Di, dq, lddq,
+                                                              dk, lddk, dv, lddv, accK, accV);
+      return true;
+    }
+  }
   bwdT<D><<<(unsigned)grid, THREADS, smem, STREAM>>>(a, q, ldq, k, ldk, v, ldv, dO, lddo, lse, Di, dq, lddq, dk, lddk,
                                                      dv, lddv, accK, accV);
   return true;

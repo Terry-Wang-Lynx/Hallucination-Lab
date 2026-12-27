@@ -258,7 +258,7 @@ constexpr uint32_t ONES_H2 = 0x3C003C00u;      // half2(1, 1)
 // copy; af2 runs it. Without it the addressing is the dense [rows][positions][4W] layout's, in the
 // same 32-bit arithmetic as always (the strides would cost registers the dense form has none to spare).
 template <int D, int WARPS, bool MASKED = true, int BK = FA_BK, bool REG = false,
-          int MINB = (D == 48 && WARPS == 4 && BK == 48 && !REG) ? 4 : 1, bool STRIDED = false>
+          int MINB = (D == 48 && WARPS == 4 && BK == 48 && !REG) ? 4 : 1, bool STRIDED = false, bool SmallGrid = false>
 __global__ void __launch_bounds__(WARPS * 32, MINB) flashGridHalf(const half* __restrict__ qkvg, const half* __restrict__ bias,
     int biasStride, const float* __restrict__ mask, half* __restrict__ out, int n, int heads, size_t r0, bool tr, float scale,
     const float* qBias, size_t rowStride = 0, size_t posStride = 0, size_t outRowStride = 0, size_t outPosStride = 0,
@@ -279,6 +279,18 @@ __global__ void __launch_bounds__(WARPS * 32, MINB) flashGridHalf(const half* __
   // every head's - at 2088 tokens all four heads' bias is 35 MB against a 40 MB L2
   const size_t rowsHere = gridDim.y / heads;
   size_t b = blockIdx.y; int h = (int)(b / rowsHere); size_t rl = b % rowsHere, r = r0 + rl;
+  // At 352 the head bias fits in cache. Process a row's heads together
+  // and share that row's complete key mask across all eight key tiles.
+  __shared__ float rowMask[SmallGrid ? 384 : 1];
+  if constexpr (SmallGrid) {
+    static_assert(MASKED && !REG && !STRIDED && D == 32 && BK == 48);
+    static_assert(16 * WARPS * LDK * sizeof(half) <= STAGE);
+    h = int(b % heads);
+    rl = b / heads;
+    r = r0 + rl;
+    for (int j = threadIdx.x; j < 384; j += NT)
+      rowMask[j] = j < n ? (mask[tr ? size_t(j) * n + r : r * n + j] > 0 ? 0.f : -1e9f) : -INFINITY;
+  }
   const int Wd = heads * D, W4 = 4 * Wd;
   // a position's offset in q, k, v and the gate, and an output row's
   auto pos = [&](auto i) { if constexpr (STRIDED) return (size_t)i * posStride; else return i * W4; };
@@ -332,7 +344,7 @@ __global__ void __launch_bounds__(WARPS * 32, MINB) flashGridHalf(const half* __
         cpAsync16(B + (bMeta[k] & 0xFFFF), bCur[k], (bMeta[k] >> 16) < 0x7FFF);
         bCur[k] += BK;
       }
-      if (MASKED && threadIdx.x < BK) {
+      if (!SmallGrid && MASKED && threadIdx.x < BK) {
         int j = j0 + threadIdx.x;
         Mst(st)[threadIdx.x] = mask[tr ? ((size_t)j * n + r) : (r * n + j)] > 0 ? 0.f : -1e9f;
       }
@@ -354,7 +366,7 @@ __global__ void __launch_bounds__(WARPS * 32, MINB) flashGridHalf(const half* __
       bool ok = bc < 0x7FFF && j0 + bc < n;
       cpAsync16(B + boff, ok ? bCur[k] : bias, ok);
     }
-    if (MASKED && threadIdx.x < BK) {
+    if (!SmallGrid && MASKED && threadIdx.x < BK) {
       int j = j0 + threadIdx.x;
       Mst(st)[threadIdx.x] = j < n ? (mask[tr ? ((size_t)j * n + r) : (r * n + j)] > 0 ? 0.f : -1e9f)
                                    : -INFINITY;
@@ -445,7 +457,8 @@ __global__ void __launch_bounds__(WARPS * 32, MINB) flashGridHalf(const half* __
       else if constexpr (GATE_SM) issueGate(st ^ 1);
     }
     if (warpLive) {
-      const half *K = Kst(st), *V = Vst(st), *B = Bst(st); const float* Ms = Mst(st);
+      const half *K = Kst(st), *V = Vst(st), *B = Bst(st);
+      const float* Ms = SmallGrid ? rowMask + tile * BK : Mst(st);
       const half* rowp = B + (warp * 16 + (lane & 7) + ((lane >> 3) & 1) * 8) * LDB + (lane >> 4) * 8;
       // S starts from the bias (and the key mask), and the tensor cores accumulate Q.K onto it
       float sv[BK / 8][4];
@@ -1916,6 +1929,19 @@ void flashGridHalfRun(const half* qkvg, const half* bias, int stride, const floa
     fprintf(stderr, "flashGridHalfRun: a query range takes the unmasked 16/48/64-wide kernel only\n"); lfExit(1);
   }
   const int bytes = (REG ? 1 : 2) * faStage<D, WARPS, BK>();
+#if defined(HL_CUDA_ADA352)
+  if constexpr (D == 32 && WARPS == 4 && BK == 48 && !REG) {
+    if (mask && n == 352 && heads == 4 && !FLASH_QHI && ccOf() == 89) {
+      constexpr int W = 8;
+      constexpr int mem = 2 * faStage<D, W, BK>();
+      static_assert(mem + 384 * sizeof(float) <= 48 * 1024);
+      const dim3 small((n + 16 * W - 1) / (16 * W), (unsigned)(rows * heads));
+      flashGridHalf<D, W, true, BK, false, 1, false, true><<<small, 32 * W, mem, STREAM>>>(
+        qkvg, bias, stride, mask, out, n, heads, r0, tr, scale, qBias);
+      return;
+    }
+  }
+#endif
   if (mask) {                    // a null mask: every key real (see MASKED)
     setFlashSmem<D, WARPS, true, BK, REG, MINB>();
     flashGridHalf<D, WARPS, true, BK, REG, MINB><<<grid, 32 * WARPS, bytes, STREAM>>>(

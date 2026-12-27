@@ -111,6 +111,25 @@ padding, single-track inputs, prefix modes and checkpoint settings.
 HL_TEST_PAIRFORMER_CUDA=1 python -m pytest -q tests/test_build.py -k pairformer
 ```
 
+## Ada kernels for 352 tokens
+
+On an sm_89 GPU, build the specialized kernels in a separate directory.
+
+```bash
+HL_CUDA_ADA352=1 bash cuda/build.sh --arch 89 build/ada352
+export HALLUCINATION_LAB_CUDA_DIR="$PWD/build/ada352"
+```
+
+The flag is off by default. At 352 tokens the prefix can fuse grid projections
+with attention and combine column output with the following transition.
+The deterministic TF32 Pairformer also tiles projections and fuses
+normalization with layout changes when no tail blocks are retained.
+
+Other bucket sizes use the regular kernels. Keep the same bucket when
+comparing builds. Extra padding can cost more than the specialization saves.
+Tiling can change cuBLAS algorithm selection, so compare logits and gradients
+on your GPU before using this build. The pair checkpoint switch is independent.
+
 ## Third-party code
 
 `cuda/upstream/` contains code from Sergey Ovchinnikov’s ColabFold CUDA and `colabfold-cpp`. See [NOTICE](../NOTICE) for the exact versions and the [Beer-Ware License](upstream/LICENSE) for the original terms.
