@@ -246,3 +246,65 @@ def test_pairformer_distogram_vjp_cuda():
                         np.testing.assert_array_equal(dpair, reference[1])
     finally:
         runtime.close()
+
+
+@pytest.mark.skipif(os.environ.get("HL_TEST_PAIRFORMER_CUDA") != "1",
+                    reason="opt-in CUDA integration test requires a GPU and local AF3 weights")
+def test_pairformer_checkpoint_replay(monkeypatch):
+    """A displaced state must give the same pullback as a fresh forward."""
+    import ctypes as c
+
+    import numpy as np
+
+    import hallucination_lab as hl
+    from hallucination_lab.backends.cuda_runtime import CudaRuntime
+    from hallucination_lab.backends.resident_runtime import ResidentRuntime
+
+    monkeypatch.setenv("HALLUCINATION_LAB_PARK_PAIRS", "1")
+    task = hl.Task("denovo", input="example", backend="cuda", eval_recycle_count=2)
+    inputs = []
+    forward = CudaRuntime.forward_and_save
+
+    def capture(self, carrier, hybrid, **kwargs):
+        inputs.append((carrier, hybrid))
+        return forward(self, carrier, hybrid, **kwargs)
+
+    monkeypatch.setattr(CudaRuntime, "forward_and_save", capture)
+    with ResidentRuntime() as session:
+        for residue in ("A", "L"):
+            task.score({"denovo": residue * 100}, runtime=session)
+        rt = session._cuda_runtime
+        first, second = inputs
+        assert rt._park_enabled and rt._fwd_lib.hl_trunk_run_pair_only
+
+        def prefix():
+            return rt._run_prefix_recycles(*first, recycles=2, rng_seed_u64=0)
+
+        view, pair, _ = prefix()
+        assert not view.single
+        with monkeypatch.context() as patch:
+            patch.setattr(rt._fwd_lib, "hl_trunk_run_pair_only", None)
+            full, reference, _ = prefix()
+            assert full.single
+            np.testing.assert_array_equal(reference, pair)
+
+        def pullback(generation, previous):
+            return rt.backward_three_channel(
+                delta, carrier=first[0], hyb=first[1],
+                saved_generation=generation, prev_host_fallback=previous,
+            )
+
+        logits, generation, previous = forward(rt, *first, recycles=2, rng_seed_u64=0)
+        delta = np.random.default_rng(42).standard_normal(logits.shape, dtype=np.float32) * 1e-4
+        expected = pullback(generation, previous)
+        with rt.track_traced_ctx_scope():
+            _, generation, previous = forward(rt, *first, recycles=2, rng_seed_u64=0)
+            forward(rt, *second, recycles=2, rng_seed_u64=0)
+            assert rt._parked_pair.generation == generation
+            stored = c.c_int32()
+            assert rt._grad_lib.hl_grad_park_pairs(rt._grad_handle, generation, c.byref(stored)) == 0
+            assert not stored.value
+            actual = pullback(generation, previous)
+            assert rt._parked_pair is None
+            for a, b in zip(actual, expected, strict=True):
+                np.testing.assert_array_equal(a, b)
