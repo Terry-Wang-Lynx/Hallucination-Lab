@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 426" width="1200" height="426" role="img" aria-labelledby="sbp-pipe-title sbp-pipe-desc">
   <title id="sbp-pipe-title">Solute Binding Protein (SBP) Design workflow</title>
-  <desc id="sbp-pipe-desc">The study selects pocket sites, then uses Hallucination Lab to optimize a shared sequence with two structural objectives and a hinge sequence prior. External AF3 predictions supply paired backbones. LASErMPNN and LigandMPNN sample independently, each averaging apo and holo logits. Query-only screening precedes tagged AF3 verification with an MSA and physical checks.</desc>
+  <desc id="sbp-pipe-desc">Hallucination Lab optimizes one sequence for apo opening and holo contacts, with a wild-type preference at the hinge. External AF3 predictions supply the backbone pairs for inverse folding. Later runs averaged state logits within each model and screened mature chains. Selected candidates from earlier runs underwent tagged construct verification and physical checks.</desc>
 
   <defs>
     <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
@@ -58,9 +58,10 @@
 
   <!-- Step 4: Independent inverse folding models -->
   <rect x="334" y="259" width="256" height="118" rx="8" ry="8" fill="#f4f8fc" stroke="#203f63" stroke-width="2.2"/>
-  <text x="354" y="294" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#203f63">4. Inverse folding</text>
-  <text x="354" y="324" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#2b3b4c">LASErMPNN and LigandMPNN</text>
-  <text x="354" y="347" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#2b3b4c">Mean apo and holo logits</text>
+  <text x="354" y="287" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#203f63">4. Inverse folding</text>
+  <text x="354" y="313" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#2b3b4c">LASErMPNN and LigandMPNN</text>
+  <text x="354" y="335" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#2b3b4c">Equal samples per model</text>
+  <text x="354" y="357" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#2b3b4c">Later runs averaged state logits</text>
 
   <!-- Arrow 4 -> 5 -->
   <line x1="590" y1="318" x2="636" y2="318" stroke="#5c6b7a" stroke-width="2.2" marker-end="url(#arr-slate)"/>
@@ -72,11 +73,12 @@
   <text x="664" y="347" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">Contacts on both lobes</text>
 
   <!-- Arrow 5 -> 6 -->
-  <line x1="878" y1="318" x2="924" y2="318" stroke="#5c6b7a" stroke-width="2.2" marker-end="url(#arr-slate)"/>
+  <line x1="878" y1="318" x2="924" y2="318" stroke="#5c6b7a" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arr-slate)"/>
 
   <!-- Step 6: AF3 + MSA -->
   <rect x="932" y="259" width="218" height="118" rx="8" ry="8" fill="#ffffff" stroke="#7d8c9b" stroke-width="1.6"/>
-  <text x="952" y="294" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#1f2933">6. Construct review</text>
-  <text x="952" y="324" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">His₆ and shared MSA</text>
-  <text x="952" y="347" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">AF3 and physical checks</text>
+  <text x="952" y="287" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#1f2933">6. Construct review</text>
+  <text x="952" y="313" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">Selected from earlier runs</text>
+  <text x="952" y="335" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">His₆ and shared MSA</text>
+  <text x="952" y="357" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14.8" fill="#475569">AF3 and physical checks</text>
 </svg>

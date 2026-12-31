@@ -62,7 +62,7 @@ Stop after the check. Do not run the task or report it as completed.
 | --- | --- |
 | `protein` | Existing single-chain SBP FASTA file or direct sequence |
 | `ligands` | Single ligand accepting `["data/ligand.sdf"]`, `["ccd:HCY"]`, `["smiles:..."]`, or a ligand table |
-| `editable` / `hinge` | Editable positions and optional sites for the hinge sequence prior. Hinge sites can still mutate. |
+| `editable` / `hinge` | `editable` lists the sites that can mutate. The optional `hinge` list must be a subset of `editable`. These sites favor the wild-type amino acid but can still mutate. |
 | `apo_layers` / `holo_windows` | Required `apo` pair layers and `holo` contact windows (values above show format only, not defaults for other systems) |
 
 Relative paths resolve from the TOML file, and outputs are written under the current directory. A single-entry FASTA keeps an uppercase chain letter such as `>A` and uses default chain `A` for ordinary titles.
@@ -101,7 +101,7 @@ The first run writes to `runs/my-sbp/`. Running the same name again without `--r
 
 > **AI prompt · Read results** Run `hl status <dir> --json` in read-only mode. Report `status` and `liveness`. Only if this attempt returns both `report_path` and `sequences_path`, open those files and compare Final and Best steps, scores and sequences.
 
-The preset has two structural objectives, apo opening (A3) and holo contacts (W14). All 100 mutable sites start from a noisy wild-type sequence. Only the nine hinge sites retain a sequence prior during optimization. The report selects **Best** by software score. The study also used a separate rule that prioritizes structural feasibility when selecting intermediate sequences.
+The RbsB preset favors an open apo cleft (A3) and contacts with cortisol in the holo pocket (W14). All 100 editable sites start with a wild-type preference. Only the nine hinge sites retain that preference during optimization. **Best** gives the lowest software score. The study used a separate rule to select an intermediate sequence for AF3 prediction.
 
 Full [AlphaFold 3](https://github.com/google-deepmind/alphafold3) prediction, inverse folding and filtering run outside `hl run`. The later protocol split samples equally between [LASErMPNN](https://github.com/polizzilab/LASErMPNN) and [LigandMPNN](https://github.com/dauparas/LigandMPNN), averaging the two states’ logits within each model. See [Method](method.md) for selection, decoding and verification, and [Public statistics](data/README.md) for site selection.
 

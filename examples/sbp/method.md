@@ -2,9 +2,9 @@
 
 SBP Design uses solute-binding proteins (SBPs) as scaffolds to design proteins that change conformation upon small-molecule binding. Our example pairs *Escherichia coli* D-ribose-binding protein (RbsB) with cortisol (CCD `HCY`) and considers both the ligand-free (`apo`) and ligand-bound (`holo`) states.
 
-Hallucination Lab runs dual-state Hallucination with `hl` (`task = "sbp"`). **A3 favors an open apo cleft. W14 favors proximity to the ligand across the holo pocket.** A sequence prior favors the native amino acids at hinge sites. Region selection, full AF3 structure prediction, inverse folding and filtering run externally. The [example](README.md) runs the built-in preset. This page also describes how the RbsB–cortisol study selected and validated candidates.
+The [built-in example](README.md) uses `hl` to optimize one sequence for two structural objectives. **A3 favors an open apo cleft. W14 favors contacts with the ligand in the holo pocket.** A sequence prior favors wild-type amino acids at the hinge. The diagram also shows the external tools used at different stages of the RbsB–cortisol study.
 
-<p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="Select regions, then optimize one shared sequence in Hallucination Lab. External steps pair AF3 structures, redesign sequences by dual-state inverse folding, screen query-only predictions, and recheck the tagged construct with an MSA and physical diagnostics."></p>
+<p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="Hallucination Lab optimizes one sequence for two states. Later runs used paired AF3 backbones, inverse folding with mean state logits and mature-chain screening. Selected designs from earlier runs underwent tagged verification with an MSA and physical checks."></p>
 
 ## 1. Design rationale
 
@@ -98,7 +98,7 @@ holo_unscaled = mean_r( deficit_r² )
 holo_loss     = holo_weight · holo_unscaled
 ```
 
-The preset uses `holo_tau = 0.50` and `holo_weight ≈ 2.7346`. Only the highest-probability pair contributes in each window. Each distance runs from a representative protein atom (usually Cβ, Cα for glycine) to a ligand heavy atom. A W14 loss of zero means all 14 windows reach the probability threshold. Hydrogen bonds, side-chain packing and clashes still require 3D checks.
+The preset uses `holo_tau = 0.50` and `holo_weight ≈ 2.7346`. Each window uses the maximum contact probability across residue–ligand atom pairs. Distances run from a representative protein atom (usually Cβ, Cα for glycine) to a ligand heavy atom. A W14 loss of zero means all 14 windows reach the probability threshold. Hydrogen bonds, side-chain packing and clashes still require 3D checks.
 
 ### Sequence initialization and hinge prior
 
@@ -122,24 +122,39 @@ holo_max_violation = max_r(deficit_r) / holo_tau
 maximum_violation  = max(apo_max_violation, holo_max_violation)
 ```
 
-### Software defaults and study settings
+### Optimization schedule
 
-The [RbsB–cortisol preset](../../src/hallucination_lab/applications/sbp/data/rbsb_cortisol.json) runs 100 updates with 40 linear `raw_to_soft` steps, 40 quadratic `anneal` steps from temperature 1.0 to 0.2 and 20 `hard_ste` steps. Each state runs an initial forward pass and 10 recycles. Only the last pass contributes gradients. The preset uses `dynamic_argmax` atomic features and normalized SGD with learning rates of 0.12, 0.10 and 0.05 across the three stages.
+The [RbsB–cortisol preset](../../src/hallucination_lab/applications/sbp/data/rbsb_cortisol.json) and the study used the same 100-step schedule. Each state uses `dynamic_argmax` atomic features and runs an initial forward pass plus 10 recycles. Gradients flow through the last pass only.
 
-| Setting | Hallucination Lab example | RbsB–cortisol backbone sampling in the study |
+Normalized SGD uses the following schedule. The effective learning rate includes temperature scaling.
+
+| Updates | Stage | Temperature `T` | Base rate | Effective rate |
+|---|---|---|---:|---:|
+| 1–40 | `raw_to_soft`, linear interpolation | 1.0 | 0.12 | 0.12 |
+| 41–80 | `anneal`, step `j = 1, …, 40` | `0.2 + 0.8 × (1 − j/40)²` | 0.10 | `0.10 × T` |
+| 81–100 | `hard_ste` | 0.2 | 0.05 | 0.01 |
+
+### Precision and sequence selection
+
+| Setting | Hallucination Lab example | RbsB–cortisol study |
 |---|---|---|
-| Precision | The `balanced_cuda` backend defaults to TF32 for the final gradient pass | `FP16_PAIR32` (FP16 matrix operations with FP32 pair residuals) for the first 10 trunk passes, BF16 for the final trunk pass, FP32 for the distogram head |
-| `final` | Discrete sequence at the last step | Discrete sequence at step 100 |
-| `best` candidate pool | All discrete evaluations from step 0 through 100 | Steps 10, 20, …, 80 and 81–99 only. Exclude WT and keep the first occurrence of each sequence |
-| `best` ranking | Lowest `eval_score`, earliest step on exact ties | Prefer `maximum_violation = 0`, then rank by increasing maximum structural violation, total loss and sequence SHA-256 |
+| Precision | `auto` uses `balanced_cuda` when available (first 10 passes `FP16_BF16`, final pass TF32) and falls back to Native | First 10 passes `FP16_PAIR32` (FP16 matrix operations, FP32 pair residuals), final trunk pass BF16, distogram head FP32 |
+| **Final** | Last discrete sequence | Discrete sequence at step 100 |
+| **Best** | Lowest `eval_score` across steps 0–100, earliest step on ties | For AF3, consider steps 10, 20, …, 80 and 81–99. Exclude WT and keep each sequence’s first occurrence among these steps. |
 
-`hl run` records the software selections and evaluation history in `report.md`, `sequences.fasta` and `history.json`. The preset also saves per-step distograms by default (`run.retain_distograms = true`). Selecting the study's intermediate sequence requires a separate ranking step. See [software ranking](../../docs/developer-guide/math.md) and [output files](../../docs/user-guide/results.md).
+The study ranked sequences meeting both objectives first (`maximum_violation = 0`), then sorted by increasing `maximum_violation`, total loss and sequence SHA-256. The optimizer’s internal **Best** also considered non-WT sequences first recorded at step 100.
+
+Each run contributed **Final** and, if available, the intermediate **Best** to AF3 prediction. We predicted identical sequences only once per run.
+
+`hl run` writes **Final** and **Best** to `report.md` and `sequences.fasta`. To rank the saved steps separately, use `step`, `sequences`, `score` and `terms.maximum_violation` in the `history` array of `history.json`. The preset saves per-step distograms by default (`run.retain_distograms = true`). See [software ranking](../../docs/developer-guide/math.md) and [output files](../../docs/user-guide/results.md).
 
 ## 4. Dual-state inverse folding on paired backbones
 
-**Select backbones.** For each distinct candidate sequence, run full AF3 with 10 recycles, no extra MSA and no templates. Predict five apo/holo pairs per seed for three seeds. After checking domain folds, motion and ligand geometry, select an intact, well-opened `apo` structure and a closed `holo` structure with a plausible cortisol pose inside the pocket. They must share a sequence but can come from different seeds. Only `holo` contains the ligand.
+The protocol below uses the pocket masks and logit averaging adopted in the later RbsB–cortisol runs. Earlier runs also tested other masks and probability averaging.
 
-**Choose editable sites.** Remove protected sites from the original 100 and retain the parent identity elsewhere. In the later protocol, core contacts have a minimum residue–ligand heavy-atom distance ≤3 Å in the parent `holo` structure. A recurring interaction must be present in the selected pose and in at least three of five samples for each of at least two seeds.
+**Select backbones.** We predicted both states for each distinct sequence selected from a trajectory. We used full AF3 with 10 recycles, no extra MSA and no templates, generating five predictions per state for each of three seeds. We selected an open `apo` backbone and a closed `holo` backbone with intact lobes and cortisol in the pocket. These structures had to share a sequence but could come from different seeds. Only `holo` contained the ligand.
+
+**Choose editable sites.** Starting with the same 100 sites, we kept the parent amino acids at the protected sites listed below and everywhere outside the original set. Core contacts lie within 3 Å of a ligand heavy atom, measured from the nearest residue heavy atom in the selected `holo` pose. Recurring interactions had to occur in that pose and in at least three of five predictions for each of at least two seeds. For aromatic support, we counted only predictions that also passed the paired structural checks.
 
 | Backbone evidence | Arm | Protected sites |
 |---|---|---|
@@ -149,24 +164,28 @@ The [RbsB–cortisol preset](../../src/hallucination_lab/applications/sbp/data/r
 
 This left 92–99 sites editable per mask in that cohort. Earlier comparisons also included a fully editable 100-site arm.
 
-**Two different equal weights.** For each mask, [LASErMPNN](https://github.com/polizzilab/LASErMPNN) and [LigandMPNN](https://github.com/dauparas/LigandMPNN) each generate half the samples independently. Within each model, the two states share the same previously sampled sequence prefix. At each editable site, average the two states’ amino-acid logits, apply softmax once at temperature 0.15 and feed the same sampled identity back to both states.
+**Sample one sequence for both states.** For each mask, [LASErMPNN](https://github.com/polizzilab/LASErMPNN) and [LigandMPNN](https://github.com/dauparas/LigandMPNN) each generated half the samples independently. At each editable site, each model averaged its own `apo` and `holo` logits, applied softmax once at temperature 0.15, and passed the same sampled amino acid back to both states for the next step.
 
 ```text
 z_shared = (z_apo + z_holo) / 2
 p_shared = softmax(z_shared / 0.15)
 ```
 
-Exclude cysteine and the unknown symbol X at editable sites. Use zero backbone noise and no extra amino-acid bias. Preserve ligand hydrogens and bond connectivity for LASErMPNN.
+At editable sites we excluded cysteine and the unknown symbol X, with zero backbone noise and no extra amino-acid bias.
 
-The study implemented this decoder outside Hallucination Lab. Earlier comparisons averaged probabilities after separate softmax operations. The upstream LASErMPNN option `--tied_probability_interpolation_lambda 0.5` averages probabilities and generally yields a different distribution. `hl run` performs only the design step in Section 3.
+For LASErMPNN, we mapped the 26 predicted heavy atoms of cortisol by name to the CCD `HCY` molecular graph. RDKit added 30 hydrogens while keeping the heavy atoms in place. LASErMPNN used the ligand atom coordinates and element types.
+
+We used an external decoder for logit averaging. The [upstream LASErMPNN script](https://github.com/polizzilab/LASErMPNN/blob/main/run_inference_tied.py) with `--tied_probability_interpolation_lambda 0.5` averages the two states’ probabilities after softmax, which generally gives a different distribution.
 
 ## 5. Structure prediction and filtering
 
-The following thresholds describe the later RbsB–cortisol screen. Other scaffolds and ligands require their own references, contact definitions and chemistry thresholds.
+In the later protocol, we screened mature chains with AF3. The tagged-construct and physical checks described below were performed on selected candidates from an earlier inverse-folding protocol.
 
 ### Screening and replicating predictions for the mature chain
 
-Deduplicate redesigned sequences. Screen the untagged mature chain with AF3 at 10 recycles, no extra MSA and no templates (one seed, two prediction pairs). For selected candidates, predict five pairs per seed for three seeds. **All criteria below must hold in the same pair, matched by seed and sample index. At least two seeds must each pass at least three of five pairs.** Invalid samples stay in the denominator.
+We removed duplicate sequences, parents and previously screened sequences. For each new mature chain, we ran AF3 with 10 recycles, no tag, no extra MSA and no templates. An initial screen (one seed, two pairs) guided selection for further prediction, including borderline cases and candidates from different parents.
+
+We then predicted five pairs for each of three seeds. **The apo and holo predictions in a pair had to share the same seed and sample index.** We checked structure and basic ligand chemistry first, then assessed detailed geometry and contacts on both lobes. All checks in the table had to pass together in at least three of five pairs per seed for at least two seeds. Invalid samples stayed in the denominator.
 
 | Check | RbsB–cortisol criteria |
 |---|---|
@@ -178,12 +197,12 @@ Deduplicate redesigned sequences. Screen the untagged mature chain with AF3 at 1
 
 ### Tagged construct verification and physical checks
 
-After visual review, rerun AF3 at 10 recycles on selected expression constructs (initiator Met + 271 mature residues + C-terminal His₆). Replace the query row of a shared MSA with the construct sequence. Use the same MSA for both states and disable templates. Repeat the three-seed, five-pair assessment. The construct and MSA change together, so this comparison cannot isolate either effect.
+For candidates selected by visual review, we repeated the assessment with three seeds and five pairs per seed using the expression construct (initiator Met, 271 mature residues and a C-terminal His₆ tag). We replaced the query row of a shared construct-length MSA and used the same alignment for both states, with 10 AF3 recycles and no templates. We mapped positions back to the mature chain. The construct and MSA changed together, so the comparison cannot isolate either effect.
 
-For the physical checks, resample the representative `holo` pose 50 times with PLACER. Cluster the poses by complete linkage at 2 Å ligand heavy-atom RMSD. Inspect the two largest pose clusters. Require at least one with three or more members and a center within 2 Å ligand heavy-atom RMSD of the original pose. Relax the original pose and a qualifying cluster representative in two OpenMM stages, releasing the ligand in the second. Prioritize sequences that meet both conditions below.
+Candidates that passed the basic structural and chemical checks in the tagged construct advanced to physical review. We resampled the representative `holo` pose 50 times with PLACER and clustered poses by complete linkage at 2 Å symmetry-corrected ligand heavy-atom RMSD. Of the two largest clusters, at least one had to contain three or more samples and have a center within 2 Å of the original pose. We relaxed the original pose and a qualifying cluster representative in two OpenMM stages, restraining the backbone throughout and releasing the ligand in the second stage. We prioritized a candidate only if both the original pose and the cluster representative met the following criteria after relaxation.
 
-- In both poses, ligand heavy-atom RMSD after pocket alignment stays within 1 Å of the pre-relaxation pose and at most one buried cortisol oxygen lacks polar compensation.
-- Both relaxed poses retain two-lobe recognition and ligand geometry. The same two criteria also recur together in the tagged predictions.
+- After pocket alignment, the ligand heavy-atom RMSD from each pose’s own pre-relaxation coordinates is at most 1 Å. At most one buried cortisol oxygen lacks a compensating polar interaction per pose.
+- Both poses retain two-lobe recognition and ligand geometry. In the tagged AF3 predictions, these two criteria must also recur together in the same pairs.
 
 PoseBusters, MMFF94s strain and Rosetta `beta_genpot` scores flag structures for review. Affinity, selectivity, switching and expression still require experimental validation.
 
