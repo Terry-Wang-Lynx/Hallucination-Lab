@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 426" width="1200" height="426" role="img" aria-labelledby="sbp-pipe-title sbp-pipe-desc">
   <title id="sbp-pipe-title">Solute Binding Protein (SBP) Design workflow</title>
-  <desc id="sbp-pipe-desc">Hallucination Lab optimizes one sequence for apo opening and holo contacts, with a wild-type preference at the hinge. External AF3 predictions supply the backbone pairs for inverse folding. Later runs averaged state logits within each model and screened mature chains. Selected candidates from earlier runs underwent tagged construct verification and physical checks.</desc>
+  <desc id="sbp-pipe-desc">Hallucination Lab optimizes one shared sequence for apo opening (A3) and holo ligand contacts (W14). External AF3 predictions supply the backbone pairs for inverse folding. Later runs averaged state logits within each model and screened mature chains. Selected candidates from earlier runs underwent tagged construct verification and physical checks.</desc>
 
   <defs>
     <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
@@ -21,7 +21,7 @@
   <rect x="116" y="44" width="388" height="122" rx="8" ry="8" fill="#ffffff" stroke="#8a99a8" stroke-width="1.6"/>
   <text x="142" y="82" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="19" font-weight="700" fill="#1f2933">1. Choose regions</text>
   <text x="142" y="112" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#475569">Reference SBP scaffold and target ligand</text>
-  <text x="142" y="137" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#475569">Editable sites, contact windows, hinge sites</text>
+  <text x="142" y="137" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#475569">Editable sites and contact windows</text>
 
   <!-- Arrow 1 -> 2 -->
   <line x1="504" y1="105" x2="574" y2="105" stroke="#203f63" stroke-width="2.2" marker-end="url(#arr-blue)"/>
@@ -32,8 +32,8 @@
   <text x="686" y="48" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="14" font-weight="700" text-anchor="middle" fill="#ffffff">Hallucination Lab</text>
 
   <text x="608" y="86" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="19" font-weight="700" fill="#203f63">2. Hallucination</text>
-  <text x="608" y="116" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#2b3b4c">A3 for apo opening and W14 for holo contacts</text>
-  <text x="608" y="141" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#2b3b4c">Shared sequence, WT preference at hinge sites</text>
+  <text x="608" y="116" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#2b3b4c">A3 · Open the apo cleft</text>
+  <text x="608" y="141" font-family="Liberation Sans, Arial, Helvetica, sans-serif" font-size="15.5" fill="#2b3b4c">W14 · Favor ligand contacts in the holo pocket</text>
 
   <!-- ===================================================================== -->
   <!-- ROW 2: EXTERNAL TOOLS (Steps 3 -> 4 -> 5 -> 6)                        -->

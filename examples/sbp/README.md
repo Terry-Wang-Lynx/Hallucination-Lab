@@ -62,7 +62,7 @@ Stop after the check. Do not run the task or report it as completed.
 | --- | --- |
 | `protein` | Existing single-chain SBP FASTA file or direct sequence |
 | `ligands` | Single ligand accepting `["data/ligand.sdf"]`, `["ccd:HCY"]`, `["smiles:..."]`, or a ligand table |
-| `editable` / `hinge` | `editable` lists the sites that can mutate. The optional `hinge` list must be a subset of `editable`. These sites favor the wild-type amino acid but can still mutate. |
+| `editable` / `hinge` | `editable` lists the sites that can mutate. The optional `hinge` sites must be part of `editable` and can still mutate. |
 | `apo_layers` / `holo_windows` | Required `apo` pair layers and `holo` contact windows (values above show format only, not defaults for other systems) |
 
 Relative paths resolve from the TOML file, and outputs are written under the current directory. A single-entry FASTA keeps an uppercase chain letter such as `>A` and uses default chain `A` for ordinary titles.
@@ -101,13 +101,15 @@ The first run writes to `runs/my-sbp/`. Running the same name again without `--r
 
 > **AI prompt · Read results** Run `hl status <dir> --json` in read-only mode. Report `status` and `liveness`. Only if this attempt returns both `report_path` and `sequences_path`, open those files and compare Final and Best steps, scores and sequences.
 
-The RbsB preset favors an open apo cleft (A3) and contacts with cortisol in the holo pocket (W14). All 100 editable sites start with a wild-type preference. Only the nine hinge sites retain that preference during optimization. **Best** gives the lowest software score. The study used a separate rule to select an intermediate sequence for AF3 prediction.
+The RbsB preset uses two structural loss terms, one for opening the apo cleft (A3) and one for contacts with cortisol in the holo pocket (W14). **Best** is the sequence with the lowest evaluation score. The study also ranked intermediate sequences by structural feasibility before AF3 prediction.
 
 Full [AlphaFold 3](https://github.com/google-deepmind/alphafold3) prediction, inverse folding and filtering run outside `hl run`. The later protocol split samples equally between [LASErMPNN](https://github.com/polizzilab/LASErMPNN) and [LigandMPNN](https://github.com/dauparas/LigandMPNN), averaging the two states’ logits within each model. See [Method](method.md) for selection, decoding and verification, and [Public statistics](data/README.md) for site selection.
 
 ## References
 
-- [AlphaFold 3](https://github.com/google-deepmind/alphafold3) ([Abramson et al., *Nature*, 2024](https://doi.org/10.1038/s41586-024-07487-w)) and [LASErMPNN](https://github.com/polizzilab/LASErMPNN) ([Paper](https://doi.org/10.1038/s41586-026-10670-w)).
+- [AlphaFold 3](https://github.com/google-deepmind/alphafold3) ([Abramson et al., *Nature*, 2024](https://doi.org/10.1038/s41586-024-07487-w))
+- [LASErMPNN](https://github.com/polizzilab/LASErMPNN) ([Fry et al., *Nature*, 2026](https://doi.org/10.1038/s41586-026-10670-w))
+- [LigandMPNN](https://github.com/dauparas/LigandMPNN) ([Dauparas et al., *Nature Methods*, 2025](https://doi.org/10.1038/s41592-025-02626-1))
 - Built-in RbsB references from RCSB PDB [1URP](https://www.rcsb.org/structure/1URP) (open), [2DRI](https://www.rcsb.org/structure/2DRI) (closed), and cortisol CCD [HCY](https://www.rcsb.org/ligand/HCY).
 
 [All tasks](../README.md) · [Method](method.md) · [Public statistics](data/README.md) · [Installation](../../docs/getting-started/install.md) · [Inputs](../../docs/user-guide/inputs.md) · [Results](../../docs/user-guide/results.md) · [简体中文](README.zh-CN.md)

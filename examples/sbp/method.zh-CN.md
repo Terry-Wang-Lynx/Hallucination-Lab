@@ -2,7 +2,7 @@
 
 SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应小分子结合而改变构象。我们以大肠杆菌核糖结合蛋白（RbsB）和皮质醇（CCD `HCY`）为例，分别考虑无配体（`apo`）和有配体（`holo`）两种状态。
 
-[内置示例](README.zh-CN.md)通过 `hl` 在两种状态下优化同一条序列。**A3 促进无配体时的双瓣张开，W14 促进有配体时的口袋接触。** 铰链位点另有保留野生型氨基酸的序列先验。下图还概括了 RbsB–皮质醇研究各阶段使用的外部工具。
+[内置示例](README.zh-CN.md)通过 `hl` 在两种状态下优化同一条序列。**A3 促进无配体时的双瓣张开，W14 促进有配体时的口袋接触。** 下图还概括了 RbsB–皮质醇研究各阶段使用的外部工具。
 
 <p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="Hallucination Lab 在两态下优化同一条序列。后期批次对 AF3 预测的配对骨架做双态 logits 平均逆折叠和成熟链筛选。早期批次的入选候选另做带标签的 MSA 复验和物理检查。"></p>
 
@@ -19,7 +19,7 @@ SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应
 
 ## 2. 可变区、互作窗口与结构等价位置
 
-<p align="center"><img src="figures/sbp-rbsb-structure.png" width="100%" alt="大肠杆菌 RbsB A 链公开晶体结构示意图：图 A 将开放态 1URP 与闭合态 2DRI 按 N 瓣对齐以展示 C 瓣绕铰链的开闭运动；图 B 在闭合态 2DRI 上标注固定核心、外围可变壁、接触评价窗口、铰链先验及重叠位点 N105 与 Q235。"></p>
+<p align="center"><img src="figures/sbp-rbsb-structure.png" width="100%" alt="图 A 对齐 1URP 和 2DRI 的 N 瓣，显示 RbsB 的开闭运动。图 B 在闭合态 RbsB 上标出各口袋区域和铰链区，并突出显示两个重叠位点 N105 和 Q235。"></p>
 
 *图 1　大肠杆菌 RbsB（A 链）晶体结构。A 按 N 瓣对齐开放态 [1URP](https://www.rcsb.org/structure/1URP) 与结合天然核糖的闭合态 [2DRI](https://www.rcsb.org/structure/2DRI)，展示 C 瓣绕铰链的开闭摆动；B 在 2DRI 上标出 RbsB–皮质醇选区及铰链/接触重叠位点 `N105`、`Q235`。*
 
@@ -43,15 +43,15 @@ SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应
 
 ### RbsB–皮质醇的可变区、互作窗口与分区定义
 
-内置 RbsB–皮质醇预设按成熟 RbsB A 链（`2DRI`，271 个残基，1-based 编号）将口袋可变区按用途分为接触评价、铰链先验和外围可变壳，详见图 3、图 4 和下表。
+RbsB–皮质醇预设按成熟 RbsB（2DRI 的 A 链，共 271 个残基）从 1 开始编号。图 3 和图 4 展示接触窗口、铰链区和周围的可变位点。
 
 <p align="center"><img src="figures/sbp-rbsb-mutable-contact.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区与接触评价位点双色结构图：171 个固定骨架核心位点为浅灰，67 个窗口外可变位点为钢蓝，14 个 holo 接触评价窗口覆盖的 33 个接触评价位点（N 瓣 18 位、C 瓣 15 位，全部位于 100 个可变位点内）为深墨蓝，天然核糖以暗红标出裂隙位置。"></p>
 
 *图 3　闭合态 RbsB（[2DRI](https://www.rcsb.org/structure/2DRI) A 链）的 100 个可变位点中，深蓝色的 33 个位点分属 14 个接触评价窗口。A 为正面，N 瓣 18 个，C 瓣 15 个。B 为朝向口袋的视角。*
 
-<p align="center"><img src="figures/sbp-rbsb-region-partition.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区功能分区结构图：171 个固定核心位点为浅灰，60 个外围可变壳位点为钢蓝，31 个仅属中央接触评价的位点为深墨蓝，7 个仅属铰链先验的位点为暖赭，2 个铰链与接触评价重叠位点 N105 与 Q235 以青绿色突出并放大标注。"></p>
+<p align="center"><img src="figures/sbp-rbsb-region-partition.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区功能分区结构图：171 个固定核心位点为浅灰，60 个外围可变壳位点为钢蓝，31 个仅属中央接触评价的位点为深墨蓝，7 个仅属铰链区的位点为暖赭，2 个铰链与接触评价重叠位点 N105 与 Q235 以青绿色突出并放大标注。"></p>
 
-*图 4　[2DRI](https://www.rcsb.org/structure/2DRI) A 链的可变区全景（A）和铰链局部（B）。N105 和 Q235 同时属于铰链区和接触评价区。这套分区与无配体态的三层跨瓣配对独立。*
+*图 4　[2DRI](https://www.rcsb.org/structure/2DRI) A 链的可变区全景（A）和铰链局部（B）。铰链区的 N105 和 Q235 也位于接触窗口内。*
 
 | 区域类别 | 残基数 | RbsB A 链位点（1-based） | 作用与重叠说明 |
 |---|---:|---|---|
@@ -59,7 +59,7 @@ SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应
 | 可变口袋区（总计） | 100 | `6–17`、`38–47`、`62–72`、`86–94`、`102–108`、`128–141`、`160–172`、`187–194`、`214–221`、`233–240` | 两瓣面向裂隙的连续可变口袋壁；由下述三类功能区组成（含 2 位重叠） |
 | ↳ 外围可变壳 | 60 | `6–8`、`14`、`17`、`38–39`、`43–47`、`62–63`、`69–72`、`86–88`、`91–94`、`106–108`、`128–130`、`136`、`138–140`、`160–162`、`166–172`、`187–188`、`191–194`、`216–221`、`238–240` | 位于 100 位可变区内、接触窗口与铰链之外的口袋外缘可变壳，用于适配体积与侧链堆积（非全蛋白补集） |
 | ↳ 中央接触评价位点（14 个窗口） | 33（含 2 位重叠） | N 瓣：`9–13`、`15`、`16`、`40–42`、`64–68`、`89–90`、`235`；C 瓣：`105`、`131–135`、`137`、`141`、`163–165`、`189–190`、`214–215` | 31 位仅属接触窗口 + **2 位与铰链重叠（`N105`、`Q235`）**；全部位于可变区内，用于评价两瓣配体可达性 |
-| ↳ 铰链保持先验 | 9（含 2 位重叠） | `102–105`、`233–237` | 7 位仅属铰链先验（`102–104`、`233–234`、`236–237`）+ **2 位与接触窗口重叠（`N105`、`Q235`）**，优化时对这 9 位施加保留野生型氨基酸的软偏好，允许突变 |
+| ↳ 铰链区 | 9（含 2 位重叠） | `102–105`、`233–237` | 7 个位点在接触窗口外，**N105 和 Q235** 在窗口内。 |
 | Apo 三层开态配对（独立） | 86 个端点残基 | `inner`（861 对）、`middle`（553 对）、`outer`（399 对）跨瓣残基对 | 仅用于无配体态抑制两瓣过早闭合（端点含 73 位可变与 13 位固定），与上述可变区功能分区相互独立 |
 
 接触窗口依据 RbsB–皮质醇袋面朝向与支撑边界选取，排除背向口袋的内部支撑段，同时保留 `40–42`、`64–68`、`105`、`131–135` 等面向较大配体（26 重原子皮质醇）但天然小糖接触稀疏的窗口。每个窗口只需至少一对残基–配体原子达到接触概率要求即停止扣分，既能引导两瓣共同包埋，又避免强迫所有残基同时接触。每个窗口位点配有对齐至 AF3 距离档上缘的逐位距离上限。上述位点与上限均针对 RbsB–皮质醇案例设定，更换骨架或配体时须按目标结构重新定义。
@@ -70,7 +70,7 @@ SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应
 
 Hallucination 通过 AlphaFold 3 主干网络与距离分布头（禁用 Diffusion 与 Confidence 模块）反传序列梯度，调节**局部口袋几何与开闭构象差异**。这一步输出候选序列与粗粒度 token 距离分布，随后由外部完整 AF3 预测根据候选序列生成三维骨架。
 
-### 两个结构目标（`SbpDesignLoss`）
+### 结构损失（`SbpDesignLoss`）
 
 两态共享同一组可编辑序列变量。A3 和 W14 分别读取 `apo`（仅蛋白）和 `holo`（蛋白与配体）的 AF3 距离分布。两者都使用 64 个分箱，63 个边界从 2.3125 Å 到 21.6875 Å，间隔 0.3125 Å。
 
@@ -100,27 +100,17 @@ holo_loss     = holo_weight · holo_unscaled
 
 预设使用 `holo_tau = 0.50` 和 `holo_weight ≈ 2.7346`。每个窗口取残基与配体原子间的最大接触概率。距离按残基代表原子（通常为 Cβ，甘氨酸为 Cα）与配体重原子计算。W14 为零表示 14 个窗口均达到概率阈值，实际氢键、侧链堆积和碰撞仍需检查三维结构。
 
-### 序列初始化与铰链先验
-
-**初始化只做一次。** 100 个可变位点都从野生型（WT）起步。各氨基酸的初始 logit 加入均值为 0、标准差为 0.03 的独立高斯噪声，WT 通道额外加 1。其余 171 位保持 WT。
-
-**优化时只有 9 个铰链位点持续偏好 WT。** 集合 `H` 包含 `102–105` 和 `233–237`。这些位点允许突变。`N105` 和 `Q235` 同时参与 W14 接触评价。先验在共享序列上每步只计算一次，直接作用于氨基酸概率。
-
-```text
-hinge_coefficient = 0.0075
-hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
-total_loss  = apo_loss + holo_loss + hinge_prior
-```
-
-软阶段的 `p_{h, wt}` 为 WT 概率。硬阶段前向使用离散身份，梯度使用直通估计（STE）。离散评估时，先验等于 0.0075 乘以 9 位中发生突变的比例。
-
-**结构是否达标只看 A3 和 W14。** 先验影响总损失和序列梯度，不计入最大结构违约量。即使铰链有突变，两项结构目标也可以同时达标。
+`maximum_violation` 只由 A3 和 W14 决定，等于零时两项结构目标均达标。
 
 ```text
 apo_max_violation  = max_l gap_l
 holo_max_violation = max_r(deficit_r) / holo_tau
 maximum_violation  = max(apo_max_violation, holo_max_violation)
 ```
+
+### 序列初始化
+
+100 个可变位点都以野生型（WT）偏好初始化，优化过程中只有 9 个铰链位点保留对野生型氨基酸的微弱偏好。初始化时，各氨基酸的 logit 独立采自均值为 0、标准差为 0.03 的高斯分布，野生型通道再加 1。其余 171 个位点固定为野生型。
 
 ### 优化日程
 
@@ -210,6 +200,7 @@ PoseBusters、MMFF94s 张力与 Rosetta `beta_genpot` 评分用于提示复核�
 
 - Abramson, J. et al. Accurate structure prediction of biomolecular interactions with AlphaFold 3. *Nature* **630**, 493–500 (2024). [doi:10.1038/s41586-024-07487-w](https://doi.org/10.1038/s41586-024-07487-w) · [GitHub](https://github.com/google-deepmind/alphafold3)
 - Fry, B., Slaw, K. & Polizzi, N. F. Zero-shot design of drug-binding proteins via neural iterative selection–expansion. *Nature* **656**, 237–249 (2026). [doi:10.1038/s41586-026-10670-w](https://doi.org/10.1038/s41586-026-10670-w) · [GitHub](https://github.com/polizzilab/LASErMPNN)
+- Dauparas, J. et al. Atomic context-conditioned protein sequence design using LigandMPNN. *Nat. Methods* **22**, 717–723 (2025). [doi:10.1038/s41592-025-02626-1](https://doi.org/10.1038/s41592-025-02626-1) · [GitHub](https://github.com/dauparas/LigandMPNN)
 - Bjorkman, A. J. & Mowbray, S. L. Multiple open forms of ribose-binding protein trace the path of its conformational change. *J. Mol. Biol.* **279**, 651–664 (1998). [RCSB 1URP](https://www.rcsb.org/structure/1URP) · [doi:10.1006/jmbi.1998.1785](https://doi.org/10.1006/jmbi.1998.1785)
 - Bjorkman, A. J. et al. Probing protein-protein interactions: the ribose-binding protein in bacterial transport and chemotaxis. *J. Biol. Chem.* **269**, 30206–30211 (1994). [RCSB 2DRI](https://www.rcsb.org/structure/2DRI) · [PubMed 7982928](https://pubmed.ncbi.nlm.nih.gov/7982928/)
 - Berntsson, R. P.-A., Smits, S. H. J., Schmitt, L., Slotboom, D.-J. & Poolman, B. A structural classification of substrate-binding proteins. *FEBS Lett.* **584**, 2606–2617 (2010). [doi:10.1016/j.febslet.2010.04.043](https://doi.org/10.1016/j.febslet.2010.04.043)

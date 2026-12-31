@@ -62,7 +62,7 @@ sites = [{ residue_1based = 32, distance_cap_A = 6.0 }]
 | --- | --- |
 | `protein` | 已有单链 SBP 蛋白的 FASTA 文件或直接序列 |
 | `ligands` | 单个配体，支持 `["data/ligand.sdf"]`、`["ccd:HCY"]`、`["smiles:..."]` 或配体对象数组 |
-| `editable` / `hinge` | `editable` 指定可变位点。可选的 `hinge` 位点须包含在 `editable` 中，优化时优先保留野生型氨基酸，仍允许突变。 |
+| `editable` / `hinge` | `editable` 指定可变位点。可选的 `hinge` 位点须为 `editable` 的子集，仍允许突变。 |
 | `apo_layers` / `holo_windows` | 必填的 `apo` 距离层与 `holo` 接触窗口（上方数值仅作格式示意，不是其他体系默认值） |
 
 相对路径按 TOML 文件所在目录解析，结果写入当前启动目录。单条 FASTA 标题首词为单个大写字母（如 `>A`）时保留该链名，普通描述标题使用默认链名 `A`。
@@ -101,13 +101,15 @@ hl run my-sbp.toml
 
 > **AI 提示词 · 查询状态并解读报告**　只读运行 `hl status <目录> --json`，汇报 `status` 和 `liveness`。仅当本轮返回 `report_path` 和 `sequences_path` 时，读取这两个文件，比较 Final 和 Best 的步号、分数及序列。
 
-RbsB 预设的两个结构目标是无配体时双瓣张开（A3）和结合皮质醇时的口袋接触（W14）。初始化时，100 个可变位点均偏好野生型氨基酸。优化期间仅 9 个铰链位点保留这一偏好。报告中的 **Best** 是评分最低的序列。研究中另按结构达标情况选取中间序列送 AF3 预测。
+RbsB 预设的结构损失包含两项。A3 促进无配体时的双瓣张开，W14 促进结合态口袋与皮质醇的接触。报告中的 **Best** 是评估分数最低的序列。研究中还会根据结构达标情况另选中间序列，送入 AF3 预测。
 
 完整 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) 预测、逆折叠与筛选在 `hl run` 之外进行。后期研究中，[LASErMPNN](https://github.com/polizzilab/LASErMPNN) 和 [LigandMPNN](https://github.com/dauparas/LigandMPNN) 各采一半，每个模型内部对两态 logits 取平均。选优、双态解码与复验见[方法原理](method.zh-CN.md)，选区依据见[公开统计](data/README.zh-CN.md)。
 
 ## 参考资料
 
-- [AlphaFold 3](https://github.com/google-deepmind/alphafold3)（[Abramson et al., *Nature*, 2024](https://doi.org/10.1038/s41586-024-07487-w)）与 [LASErMPNN](https://github.com/polizzilab/LASErMPNN)（[论文](https://doi.org/10.1038/s41586-026-10670-w)）。
+- [AlphaFold 3](https://github.com/google-deepmind/alphafold3)（[Abramson 等，*Nature*，2024](https://doi.org/10.1038/s41586-024-07487-w)）
+- [LASErMPNN](https://github.com/polizzilab/LASErMPNN)（[Fry 等，*Nature*，2026](https://doi.org/10.1038/s41586-026-10670-w)）
+- [LigandMPNN](https://github.com/dauparas/LigandMPNN)（[Dauparas 等，*Nature Methods*，2025](https://doi.org/10.1038/s41592-025-02626-1)）
 - 内置 RbsB 参考来自 RCSB PDB [1URP](https://www.rcsb.org/structure/1URP)（开放态）、[2DRI](https://www.rcsb.org/structure/2DRI)（闭合态）及皮质醇 CCD [HCY](https://www.rcsb.org/ligand/HCY)。
 
 [全部任务](../README.zh-CN.md) · [方法原理](method.zh-CN.md) · [公开统计](data/README.zh-CN.md) · [安装](../../docs/getting-started/install.zh-CN.md) · [准备输入](../../docs/user-guide/inputs.zh-CN.md) · [读取结果](../../docs/user-guide/results.zh-CN.md) · [English](README.md)
