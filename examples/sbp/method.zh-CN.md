@@ -2,9 +2,9 @@
 
 SBP Design 以溶质结合蛋白（SBP）为骨架，目标是让蛋白质响应小分子结合而改变构象。我们以大肠杆菌核糖结合蛋白（RbsB）和皮质醇（CCD `HCY`）为例，分别考虑无配体（`apo`）和有配体（`holo`）两种状态。
 
-Hallucination Lab 通过 `hl`（`task = "sbp"`）运行双态 Hallucination 步骤，输出候选序列和距离分布。选区、完整 AlphaFold 3 结构预测、LASErMPNN 逆折叠和结构筛选由外部工具完成。命令和配置示例见 [Multi-state Design](README.zh-CN.md)。
+[内置示例](README.zh-CN.md)通过 `hl` 在两种状态下优化同一条序列。**A3 促进无配体时的双瓣张开，W14 促进有配体时的口袋接触。** 下图还概括了 RbsB–皮质醇研究各阶段使用的外部工具。
 
-<p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="SBP Design 六步流程图：先确定选区，在 Hallucination Lab 内完成双态 Hallucination 输出序列，随后经外部工具依次进行 AF3 三维结构预测、LASErMPNN 核心逆折叠、AF3 无额外 MSA 初筛与带 MSA 复核。"></p>
+<p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="Hallucination Lab 在两态下优化同一条序列。后期批次对 AF3 预测的配对骨架做双态 logits 平均逆折叠和成熟链筛选。早期批次的入选候选另做带标签的 MSA 复验和物理检查。"></p>
 
 ## 1. 设计原理
 
@@ -15,11 +15,11 @@ Hallucination Lab 通过 `hl`（`task = "sbp"`）运行双态 Hallucination 步�
 - **体积与形状。** 天然核糖仅有 10 个重原子，而皮质醇（[HCY](https://www.rcsb.org/ligand/HCY)）含 26 个重原子且骨架刚性更强；重塑口袋时需留出空间并在两瓣间分布合理接触，同时保持两瓣核心折叠完整。
 - **开闭构象差异。** 若仅追求闭态配体接触，存在无配体时也趋于闭合的风险；若只强调开态分开，配体则可能定位不稳或脱离其中一瓣。
 
-为此，本方法将粗粒度构象塑形与全原子序列重设计分开：双态距离分布 Hallucination 用于调节局部口袋几何，产出候选序列以供外部 AF3 预测成对开闭三维骨架；[LASErMPNN](https://github.com/polizzilab/LASErMPNN) 在成对三维骨架上执行核心序列重设计；最后经无额外 MSA 与带 MSA 两阶段 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) 预测筛选与复核，再进入实验验证。
+双态设计先提出候选序列。我们用完整的 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) 预测两态结构，挑出能正常开闭且皮质醇入袋的骨架对，再用逆折叠重设计口袋序列。每条新序列都要重新预测两态，检验开闭和配体互作能否同时复现。
 
 ## 2. 可变区、互作窗口与结构等价位置
 
-<p align="center"><img src="figures/sbp-rbsb-structure.png" width="100%" alt="大肠杆菌 RbsB A 链公开晶体结构示意图：图 A 将开放态 1URP 与闭合态 2DRI 按 N 瓣对齐以展示 C 瓣绕铰链的开闭运动；图 B 在闭合态 2DRI 上标注固定核心、外围可变壁、接触评价窗口、铰链先验及重叠位点 N105 与 Q235。"></p>
+<p align="center"><img src="figures/sbp-rbsb-structure.png" width="100%" alt="图 A 对齐 1URP 和 2DRI 的 N 瓣，显示 RbsB 的开闭运动。图 B 在闭合态 RbsB 上标出各口袋区域和铰链区，并突出显示两个重叠位点 N105 和 Q235。"></p>
 
 *图 1　大肠杆菌 RbsB（A 链）晶体结构。A 按 N 瓣对齐开放态 [1URP](https://www.rcsb.org/structure/1URP) 与结合天然核糖的闭合态 [2DRI](https://www.rcsb.org/structure/2DRI)，展示 C 瓣绕铰链的开闭摆动；B 在 2DRI 上标出 RbsB–皮质醇选区及铰链/接触重叠位点 `N105`、`Q235`。*
 
@@ -37,21 +37,21 @@ Hallucination Lab 通过 `hl`（`task = "sbp"`）运行双态 Hallucination 步�
 
 *图 2　左图在结合核糖的 RbsB（[2DRI](https://www.rcsb.org/structure/2DRI) A 链）上标出这 9 个位置，右图展示各位置在三组中的接触频率。图中 n 为组内不同蛋白序列的总数，各位置只用能可靠对应的序列计算频率。*
 
-可将这些高频接触区域作为起点，结合目标骨架与配体确定具体位点。大配体组的 19 个复合物中有 17 个结合核苷。
+这 9 个位置为选区提供线索。去除近源同源物后，剩余 57 个复合物中只有 3 个位置仍在三组中都达到高频阈值。大配体组的 19 个复合物中有 17 个结合核苷。下文的 14 个窗口还结合了 RbsB 的口袋朝向和皮质醇的大小。
 
 [查看全部 271 个位置的接触频率](data/ligand_size_contacts.tsv) · [数据与统计方法](data/README.zh-CN.md)
 
 ### RbsB–皮质醇的可变区、互作窗口与分区定义
 
-内置 RbsB–皮质醇预设按成熟 RbsB A 链（`2DRI`，271 个残基，1-based 编号）将口袋可变区按用途分为接触评价、铰链先验和外围可变壳，详见图 3、图 4 和下表。
+RbsB–皮质醇预设按成熟 RbsB（2DRI 的 A 链，共 271 个残基）从 1 开始编号。图 3 和图 4 展示接触窗口、铰链区和周围的可变位点。
 
 <p align="center"><img src="figures/sbp-rbsb-mutable-contact.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区与接触评价位点双色结构图：171 个固定骨架核心位点为浅灰，67 个窗口外可变位点为钢蓝，14 个 holo 接触评价窗口覆盖的 33 个接触评价位点（N 瓣 18 位、C 瓣 15 位，全部位于 100 个可变位点内）为深墨蓝，天然核糖以暗红标出裂隙位置。"></p>
 
 *图 3　闭合态 RbsB（[2DRI](https://www.rcsb.org/structure/2DRI) A 链）的 100 个可变位点中，深蓝色的 33 个位点分属 14 个接触评价窗口。A 为正面，N 瓣 18 个，C 瓣 15 个。B 为朝向口袋的视角。*
 
-<p align="center"><img src="figures/sbp-rbsb-region-partition.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区功能分区结构图：171 个固定核心位点为浅灰，60 个外围可变壳位点为钢蓝，31 个仅属中央接触评价的位点为深墨蓝，7 个仅属铰链先验的位点为暖赭，2 个铰链与接触评价重叠位点 N105 与 Q235 以青绿色突出并放大标注。"></p>
+<p align="center"><img src="figures/sbp-rbsb-region-partition.png" width="100%" alt="闭合态 RbsB（2DRI A 链）可变区功能分区结构图：171 个固定核心位点为浅灰，60 个外围可变壳位点为钢蓝，31 个仅属中央接触评价的位点为深墨蓝，7 个仅属铰链区的位点为暖赭，2 个铰链与接触评价重叠位点 N105 与 Q235 以青绿色突出并放大标注。"></p>
 
-*图 4　[2DRI](https://www.rcsb.org/structure/2DRI) A 链的可变区全景（A）和铰链局部（B）。N105 和 Q235 同时属于铰链区和接触评价区。这套分区与无配体态的三层跨瓣配对独立。*
+*图 4　[2DRI](https://www.rcsb.org/structure/2DRI) A 链的可变区全景（A）和铰链局部（B）。铰链区的 N105 和 Q235 也位于接触窗口内。*
 
 | 区域类别 | 残基数 | RbsB A 链位点（1-based） | 作用与重叠说明 |
 |---|---:|---|---|
@@ -59,7 +59,7 @@ Hallucination Lab 通过 `hl`（`task = "sbp"`）运行双态 Hallucination 步�
 | 可变口袋区（总计） | 100 | `6–17`、`38–47`、`62–72`、`86–94`、`102–108`、`128–141`、`160–172`、`187–194`、`214–221`、`233–240` | 两瓣面向裂隙的连续可变口袋壁；由下述三类功能区组成（含 2 位重叠） |
 | ↳ 外围可变壳 | 60 | `6–8`、`14`、`17`、`38–39`、`43–47`、`62–63`、`69–72`、`86–88`、`91–94`、`106–108`、`128–130`、`136`、`138–140`、`160–162`、`166–172`、`187–188`、`191–194`、`216–221`、`238–240` | 位于 100 位可变区内、接触窗口与铰链之外的口袋外缘可变壳，用于适配体积与侧链堆积（非全蛋白补集） |
 | ↳ 中央接触评价位点（14 个窗口） | 33（含 2 位重叠） | N 瓣：`9–13`、`15`、`16`、`40–42`、`64–68`、`89–90`、`235`；C 瓣：`105`、`131–135`、`137`、`141`、`163–165`、`189–190`、`214–215` | 31 位仅属接触窗口 + **2 位与铰链重叠（`N105`、`Q235`）**；全部位于可变区内，用于评价两瓣配体可达性 |
-| ↳ 铰链保持先验 | 9（含 2 位重叠） | `102–105`、`233–237` | 7 位仅属铰链先验（`102–104`、`233–234`、`236–237`）+ **2 位与接触窗口重叠（`N105`、`Q235`）**，轻度约束铰链不发生不必要漂移 |
+| ↳ 铰链区 | 9（含 2 位重叠） | `102–105`、`233–237` | 7 个位点在接触窗口外，**N105 和 Q235** 在窗口内。 |
 | Apo 三层开态配对（独立） | 86 个端点残基 | `inner`（861 对）、`middle`（553 对）、`outer`（399 对）跨瓣残基对 | 仅用于无配体态抑制两瓣过早闭合（端点含 73 位可变与 13 位固定），与上述可变区功能分区相互独立 |
 
 接触窗口依据 RbsB–皮质醇袋面朝向与支撑边界选取，排除背向口袋的内部支撑段，同时保留 `40–42`、`64–68`、`105`、`131–135` 等面向较大配体（26 重原子皮质醇）但天然小糖接触稀疏的窗口。每个窗口只需至少一对残基–配体原子达到接触概率要求即停止扣分，既能引导两瓣共同包埋，又避免强迫所有残基同时接触。每个窗口位点配有对齐至 AF3 距离档上缘的逐位距离上限。上述位点与上限均针对 RbsB–皮质醇案例设定，更换骨架或配体时须按目标结构重新定义。
@@ -70,11 +70,13 @@ Hallucination Lab 通过 `hl`（`task = "sbp"`）运行双态 Hallucination 步�
 
 Hallucination 通过 AlphaFold 3 主干网络与距离分布头（禁用 Diffusion 与 Confidence 模块）反传序列梯度，调节**局部口袋几何与开闭构象差异**。这一步输出候选序列与粗粒度 token 距离分布，随后由外部完整 AF3 预测根据候选序列生成三维骨架。
 
-### 数学目标（`SbpDesignLoss`）
+### 结构损失（`SbpDesignLoss`）
 
-共享的可编辑序列变量同时绑定到 `apo`（仅蛋白）与 `holo`（蛋白 + 配体）两个状态。内置损失在 AF3 64 档距离分布（63 个分档边界覆盖 `2.3125–21.6875 Å`，步长 `0.3125 Å`）上组合三个可微项：
+两态共享同一组可编辑序列变量。A3 和 W14 分别读取 `apo`（仅蛋白）和 `holo`（蛋白与配体）的 AF3 距离分布。两者都使用 64 个分箱，63 个边界从 2.3125 Å 到 21.6875 Å，间隔 0.3125 Å。
 
-1. **Apo 分层开态损失（`apo_loss`）。** 对每一跨瓣层 `l` 及其截断宽度 `width_A`，在 63 个边界上线性插值生成 `≤ width_A` 的累积权重 `cdf_l(b)`。每对残基 `(i, j)` 的近距概率为 `q_ij = ∑_b softmax(z_ij)_b · cdf_l(b)`，再在 N 侧与 C 侧端点上做双侧平滑 `logmeanexp` 聚合（`apo_tau = 0.02`）：
+**A3 · 无配体开态（`apo_loss`）**
+
+对每一跨瓣层 `l` 及其截断宽度 `width_A`，在 63 个边界上线性插值生成 `≤ width_A` 的累积权重 `cdf_l(b)`。每对残基 `(i, j)` 的近距概率为 `q_ij = ∑_b softmax(z_ij)_b · cdf_l(b)`，再在 N 侧与 C 侧端点上做双侧平滑 `logmeanexp` 聚合（`apo_tau = 0.02`）：
 
 ```text
 obs_l    = 0.5 · mean_i( lme_tau({q_ij}_j) ) + 0.5 · mean_j( lme_tau({q_ij}_i) )
@@ -84,7 +86,9 @@ apo_loss = ∑_l weight_l · gap_l²
 
 默认三层权重为 `0.10`（`inner`）、`0.45`（`middle`）与 `0.45`（`outer`）。
 
-2. **Holo 口袋接触损失（`holo_loss`）。** 对每个口袋窗口 `W_r`（`r = 1..14`）内的位点 `i` 及逐位距离上限 `D_i`，对全 64 档做 `softmax` 后仅累加 `1 ≤ k ≤ last_bin(D_i)` 档概率（首档 `k = 0`，即 `≤ 2.3125 Å`，保留在分母中但不计入接触求和，避免奖励严重原子碰撞）：
+**W14 · 配体接触（`holo_loss`）**
+
+对每个口袋窗口 `W_r`（`r = 1..14`）内的位点 `i` 及逐位距离上限 `D_i`，对全 64 档做 `softmax` 后仅累加 `1 ≤ k ≤ last_bin(D_i)` 档概率（首档 `k = 0`，即 `≤ 2.3125 Å`，保留在分母中但不计入接触求和，避免奖励严重原子碰撞）：
 
 ```text
 q_ia          = ∑_{1 ≤ k ≤ last_bin(D_i)} softmax(z_ia)_k
@@ -94,76 +98,109 @@ holo_unscaled = mean_r( deficit_r² )
 holo_loss     = holo_weight · holo_unscaled
 ```
 
-默认参数为 `holo_tau = 0.50`、`holo_weight ≈ 2.7346`。其中 `holo_weight` 默认值沿用原 RbsB–皮质醇案例的配置。
+预设使用 `holo_tau = 0.50` 和 `holo_weight ≈ 2.7346`。每个窗口取残基与配体原子间的最大接触概率。距离按残基代表原子（通常为 Cβ，甘氨酸为 Cα）与配体重原子计算。W14 为零表示 14 个窗口均达到概率阈值，实际氢键、侧链堆积和碰撞仍需检查三维结构。
 
-3. **铰链保持先验（`hinge_prior`）。** 在可变铰链位点集合 `H` 上惩罚偏离野生型氨基酸的概率（`hinge_coefficient = 0.0075`）：
+`maximum_violation` 只由 A3 和 W14 决定，等于零时两项结构目标均达标。
 
 ```text
-hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
+apo_max_violation  = max_l gap_l
+holo_max_violation = max_r(deficit_r) / holo_tau
+maximum_violation  = max(apo_max_violation, holo_max_violation)
 ```
 
-优化阶段按日程参数 `hard ∈ {0, 1}` 在软概率与直通估计（STE）硬独热间切换；评估阶段直接使用离散序列。
+### 序列初始化
 
-总目标为 `total_loss = apo_loss + holo_loss + hinge_prior`，同时输出归一化最大违约诊断项：`apo_max_violation = max_l gap_l`、`holo_max_violation = max_r(deficit_r) / holo_tau` 与 `maximum_violation = max(apo_max_violation, holo_max_violation)`。
+100 个可变位点都以野生型（WT）偏好初始化，优化过程中只有 9 个铰链位点保留对野生型氨基酸的微弱偏好。初始化时，各氨基酸的 logit 独立采自均值为 0、标准差为 0.03 的高斯分布，野生型通道再加 1。其余 171 个位点固定为野生型。
 
-### 日程、软件输出与三维结构衔接
+### 优化日程
 
-默认采用 100 步三阶段日程（`40` 步线性 `raw_to_soft` → `40` 步二次退火 `anneal`，温度 `1.0 → 0.2` → `20` 步 `hard_ste`），配合 `R = 10` 轮 recycle（仅最后一轮求梯度，`last_only`）、`dynamic_argmax` 原子特征与归一化 `SGD`。默认使用引擎 `balanced_cuda` 后端（前几轮不求梯度用 `FP16/BF16`，最后一轮求梯度用 `TF32`，支持命令行按需切换精度）。
+[RbsB–皮质醇预设](../../src/hallucination_lab/applications/sbp/data/rbsb_cortisol.json)和研究中的骨架采样采用相同的 100 步优化日程。两态均使用 `dynamic_argmax` 原子特征，各执行一次初始前向和 10 次 recycle，只对末轮反向传播。
 
-运行结束后，`hl run` 会在 `runs/<name>/`（不使用 `--resume` 复用同名时依次新建 `runs/<name>-1/`、`runs/<name>-2/` 等目录）中写出最后一步 `final` 与全程离散序列评分最低的 `best`（平局取最早步），包含 `report.md`、`history.svg`（有评估记录时）、`sequences.fasta`、`summary.json`、`history.json` 与 `resolved.toml`。当 `run.retain_distograms = true`（默认）时，每步的距离分布会保存为 `distograms-<step>.npz`，并可通过 Python API 中的 `RunResult.export(directory)` 将已完成运行导出到独立目录。外部完整 AlphaFold 3 使用候选序列预测三维结构（通常在无额外 MSA、无模板条件下多随机种子预测），得到 `apo` 与 `holo` 骨架及配体坐标。确认两瓣完整、具备开闭差异且配体位于裂隙后，再挑选成对骨架进入逆折叠。
+优化采用归一化 SGD，实际学习率按温度缩放。
 
-## 4. 逆折叠（`LASErMPNN`）
+| 更新步数 | 阶段 | 温度 `T` | 基础学习率 | 实际学习率 |
+|---|---|---|---:|---:|
+| 1–40 | `raw_to_soft`，线性过渡 | 1.0 | 0.12 | 0.12 |
+| 41–80 | `anneal`，阶段内 `j = 1, …, 40` | `0.2 + 0.8 × (1 − j/40)²` | 0.10 | `0.10 × T` |
+| 81–100 | `hard_ste` | 0.2 | 0.05 | 0.01 |
 
-序列重设计是整个 SBP Design 流程的核心环节。在距离分布 Hallucination 塑造粗粒度口袋几何与开闭骨架后，[LASErMPNN](https://github.com/polizzilab/LASErMPNN)（Fry, Slaw & Polizzi, *Nature* 2026）结合蛋白主链与小分子原子环境，联合采样氨基酸与侧链，对三维骨架上的口袋序列进行全原子重设计。
+### 计算精度与序列选择
 
-在双态 SBP 流程中，LASErMPNN 作为外部工具以双态耦合解码模式运行（`run_inference_tied.py`）：
+| 项目 | Hallucination Lab 内置示例 | RbsB–皮质醇研究中的骨架采样 |
+|---|---|---|
+| 计算精度 | 自动选择可用的 `balanced_cuda`（前 10 次前向为 `FP16_BF16`，末轮为 TF32），否则使用 Native | 前 10 次前向为 `FP16_PAIR32`（FP16 矩阵运算，FP32 保留配对残差），末轮主干为 BF16，距离头为 FP32 |
+| **Final** | 最后一步的离散序列 | 第 100 步的离散序列 |
+| **Best** | 第 0–100 步中 `eval_score` 最低的离散序列，同分取最早一步 | 送 AF3 的中间候选取自第 10、20、…、80 步及第 81–99 步。在这些记录中排除野生型，重复序列仅保留首次记录。 |
 
-- **双态输入与配体质子化。** 每条入选骨架提供外部 AF3 预测的 `apo`（仅蛋白）与 `holo`（蛋白 + 配体）两份三维 PDB 坐标。由于 LASErMPNN 训练于质子化复合物，输入配体须按目标质子化状态补全氢原子与成键连接（CONECT）信息。
-- **双态耦合解码。** `run_inference_tied.py` 接受两个 PDB 位置参数并支持 `--fix_beta` 掩码，线性混合两态氨基酸概率以采样同一条共享序列，同时在两态各自适配侧链。注意该上游脚本默认 `--tied_probability_interpolation_lambda` 为 `0.0`，实现两态等权时须显式传入 `--tied_probability_interpolation_lambda 0.5`（例如配合低温 `0.15` 与零骨架噪声）。
-- **两类互补选区策略。**
-  - *核心保护组*：锁定亲本 `holo` 结构中形成核心近距接触或可重复侧链互作的关键残基，重设计其余可变位点，力求在保留既有识别基序的同时改善周边堆积。
-  - *全可变组*：开放全部既定可变位点，在初始接触基序尚不理想时提供更宽的序列探索空间。
+研究中优先选取两项结构目标均达标的序列（`maximum_violation = 0`），再依次按 `maximum_violation`、总损失和序列的 SHA-256 值升序排列。优化器内部的 **Best** 还会考虑在第 100 步首次出现的非野生型序列。
 
-**结果解读。** 采样序列按完整序列去重（排除野生型与亲本），可按突变数与来源骨架追踪。由于逆折叠以固定输入骨架为前提，重设计序列需经独立结构预测检验。
+每条轨迹都将 **Final** 送入 AF3 预测。有中间 **Best** 时，两条序列一起送验。若二者相同，则共用一组预测。
 
-## 5. 双阶段结构预测筛选与复核
+`hl run` 将 **Final** 和 **Best** 写入 `report.md` 与 `sequences.fasta`。如需按研究规则另选中间序列，可从 `history.json` 的 `history` 数组读取 `step`、`sequences`、`score` 和 `terms.maximum_violation`。预设默认保存逐步距离分布（`run.retain_distograms = true`）。详见[软件选优规则](../../docs/developer-guide/math.zh-CN.md)与[输出文件](../../docs/user-guide/results.zh-CN.md)。
 
-逆折叠产生的候选序列在外部完整 AlphaFold 3 中经历两个互补阶段。
+## 4. 在配对骨架上做双态逆折叠
 
-### 阶段 A：AF3 无额外 MSA（query-only）初筛与多种子复现
+本节介绍 RbsB–皮质醇研究后期采用的口袋选区和两态 logits 平均方案。早期批次还比较过其他选区和概率平均方案。
 
-在空 paired/unpaired MSA 且无模板条件下预测 `apo` 与 `holo`，检查无外部同源序列时的两瓣折叠、开闭差异与入袋几何。初筛先剔除明显折叠异常或无开闭差异的候选。入围序列再做多种子复核，确认结果可复现。
+**选择骨架。** 对每条轨迹选出的不同序列，用完整 AF3 预测两态结构。每个状态均执行 10 次 recycle，无额外 MSA 和模板，3 个种子各预测 5 次。选取两瓣折叠完整、充分张开的 `apo` 骨架和闭合且皮质醇位于口袋内的 `holo` 骨架。两者须来自同一条序列，可以来自不同种子。仅 `holo` 含配体。
 
-筛选分为五项独立检查，具体阈值结合目标骨架与配体设定：
+**确定可编辑位点。** 仅重设计原有 100 个位点中未受保护的位置。保护位点及选区外的残基保留亲本氨基酸。核心接触指所选 `holo` 姿势中残基与配体的最近重原子距离 ≤3 Å。判定互作能否复现时，先确认所选姿势含有该互作，再逐个种子统计。至少 2 个种子须在各自的 5 个样本中有 3 个或更多出现该互作。统计芳香承托时，只计入同时通过双态结构检查的样本。
 
-1. **分瓣折叠完整性。** N 瓣与 C 瓣各自对齐参考晶体的 Cα RMSD 及二级结构保留率（DSSP），检查突变是否破坏局部折叠。
-2. **开闭投影（`q`）与偏轴残差。** 固定对齐 N 瓣后，将 C 瓣位移投影到天然开态（`q = 0`）至闭态（`q = 1`）的运动方向上衡量开闭程度（`apo` 趋近 `0`，`holo` 趋近 `1`），并以垂直于主轴的偏轴 RMSD 识别扭转或非天然形变。
-3. **口袋包埋与位置。** 两瓣袋壁是否同时接触配体、配体重原子受袋壁覆盖的比例，以及配体质心相对参考口袋的偏移。
-4. **配体化学有效性。** 蛋白–配体间无严重原子碰撞、共价键长处于合理区间且配体手性与立体化学保持正确。
-5. **可选物理诊断。** 配体姿势重采样、能量松弛、包埋未配对极性原子检查或独立共折叠预测模型可提供补充结构线索，供人工复核参考。
+| 骨架情况 | 采样组 | 保护位点 |
+|---|---|---|
+| 无复现的芳香承托 | S | 核心接触及复现的侧链极性互作 |
+| 有复现的芳香承托 | B | S 的保护位点加上芳香承托位点 |
+| 同一有承托的骨架 | C | 只保护芳香承托位点 |
 
-### 阶段 B：AF3 带 MSA 复核与人工综合判断
+该批次每套选区实际开放 92–99 个位点。早期对照还测试过全部 100 位开放。
 
-在关闭模板、提供同源 MSA（且 query 序列与候选序列完全一致）的条件下重新预测 `apo` 与 `holo`，将带同源信息的预测结果与 query-only 结果对照：
+**两态共享一条序列。** 每套选区由 [LASErMPNN](https://github.com/polizzilab/LASErMPNN) 和 [LigandMPNN](https://github.com/dauparas/LigandMPNN) 独立采样，各占一半。每个模型在同一条已采样序列的基础上预测下一个位点，将自身的 `apo` 和 `holo` logits 等权平均，按温度 0.15 做一次 softmax，再将采到的同一个氨基酸回填到两态。
 
-- **无额外 MSA（query-only）** 减少外部同源序列输入，主要观察候选序列在 AF3 自身先验下的预测表现。
-- **带 MSA** 引入天然同源家族的共进化信息；视同源谱组成与突变程度不同，MSA 既可能提高折叠预测的置信度，也可能相对 query-only 预测改变构象偏好（在 `apo` 打开或 `holo` 闭合任一端产生偏移）。
+```text
+z_shared = (z_apo + z_holo) / 2
+p_shared = softmax(z_shared / 0.15)
+```
 
-带 MSA 预测结果须完整执行与阶段 A 相同的五项检查，再经**人工综合判断**筛选：
+开放位点排除 Cys 和未知类型 X，骨架噪声为零，不加额外氨基酸偏好。
 
-1. **分瓣折叠完整性。** 复核 N/C 两瓣各自对齐参考晶体的 Cα RMSD 与 DSSP 二级结构保留率，确认引入同源信息后未暴露局部塌陷或二级结构失稳。
-2. **开闭投影（`q`）与偏轴残差。** 同样按 N 瓣对齐计算 `apo`/`holo` 的开闭投影 `q` 与偏轴 RMSD，并与阶段 A 对照，识别 MSA 引入的开态偏闭、闭态偏开或域间扭转偏移。
-3. **口袋包埋与位置。** 复查两瓣同时接触、配体原子覆盖比例与质心偏移，检查带 MSA 后配体是否滑出主口袋或失去单侧瓣壁包埋。
-4. **配体化学有效性。** 复查蛋白–配体原子碰撞、共价键长及手性/立体化学完整性。
-5. **可选物理诊断。** 结合姿势重采样、能量松弛、包埋未配对极性原子检查或独立共折叠预测结果补充结构线索。
-6. **人工综合判断。** 对照阶段 A 与阶段 B 的多种子三维结构及上述五项指标，逐条目视核查口袋接触模式、氢键与极性互补、配体朝向一致性与开闭运动方向，权衡两阶段一致性与潜在 MSA 偏移后，筛选优先进入湿实验验证的候选序列。
+准备 LASErMPNN 输入时，先按原子名将皮质醇 26 个重原子的预测坐标映射到 CCD `HCY` 分子图，再用 RDKit 补上 30 个氢原子，保持重原子坐标不变。LASErMPNN 读取配体原子的坐标和元素类型。
 
-结合亲和力、选择性、构象响应幅度及蛋白表达纯化需通过实验验证。
+上述 logits 平均由外部解码器实现。[LASErMPNN 上游脚本](https://github.com/polizzilab/LASErMPNN/blob/main/run_inference_tied.py)的 `--tied_probability_interpolation_lambda 0.5` 对两态各自经过 softmax 后的概率取平均，两种算法得到的分布通常不同。
+
+## 5. 结构复验与筛选
+
+后期逆折叠方案采用 AF3 复核成熟链。带标签构建的复验和物理检查则用于较早批次中经过筛选的部分候选。
+
+### 成熟链初筛和多种子复核
+
+合并重复序列，剔除亲本和已筛过的序列。对新的无标签成熟链，用 AF3 做 10 次 recycle，不加额外 MSA 或模板。初筛用 1 个种子预测 2 对结构。根据初筛表现选取复核对象，兼顾不同亲本和处于判定边界的候选。
+
+复核用 3 个种子，每个种子预测 5 对。**按相同的种子和采样编号配对 `apo` 与 `holo`。** 先检查基本结构和配体化学，再检查精细几何和双瓣互作。只有同一对预测满足下表全部条件才算通过。至少 2 个种子须各有 3 对或更多通过，才计为复现。无效样本仍计入分母。
+
+| 检查项 | RbsB–皮质醇判据 |
+|---|---|
+| 两瓣折叠 | 各瓣独立对齐参考结构后 Cα RMSD ≤2.5 Å，二级结构保留率 ≥85%，136–140 位中至少 4 位保持螺旋 |
+| 开闭方向 | 对齐 N 瓣，将 C 瓣的位移投影到天然开态（`q = 0`）至闭态（`q = 1`）方向。要求 `apo q ≤ 0.30`、`holo q ≥ 0.70`，偏轴 RMSD 上限为 `max(3 Å, 0.5 × 天然两态位移 RMSD)` |
+| 入袋 | 两瓣口袋壁各至少一个残基距配体 ≤4.5 Å，至少 50% 的配体重原子距袋壁 ≤5 Å，配体质心距参考位置 ≤6 Å |
+| 双瓣互作 | 排除铰链后，一瓣至少有一个严格氢键，另一瓣有严格氢键、芳香承托或非极性贴合。非极性贴合要求同一残基至少两个非极性侧链原子与至少两个甾体碳原子在 4 Å 内 |
+| 配体几何 | 核对 26 个重原子映射和手性。相对皮质醇晶体参考中位数，29 个键长与 48 个键角的最大绝对偏差分别 ≤0.09 Å 和 ≤10°。C4=C5 为 1.27–1.40 Å，C19–C10–C5–C4 二面角为 90–115°，局部共面偏差 ≤12°，蛋白–配体最近重原子距离 ≥2.45 Å |
+
+### 带标签构建复验和物理检查
+
+人工选出候选后，按实际表达构建（起始 Met、271 个成熟残基和 C 端 His₆ 标签）重复预测，每个候选用 3 个种子，每个种子预测 5 对。用构建序列替换同长度共用 MSA 的查询行，两态使用同一份 MSA，AF3 执行 10 次 recycle，关闭模板。位点换算回成熟链编号。构建和 MSA 同时改变，两轮差异无法单独归因于其中一项。
+
+带标签构建通过基础结构与化学复验后，再进行物理检查。对代表性 `holo` 姿势用 PLACER 重采样 50 次，计算配体重原子 RMSD 时考虑对称等价原子，再以 2 Å 为截断值做完全连接聚类。两个最大簇中，至少有一个簇包含 3 个或更多样本，且簇中心距原姿势的配体重原子 RMSD ≤2 Å。用 OpenMM 分别对原姿势和合格簇代表做两步松弛，两步均保留骨架约束，第二步放开配体。原姿势和合格簇代表在松弛后均须满足以下两项条件，候选才列为优先。
+
+- 对齐口袋后，两种姿势的配体重原子 RMSD 相对各自松弛前的坐标均 ≤1 Å。每种姿势中，缺少极性互作补偿的埋藏皮质醇氧原子最多 1 个。
+- 两种姿势均保留双瓣互作并符合配体几何要求。带标签的 AF3 预测也须在同一对结构中同时复现这两项。
+
+PoseBusters、MMFF94s 张力与 Rosetta `beta_genpot` 评分用于提示复核。结合亲和力、选择性、真实开闭响应和表达性能仍需实验验证。
 
 ## 参考文献
 
 - Abramson, J. et al. Accurate structure prediction of biomolecular interactions with AlphaFold 3. *Nature* **630**, 493–500 (2024). [doi:10.1038/s41586-024-07487-w](https://doi.org/10.1038/s41586-024-07487-w) · [GitHub](https://github.com/google-deepmind/alphafold3)
 - Fry, B., Slaw, K. & Polizzi, N. F. Zero-shot design of drug-binding proteins via neural iterative selection–expansion. *Nature* **656**, 237–249 (2026). [doi:10.1038/s41586-026-10670-w](https://doi.org/10.1038/s41586-026-10670-w) · [GitHub](https://github.com/polizzilab/LASErMPNN)
+- Dauparas, J. et al. Atomic context-conditioned protein sequence design using LigandMPNN. *Nat. Methods* **22**, 717–723 (2025). [doi:10.1038/s41592-025-02626-1](https://doi.org/10.1038/s41592-025-02626-1) · [GitHub](https://github.com/dauparas/LigandMPNN)
 - Bjorkman, A. J. & Mowbray, S. L. Multiple open forms of ribose-binding protein trace the path of its conformational change. *J. Mol. Biol.* **279**, 651–664 (1998). [RCSB 1URP](https://www.rcsb.org/structure/1URP) · [doi:10.1006/jmbi.1998.1785](https://doi.org/10.1006/jmbi.1998.1785)
 - Bjorkman, A. J. et al. Probing protein-protein interactions: the ribose-binding protein in bacterial transport and chemotaxis. *J. Biol. Chem.* **269**, 30206–30211 (1994). [RCSB 2DRI](https://www.rcsb.org/structure/2DRI) · [PubMed 7982928](https://pubmed.ncbi.nlm.nih.gov/7982928/)
 - Berntsson, R. P.-A., Smits, S. H. J., Schmitt, L., Slotboom, D.-J. & Poolman, B. A structural classification of substrate-binding proteins. *FEBS Lett.* **584**, 2606–2617 (2010). [doi:10.1016/j.febslet.2010.04.043](https://doi.org/10.1016/j.febslet.2010.04.043)
