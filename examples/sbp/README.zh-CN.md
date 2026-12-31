@@ -62,7 +62,7 @@ sites = [{ residue_1based = 32, distance_cap_A = 6.0 }]
 | --- | --- |
 | `protein` | 已有单链 SBP 蛋白的 FASTA 文件或直接序列 |
 | `ligands` | 单个配体，支持 `["data/ligand.sdf"]`、`["ccd:HCY"]`、`["smiles:..."]` 或配体对象数组 |
-| `editable` / `hinge` | 允许编辑的口袋位点与可选铰链位点 |
+| `editable` / `hinge` | 可编辑位点与可选的铰链序列先验位点。铰链位点仍允许突变 |
 | `apo_layers` / `holo_windows` | 必填的 `apo` 距离层与 `holo` 接触窗口（上方数值仅作格式示意，不是其他体系默认值） |
 
 相对路径按 TOML 文件所在目录解析，结果写入当前启动目录。单条 FASTA 标题首词为单个大写字母（如 `>A`）时保留该链名，普通描述标题使用默认链名 `A`。
@@ -101,9 +101,9 @@ hl run my-sbp.toml
 
 > **AI 提示词 · 查询状态并解读报告**　只读运行 `hl status <目录> --json`，汇报 `status` 和 `liveness`。仅当本轮返回 `report_path` 和 `sequences_path` 时，读取这两个文件，比较 Final 和 Best 的步号、分数及序列。
 
-后续三维预测、双态耦合逆折叠与筛选为外部流程，使用 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) 与 [LASErMPNN](https://github.com/polizzilab/LASErMPNN)，详见[方法原理](method.zh-CN.md)与[公开统计](data/README.zh-CN.md)。
+内置预设的两个结构目标是无配体开态（A3）和有配体接触（W14）。全部 100 个可变位点从野生型加噪声起步，只有 9 个铰链位点在优化中持续受到序列先验的影响。报告中的 **Best** 按软件评分选择。研究批次另按结构达标情况选取中间序列。
 
-逆折叠推荐使用 [LigandMPNN](https://github.com/dauparas/LigandMPNN) 或 [LASErMPNN](https://github.com/polizzilab/LASErMPNN)。
+完整 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) 预测、逆折叠与筛选在 `hl run` 之外进行。后期研究中，[LASErMPNN](https://github.com/polizzilab/LASErMPNN) 和 [LigandMPNN](https://github.com/dauparas/LigandMPNN) 各采一半，每个模型内部对两态 logits 取平均。选优、双态解码与复验见[方法原理](method.zh-CN.md)，选区依据见[公开统计](data/README.zh-CN.md)。
 
 ## 参考资料
 

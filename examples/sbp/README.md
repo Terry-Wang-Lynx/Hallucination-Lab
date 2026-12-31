@@ -62,7 +62,7 @@ Stop after the check. Do not run the task or report it as completed.
 | --- | --- |
 | `protein` | Existing single-chain SBP FASTA file or direct sequence |
 | `ligands` | Single ligand accepting `["data/ligand.sdf"]`, `["ccd:HCY"]`, `["smiles:..."]`, or a ligand table |
-| `editable` / `hinge` | Mutable pocket positions and optional hinge positions |
+| `editable` / `hinge` | Editable positions and optional sites for the hinge sequence prior. Hinge sites can still mutate. |
 | `apo_layers` / `holo_windows` | Required `apo` pair layers and `holo` contact windows (values above show format only, not defaults for other systems) |
 
 Relative paths resolve from the TOML file, and outputs are written under the current directory. A single-entry FASTA keeps an uppercase chain letter such as `>A` and uses default chain `A` for ordinary titles.
@@ -101,9 +101,9 @@ The first run writes to `runs/my-sbp/`. Running the same name again without `--r
 
 > **AI prompt · Read results** Run `hl status <dir> --json` in read-only mode. Report `status` and `liveness`. Only if this attempt returns both `report_path` and `sequences_path`, open those files and compare Final and Best steps, scores and sequences.
 
-Downstream 3D prediction, tied dual-state inverse folding, and filtering are external steps using [AlphaFold 3](https://github.com/google-deepmind/alphafold3) and [LASErMPNN](https://github.com/polizzilab/LASErMPNN), detailed in [Method](method.md) and [Public statistics](data/README.md).
+The preset has two structural objectives, apo opening (A3) and holo contacts (W14). All 100 mutable sites start from a noisy wild-type sequence. Only the nine hinge sites retain a sequence prior during optimization. The report selects **Best** by software score. The study also used a separate rule that prioritizes structural feasibility when selecting intermediate sequences.
 
-For inverse folding, we recommend [LigandMPNN](https://github.com/dauparas/LigandMPNN) or [LASErMPNN](https://github.com/polizzilab/LASErMPNN).
+Full [AlphaFold 3](https://github.com/google-deepmind/alphafold3) prediction, inverse folding and filtering run outside `hl run`. The later protocol split samples equally between [LASErMPNN](https://github.com/polizzilab/LASErMPNN) and [LigandMPNN](https://github.com/dauparas/LigandMPNN), averaging the two states’ logits within each model. See [Method](method.md) for selection, decoding and verification, and [Public statistics](data/README.md) for site selection.
 
 ## References
 

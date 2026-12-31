@@ -2,9 +2,9 @@
 
 SBP Design uses solute-binding proteins (SBPs) as scaffolds to design proteins that change conformation upon small-molecule binding. Our example pairs *Escherichia coli* D-ribose-binding protein (RbsB) with cortisol (CCD `HCY`) and considers both the ligand-free (`apo`) and ligand-bound (`holo`) states.
 
-Hallucination Lab runs the dual-state Hallucination step via `hl` (`task = "sbp"`), which outputs candidate sequences and distograms. Region selection, full AlphaFold 3 structure prediction, LASErMPNN inverse folding, and structure-based filtering run externally. See [Multi-state Design](README.md) for commands and configuration examples.
+Hallucination Lab runs dual-state Hallucination with `hl` (`task = "sbp"`). **A3 favors an open apo cleft. W14 favors proximity to the ligand across the holo pocket.** A sequence prior favors the native amino acids at hinge sites. Region selection, full AF3 structure prediction, inverse folding and filtering run externally. The [example](README.md) runs the built-in preset. This page also describes how the RbsB–cortisol study selected and validated candidates.
 
-<p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="Six-step SBP Design workflow: Choose regions, Hallucination in Hallucination Lab, then external AF3 structures, LASErMPNN inverse folding, AF3 query-only screening, and AF3 with-MSA verification."></p>
+<p align="center"><img src="figures/sbp-pipeline.svg" width="100%" alt="Select regions, then optimize one shared sequence in Hallucination Lab. External steps pair AF3 structures, redesign sequences by dual-state inverse folding, screen query-only predictions, and recheck the tagged construct with an MSA and physical diagnostics."></p>
 
 ## 1. Design rationale
 
@@ -15,7 +15,7 @@ Repurposing an RbsB-type scaffold for a new small molecule requires balancing po
 - **Volume and shape.** Replacing a small native sugar such as D-ribose (10 heavy atoms) with a larger, rigid steroid such as cortisol ([HCY](https://www.rcsb.org/ligand/HCY), 26 heavy atoms) requires accommodating steric volume and distributing contacts across both lobes without disrupting either domain core.
 - **Conformational contrast.** Optimizing only closed-state ligand contacts risks stabilizing a constitutively closed cleft even without ligand, whereas favoring only apo opening can leave the ligand poorly placed or detached from one lobe.
 
-To balance both goals, the workflow separates coarse geometry shaping from all-atom sequence redesign: dual-state distogram hallucination proposes sequences whose externally predicted `apo` and `holo` backbones open and close around the target ligand; inverse folding with [LASErMPNN](https://github.com/polizzilab/LASErMPNN) redesigns pocket sequences on those paired 3D structures; and two-tier [AlphaFold 3](https://github.com/google-deepmind/alphafold3) prediction screens and verifies candidate sequences before experimental testing.
+Dual-state design proposes candidate sequences. We predict both states with full [AlphaFold 3](https://github.com/google-deepmind/alphafold3) and select backbone pairs with intact lobes, an open apo cleft and cortisol inside the closed pocket. Inverse folding redesigns pocket residues on those pairs. Fresh predictions then test whether each new sequence reproduces both the motion and the ligand contacts.
 
 ## 2. Variable regions, contact windows, and structural equivalence
 
@@ -37,7 +37,7 @@ We aligned the two lobes separately and compared all 271 positions in *E. coli* 
 
 *Figure 2: The nine shared positions on ribose-bound RbsB ([2DRI](https://www.rcsb.org/structure/2DRI), chain A) and their contact frequencies in each size group. The group sizes (n) count distinct protein sequences. Each percentage uses only sequences with a structural match at that position.*
 
-Use these regions as a starting point when choosing sites for a target scaffold and ligand. In the large-ligand group, 17 of the 19 complexes bind nucleosides.
+These nine positions guide site selection. Excluding close homologs leaves 57 complexes and three positions that meet the frequency threshold in all groups. In the large-ligand group, 17 of 19 complexes bind nucleosides. The 14 windows below also account for pocket orientation in RbsB and the size of cortisol.
 
 [Contact frequencies for all 271 positions](data/ligand_size_contacts.tsv) · [Data and methods](data/README.md)
 
@@ -59,7 +59,7 @@ The built-in RbsB–cortisol preset uses 1-based numbering on mature RbsB chain 
 | Mutable pocket region (total) | 100 | `6–17`, `38–47`, `62–72`, `86–94`, `102–108`, `128–141`, `160–172`, `187–194`, `214–221`, `233–240` | Continuous cleft-facing mutable wall across both lobes; union of the three roles below |
 | ↳ Peripheral mutable shell | 60 | `6–8`, `14`, `17`, `38–39`, `43–47`, `62–63`, `69–72`, `86–88`, `91–94`, `106–108`, `128–130`, `136`, `138–140`, `160–162`, `166–172`, `187–188`, `191–194`, `216–221`, `238–240` | Mutable shell surrounding the central windows and hinge inside the 100-site mutable set for steric volume and packing (not the whole-protein complement) |
 | ↳ Central contact evaluation (14 windows) | 33 (2 overlap) | N-lobe: `9–13`, `15`, `16`, `40–42`, `64–68`, `89–90`, `235`; C-lobe: `105`, `131–135`, `137`, `141`, `163–165`, `189–190`, `214–215` | 31 contact-only sites + **2 overlapping hinge sites (`N105`, `Q235`)**; strictly inside mutable set to evaluate two-lobe ligand reachability |
-| ↳ Hinge retention prior | 9 (2 overlap) | `102–105`, `233–237` | 7 hinge-only sites (`102–104`, `233–234`, `236–237`) + **2 overlapping contact-window sites (`N105`, `Q235`)**; gently discourages unnecessary hinge drift |
+| ↳ Hinge retention prior | 9 (2 overlap) | `102–105`, `233–237` | 7 hinge-only sites (`102–104`, `233–234`, `236–237`) + **2 overlapping contact-window sites (`N105`, `Q235`)**; favors the wild-type amino acid at each of these nine sites while allowing substitutions |
 | Apo opening layers (independent) | 86 endpoint sites | `inner` (861 pairs), `middle` (553 pairs), `outer` (399 pairs) cross-lobe pairs | Discourages premature apo cleft closure (73 mutable + 13 fixed endpoints); separate from the mutable-region partition above |
 
 Pocket windows are chosen from cleft-facing loop segments and helix/strand anchors while excluding buried supporting elements behind the pocket, intentionally retaining sparse natural-sugar windows (`40–42`, `64–68`, `105`, `131–135`) to cover the larger 26-heavy-atom cortisol cavity. Allowing each window to be satisfied by at least one residue–ligand contact distributes recognition across both lobes without forcing every pocket residue to contact the ligand at once. Each window site uses a fixed `Cβ`/`Cα`-to-ligand-heavy-atom distance cap aligned to AF3 distogram bin edges. These residue sets and caps are specific to RbsB–cortisol; other SBPs or ligands require custom definitions.
@@ -70,11 +70,13 @@ Pocket windows are chosen from cleft-facing loop segments and helix/strand ancho
 
 Hallucination adjusts **local pocket geometry and open–closed conformational contrast** by backpropagating sequence gradients through the AlphaFold 3 trunk and distogram head (Diffusion and Confidence heads are disabled). It outputs candidate sequences and coarse inter-token distograms; external AF3 prediction then uses those candidate sequences to obtain 3D backbones.
 
-### Mathematical objective (`SbpDesignLoss`)
+### Two structural objectives (`SbpDesignLoss`)
 
-Given shared editable sequence logits bound to the `apo` (protein-only) and `holo` (protein + ligand) states, the built-in loss combines three differentiable terms over AF3 distogram predictions (64 bins defined by 63 edges spanning `2.3125–21.6875 Å` in `0.3125 Å` steps):
+The two states share one set of editable sequence logits. A3 reads the `apo` (protein-only) AF3 distogram and W14 reads the `holo` (protein and ligand) distogram. Both have 64 bins with 63 edges from 2.3125 to 21.6875 Å at 0.3125 Å intervals.
 
-1. **Apo multi-layer opening loss (`apo_loss`).** For each cross-lobe layer `l` with cutoff `width_A`, linear interpolation over the 63 bin edges builds cumulative weights `cdf_l(b)` for distance `≤ width_A`. For every pair `(i, j)` in layer `l`, `q_ij = ∑_b softmax(z_ij)_b · cdf_l(b)` estimates the close-contact probability. Two-sided smooth pooling aggregates per-site `logmeanexp` over N-side and C-side endpoints (`apo_tau = 0.02`):
+**A3 · Apo opening (`apo_loss`)**
+
+For each cross-lobe layer `l` with cutoff `width_A`, linear interpolation over the 63 bin edges builds cumulative weights `cdf_l(b)` for distance `≤ width_A`. For every pair `(i, j)` in layer `l`, `q_ij = ∑_b softmax(z_ij)_b · cdf_l(b)` estimates the close-contact probability. Two-sided smooth pooling aggregates per-site `logmeanexp` over N-side and C-side endpoints (`apo_tau = 0.02`):
 
 ```text
 obs_l    = 0.5 · mean_i( lme_tau({q_ij}_j) ) + 0.5 · mean_j( lme_tau({q_ij}_i) )
@@ -84,7 +86,9 @@ apo_loss = ∑_l weight_l · gap_l²
 
 Default layer weights are `0.10` (`inner`), `0.45` (`middle`), and `0.45` (`outer`).
 
-2. **Holo pocket contact loss (`holo_loss`).** For each pocket window `W_r` (`r = 1..14`) and each site `i ∈ W_r` with fixed distance cap `D_i`, probabilities are summed over bins `1 ≤ k ≤ last_bin(D_i)` after a full 64-bin `softmax` (retaining bin `0`, `≤ 2.3125 Å`, in the denominator while excluding it from the contact sum to avoid rewarding steric overlap):
+**W14 · Holo ligand contacts (`holo_loss`)**
+
+For each pocket window `W_r` (`r = 1..14`) and each site `i ∈ W_r` with fixed distance cap `D_i`, probabilities are summed over bins `1 ≤ k ≤ last_bin(D_i)` after a full 64-bin `softmax` (retaining bin `0`, `≤ 2.3125 Å`, in the denominator while excluding it from the contact sum to avoid rewarding steric overlap):
 
 ```text
 q_ia          = ∑_{1 ≤ k ≤ last_bin(D_i)} softmax(z_ia)_k
@@ -94,71 +98,94 @@ holo_unscaled = mean_r( deficit_r² )
 holo_loss     = holo_weight · holo_unscaled
 ```
 
-Defaults are `holo_tau = 0.50` and `holo_weight ≈ 2.7346`. The default `holo_weight` is carried over from the original RbsB–cortisol configuration.
+The preset uses `holo_tau = 0.50` and `holo_weight ≈ 2.7346`. Only the highest-probability pair contributes in each window. Each distance runs from a representative protein atom (usually Cβ, Cα for glycine) to a ligand heavy atom. A W14 loss of zero means all 14 windows reach the probability threshold. Hydrogen bonds, side-chain packing and clashes still require 3D checks.
 
-3. **Hinge retention prior (`hinge_prior`).** Over the mutable hinge set `H`, the prior penalizes departure from wild-type amino-acid probability (`hinge_coefficient = 0.0075`):
+### Sequence initialization and hinge prior
+
+**Initialization happens once.** For all 100 editable sites, draw independent Gaussian noise with mean 0 and standard deviation 0.03 for each amino-acid logit and add 1 to the wild-type (WT) channel. The other 171 sites remain fixed at WT.
+
+**Only nine hinge sites retain a WT preference during optimization.** The set `H` comprises `102–105` and `233–237`. All nine can mutate. `N105` and `Q235` also contribute to W14. The prior acts directly on amino-acid probabilities and is evaluated once per step on the shared sequence.
 
 ```text
+hinge_coefficient = 0.0075
 hinge_prior = hinge_coefficient · mean_{h ∈ H} (1 - p_{h, wt})
+total_loss  = apo_loss + holo_loss + hinge_prior
 ```
 
-During optimization, `p_{h, wt}` blends soft sequence probabilities with straight-through hard one-hot vectors according to the stage parameter `hard ∈ {0, 1}`; during evaluation it uses the discrete sequence.
+In soft stages, `p_{h, wt}` is the WT probability. The hard stage uses the discrete identity in the forward pass and a straight-through estimator (STE) for gradients. At discrete evaluation the prior equals 0.0075 times the fraction of the nine sites that differ from WT.
 
-The total objective is `total_loss = apo_loss + holo_loss + hinge_prior`. Alongside these terms, the loss reports normalized worst-case violations: `apo_max_violation = max_l gap_l`, `holo_max_violation = max_r(deficit_r) / holo_tau`, and `maximum_violation = max(apo_max_violation, holo_max_violation)`.
+**Only A3 and W14 determine structural feasibility.** The prior affects the total loss and sequence gradient. It contributes nothing to the maximum structural violation, so a sequence with a hinge substitution can satisfy both objectives.
 
-### Schedule, software outputs, and bridge to 3D structures
+```text
+apo_max_violation  = max_l gap_l
+holo_max_violation = max_r(deficit_r) / holo_tau
+maximum_violation  = max(apo_max_violation, holo_max_violation)
+```
 
-The default schedule runs 100 steps in three stages (`40` linear `raw_to_soft` → `40` quadratic `anneal` from temperature `1.0` to `0.2` → `20` `hard_ste`), using 10 recycles with gradients on the final recycle only (`last_only`), `dynamic_argmax` atomic features, and normalized `SGD`. By default, Hallucination Lab runs its `balanced_cuda` backend (earlier recycles without gradients in `FP16/BF16`; final gradient recycle in `TF32`, with `bf16`/`tf32`/`fp32` overrides available).
+### Software defaults and study settings
 
-At completion, `hl run` saves `final` (last step) and `best` (lowest discrete-sequence `eval_score` across commits `0..N`, earliest commit on ties) in `runs/<name>/` (or `runs/<name>-1/`, `runs/<name>-2/`, and so on when reusing a name without `--resume`), including `report.md`, `history.svg` (when evaluations completed), `sequences.fasta`, `summary.json`, `history.json`, and `resolved.toml`. Per-step distograms are saved as `distograms-<step>.npz` when `run.retain_distograms = true` (the default), and `RunResult.export(directory)` writes a standalone copy of a finished run. An external full AlphaFold 3 installation predicts 3D structures from the candidate sequences (typically without extra MSA or templates across multiple seeds) to generate `apo` and `holo` backbones and bound ligand coordinates. Backbones that show intact lobes, open–closed contrast, and reasonable ligand placement in the cleft are selected as structural inputs for inverse folding.
+The [RbsB–cortisol preset](../../src/hallucination_lab/applications/sbp/data/rbsb_cortisol.json) runs 100 updates with 40 linear `raw_to_soft` steps, 40 quadratic `anneal` steps from temperature 1.0 to 0.2 and 20 `hard_ste` steps. Each state runs an initial forward pass and 10 recycles. Only the last pass contributes gradients. The preset uses `dynamic_argmax` atomic features and normalized SGD with learning rates of 0.12, 0.10 and 0.05 across the three stages.
 
-## 4. Inverse folding (`LASErMPNN`)
+| Setting | Hallucination Lab example | RbsB–cortisol backbone sampling in the study |
+|---|---|---|
+| Precision | The `balanced_cuda` backend defaults to TF32 for the final gradient pass | `FP16_PAIR32` (FP16 matrix operations with FP32 pair residuals) for the first 10 trunk passes, BF16 for the final trunk pass, FP32 for the distogram head |
+| `final` | Discrete sequence at the last step | Discrete sequence at step 100 |
+| `best` candidate pool | All discrete evaluations from step 0 through 100 | Steps 10, 20, …, 80 and 81–99 only. Exclude WT and keep the first occurrence of each sequence |
+| `best` ranking | Lowest `eval_score`, earliest step on exact ties | Prefer `maximum_violation = 0`, then rank by increasing maximum structural violation, total loss and sequence SHA-256 |
 
-Sequence redesign is the core stage of the SBP Design pipeline. After distogram hallucination shapes coarse pocket and inter-lobe geometry, [LASErMPNN](https://github.com/polizzilab/LASErMPNN) (Fry, Slaw & Polizzi, *Nature* 2026) redesigns pocket sequences on the predicted 3D backbones by conditioning autoregressive amino-acid and side-chain prediction on both protein backbone coordinates and small-molecule atomic context.
+`hl run` records the software selections and evaluation history in `report.md`, `sequences.fasta` and `history.json`. The preset also saves per-step distograms by default (`run.retain_distograms = true`). Selecting the study's intermediate sequence requires a separate ranking step. See [software ranking](../../docs/developer-guide/math.md) and [output files](../../docs/user-guide/results.md).
 
-In the dual-state SBP workflow, LASErMPNN is run externally in tied multi-state mode (`run_inference_tied.py`):
+## 4. Dual-state inverse folding on paired backbones
 
-- **Dual-state inputs and protonation.** Each selected Hallucination candidate supplies two externally predicted 3D PDB files: an `apo` backbone (protein only) and a `holo` complex (protein + ligand). Because LASErMPNN is trained on protonated complexes, explicit hydrogens (in the expected protonation state) and ligand connectivity must be prepared before inference.
-- **Tied decoding.** `run_inference_tied.py` accepts two PDB inputs and `--fix_beta` for per-residue masks, linearly interpolating amino-acid probabilities across the `apo` and `holo` states to sample one shared sequence while adapting side chains per state. Because the upstream script defaults `--tied_probability_interpolation_lambda` to `0.0`, equal dual-state weighting requires explicitly passing `--tied_probability_interpolation_lambda 0.5` (for example with low sampling temperature such as `0.15` and zero added backbone noise).
-- **Complementary design masks.** Two mask strategies are commonly paired:
-  - *Core-protected redesign* fixes residues forming tight core ligand contacts or reproducible side-chain interactions in the parent `holo` structure and redesigns the remaining mutable sites, aiming to preserve verified interaction anchors while improving surrounding packing.
-  - *Full-mutable redesign* opens the entire mutable pocket region for broader sequence exploration when initial parent contacts should not be locked in.
+**Select backbones.** For each distinct candidate sequence, run full AF3 with 10 recycles, no extra MSA and no templates. Predict five apo/holo pairs per seed for three seeds. After checking domain folds, motion and ligand geometry, select an intact, well-opened `apo` structure and a closed `holo` structure with a plausible cortisol pose inside the pocket. They must share a sequence but can come from different seeds. Only `holo` contains the ligand.
 
-**Interpreting inverse-folding outputs.** Redesigned sequences are deduplicated (excluding wild-type and parent sequences) and tracked by mutation count and origin backbone. Because inverse folding conditions on fixed input backbones, redesigned sequences are evaluated by independent structure prediction.
+**Choose editable sites.** Remove protected sites from the original 100 and retain the parent identity elsewhere. In the later protocol, core contacts have a minimum residue–ligand heavy-atom distance ≤3 Å in the parent `holo` structure. A recurring interaction must be present in the selected pose and in at least three of five samples for each of at least two seeds.
 
-## 5. Structure-prediction filtering and verification
+| Backbone evidence | Arm | Protected sites |
+|---|---|---|
+| No recurring aromatic support | S | Core contacts and recurring polar side-chain interactions |
+| Recurring aromatic support | B | All S sites plus the aromatic support |
+| Same backbone with support | C | Aromatic support alone |
 
-Redesigned sequences are evaluated externally with full AlphaFold 3 in two complementary stages.
+This left 92–99 sites editable per mask in that cohort. Earlier comparisons also included a fully editable 100-site arm.
 
-### Stage A: AF3 query-only (no extra MSA) screening
+**Two different equal weights.** For each mask, [LASErMPNN](https://github.com/polizzilab/LASErMPNN) and [LigandMPNN](https://github.com/dauparas/LigandMPNN) each generate half the samples independently. Within each model, the two states share the same previously sampled sequence prefix. At each editable site, average the two states’ amino-acid logits, apply softmax once at temperature 0.15 and feed the same sampled identity back to both states.
 
-Running AF3 with empty paired and unpaired MSAs and no templates predicts `apo` and `holo` without external homologs, checking lobe folds, open–closed contrast, and pocket placement. An initial screen removes clear misfolds or non-switching candidates. Passing candidates then undergo multi-seed verification to confirm reproducibility.
+```text
+z_shared = (z_apo + z_holo) / 2
+p_shared = softmax(z_shared / 0.15)
+```
 
-Evaluation separates five independent checks, with thresholds set per scaffold and ligand:
+Exclude cysteine and the unknown symbol X at editable sites. Use zero backbone noise and no extra amino-acid bias. Preserve ligand hydrogens and bond connectivity for LASErMPNN.
 
-1. **Per-lobe fold integrity.** Independent N- and C-lobe Cα RMSD to reference crystal lobes and secondary-structure retention (DSSP), checking whether mutations disrupt local folds.
-2. **Open–closed projection (`q`) and off-axis residual.** After aligning the N-lobe to the reference open (`q = 0`) and closed (`q = 1`) crystal pair, projecting C-lobe displacement onto the native opening axis measures conformational state (`q` near `0` in `apo`, near `1` in `holo`), while the perpendicular off-axis RMSD flags twisted or non-native domain motions.
-3. **Pocket occupancy.** Simultaneous contacts from both N- and C-lobe walls, heavy-atom coverage of the ligand by pocket residues, and ligand centroid proximity to the target cleft.
-4. **Chemical validity.** Absence of severe steric clashes, valid covalent bond lengths, and preserved ligand stereochemistry/chirality.
-5. **Optional physical diagnostics.** Downstream pose resampling, energy-minimized relaxation, buried unsatisfied polar-atom checks, or orthogonal co-folding predictors provide complementary structural signals for manual review.
+The study implemented this decoder outside Hallucination Lab. Earlier comparisons averaged probabilities after separate softmax operations. The upstream LASErMPNN option `--tied_probability_interpolation_lambda 0.5` averages probabilities and generally yields a different distribution. `hl run` performs only the design step in Section 3.
 
-### Stage B: AF3 with-MSA verification and manual review
+## 5. Structure prediction and filtering
 
-Supplying homologous MSA context (with query sequence matching the candidate and templates disabled) checks how predicted switching and ligand placement change when evolutionary alignments are provided. Comparing query-only and with-MSA predictions is useful because the two settings probe different modeling regimes:
+The following thresholds describe the later RbsB–cortisol screen. Other scaffolds and ligands require their own references, contact definitions and chemistry thresholds.
 
-- **Query-only** reduces external homolog input so predictions depend more directly on the candidate sequence together with AF3's learned priors.
-- **With-MSA** adds coevolutionary information from natural SBP homologs. Depending on the homolog set and mutation load, MSA input can stabilize fold confidence or shift conformational predictions toward natural wild-type preferences (affecting either `apo` opening or `holo` closure relative to query-only runs).
+### Screening and replicating predictions for the mature chain
 
-With-MSA predictions undergo the same five checks as Stage A, followed by **manual review**:
+Deduplicate redesigned sequences. Screen the untagged mature chain with AF3 at 10 recycles, no extra MSA and no templates (one seed, two prediction pairs). For selected candidates, predict five pairs per seed for three seeds. **All criteria below must hold in the same pair, matched by seed and sample index. At least two seeds must each pass at least three of five pairs.** Invalid samples stay in the denominator.
 
-1. **Per-lobe fold integrity.** Re-evaluate independent N- and C-lobe Cα RMSD to reference crystal lobes and DSSP secondary-structure retention to confirm evolutionary context does not reveal local fold instability.
-2. **Open–closed projection (`q`) and off-axis residual.** Re-compute N-lobe-aligned `q` and off-axis RMSD on `apo` and `holo`, comparing directly against Stage A to flag MSA-induced apo closure, holo opening, or twisted domain motion.
-3. **Pocket occupancy.** Re-verify two-lobe wall contact, ligand heavy-atom coverage, and centroid placement to catch ligand ejection or one-sided cleft binding under MSA input.
-4. **Chemical validity.** Re-check steric clashes, covalent bond geometry, and ligand stereochemistry/chirality.
-5. **Optional physical diagnostics.** Incorporate pose resampling, energy-minimized relaxation, buried unsatisfied polar-atom checks, or orthogonal co-folding predictors as supplementary structural evidence.
-6. **Manual review.** Jointly inspect multi-seed 3D structures and all five metric groups across Stage A and Stage B—reviewing pocket contact patterns, polar/hydrogen-bond satisfaction, pose consistency, and switching direction—to weigh agreement between the two regimes against potential MSA shifts and prioritize candidates for wet-lab validation.
+| Check | RbsB–cortisol criteria |
+|---|---|
+| Lobe integrity | Align each lobe independently to its reference. Require Cα RMSD ≤2.5 Å, secondary structure retention ≥85% and at least four helical residues at positions 136–140 |
+| Motion | Align the N-lobe and project the C-lobe displacement onto the native open (`q = 0`) to closed (`q = 1`) axis. Require `apo q ≤ 0.30` and `holo q ≥ 0.70`. The off-axis RMSD may not exceed the larger of 3 Å and half the RMSD of the native displacement |
+| Pocket occupancy | At least one wall residue on each lobe within 4.5 Å of the ligand, ≥50% of ligand heavy atoms within 5 Å of the wall and a ligand centroid within 6 Å of the reference position |
+| Two-lobe recognition | Exclude hinge contacts. Require a strict hydrogen bond on one lobe and a strict hydrogen bond, aromatic support or nonpolar packing on the other. Packing requires at least two nonpolar side-chain atoms from one residue and at least two steroid carbons in contacts within 4 Å |
+| Ligand geometry | Check all 26 heavy-atom assignments and chirality. Maximum absolute deviations from crystal reference medians are ≤0.09 Å for 29 bonds and ≤10° for 48 angles. Require C4=C5 of 1.27–1.40 Å, C19–C10–C5–C4 torsion of 90–115°, local deviation from planarity ≤12° and a protein–ligand heavy-atom separation ≥2.45 Å for every pair |
 
-Binding affinity, ligand selectivity, switching amplitude, and protein expression require experimental validation.
+### Tagged construct verification and physical checks
+
+After visual review, rerun AF3 at 10 recycles on selected expression constructs (initiator Met + 271 mature residues + C-terminal His₆). Replace the query row of a shared MSA with the construct sequence. Use the same MSA for both states and disable templates. Repeat the three-seed, five-pair assessment. The construct and MSA change together, so this comparison cannot isolate either effect.
+
+For the physical checks, resample the representative `holo` pose 50 times with PLACER. Cluster the poses by complete linkage at 2 Å ligand heavy-atom RMSD. Inspect the two largest pose clusters. Require at least one with three or more members and a center within 2 Å ligand heavy-atom RMSD of the original pose. Relax the original pose and a qualifying cluster representative in two OpenMM stages, releasing the ligand in the second. Prioritize sequences that meet both conditions below.
+
+- In both poses, ligand heavy-atom RMSD after pocket alignment stays within 1 Å of the pre-relaxation pose and at most one buried cortisol oxygen lacks polar compensation.
+- Both relaxed poses retain two-lobe recognition and ligand geometry. The same two criteria also recur together in the tagged predictions.
+
+PoseBusters, MMFF94s strain and Rosetta `beta_genpot` scores flag structures for review. Affinity, selectivity, switching and expression still require experimental validation.
 
 ## References
 
